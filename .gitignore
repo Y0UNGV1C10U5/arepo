@@ -1,0 +1,32 @@
+# Case data never goes in this repo. Not the database, not the documents, not copies.
+cases/
+case-data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*BUILD[0-9]*.md
+*BUILD[0-9]*.csv
+*_LEDGER*.csv
+OCR_TEXT_BANK_*
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Editors and systems
+.DS_Store
+.idea/
+.vscode/

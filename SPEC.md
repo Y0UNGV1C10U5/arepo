@@ -1,0 +1,202 @@
+# AREPO — THE BUILD SPEC
+
+Version 0.1 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
+
+Part A is for Andy and is written in plain English. Part B is for whoever builds (a person or a coding agent) and is exact. If the two ever disagree, Part A wins and Part B is fixed.
+
+---
+
+## PART A — IN PLAIN ENGLISH
+
+### A1. What Arepo is
+
+Arepo is a case record you can trust. Every fact in it is pinned to the page that proves it. Nothing gets into it without a person ticking it. A machine can check the whole record at any time and say, in one line, whether every fact still lands on a real page. Any AI can plug into it and work the case, but no AI is the memory: the record is.
+
+The name comes from the Sator square, a word square carved on a wall in Pompeii nearly 2,000 years ago that reads the same forwards, backwards, up and down. A case is worked the same way: forwards from the first document to the trial, and backwards from every claim to the page that proves it. Arepo is the one word in that square nobody can translate for sure. It also has "a repo" (a repository) hiding inside it, which is what the product is.
+
+The line under the name: knowledge divided, knowledge united. Today a case is scattered across PDFs, texts, emails, letters and people's memories. Arepo brings it together, one fact and one page at a time.
+
+### A2. The promise, in four lines
+
+1. Every fact points at the page that proves it, and you can open that page in one click.
+2. Nothing enters the record without a human tick, and the record remembers who ticked and when.
+3. A checker with no AI in it can prove the record is whole, and shows green or red across the top of every screen.
+4. Any AI can work the case through the plug; none of them can change the record without a tick.
+
+### A3. Who it is for
+
+- First: Andy, on his own case, as the guinea pig. Real data, from day one.
+- Next: small law firms in California, one to three lawyers, who can't justify big-firm software.
+- Also: people running their own case without a lawyer, who have nothing between a folder of PDFs and lawyer software that costs a hundred dollars a seat.
+
+### A4. What it looks like
+
+Dark, calm, dense. A cockpit, not a chatbot.
+
+- **The rail on the left**: every document in the case, with its pages and a coloured dot for each: not yet read, looked at, text banked, checked.
+- **The chronology in the middle**: a line of fact cards in date order. Each card shows the date, the fact in one line, a small badge saying how sure we are (record, testimony, inference, analysis), and a thumbnail of the page that proves it. Filter by person, by issue, by dates.
+- **The page on the right**: click a fact and the page opens beside it, with the proving words highlighted and the page's permanent stamp showing (like HILL000123), so it can be cited without thinking.
+- **Tabs across the top**: Contradictions (two things that don't agree, side by side, each with its page), Clocks (every live date, the rule it is counted under, days to go), Correspondence (every letter and email in and out), People, Search.
+- **The intake tray**: drop a document in. The AI looks at every page, then reads the words, banks the text, and proposes facts. You tick, edit or reject each one. Nothing enters without your tick.
+- **The integrity strip**: a thin bar across the top. Green when every fact lands on a real page and every page has been looked at. Red, with a count, when not. Click it for the plain-English list of what is wrong.
+- **Two modes with names**: **Red** is your own red team: it attacks your case from the other side's seat and logs what it finds. **Blue** shows where every fact came from: the page, the person who ticked it, the date. (In Tenet, Red Team goes forward and Blue Team goes backward. You already had a "red team" command and a "blue" panel before the name was chosen.)
+- **The signature view, Pincer**: the case run forwards and backwards at once, showing where the story from the start meets the proof from the end.
+- **Print**: the chronology as a document, an exhibit list, a trial binder, all made from the record, never typed twice.
+
+### A5. What gets built, in order
+
+**Andy's priority, 9 November 2026: working memory first.** This project started because Andy needs a working system on his own case now: an AI that can search and read the whole record, and a timeline it stands on. So the first job is a record in daily use through Hermes, with every banked word searchable. The screen and the other modules come after that.
+
+1. **The Record.** Documents, pages with permanent stamps, facts pinned to pages, contradictions, clocks, correspondence, search, the integrity strip, and the plug. This replaces the timeline, appendix, ledgers and head with one database, a screen and a socket.
+2. **Intake.** The tray: every page looked at before its words are read (the software enforces the order, it isn't a rule a model might skip), text banked, close-ups for signatures and ticks, proposed facts out the other end for your tick.
+3. **Clocks and correspondence.** Court-day arithmetic, chains of dates that hang off an event (a hearing set creates the dates that follow from it), two time zones; the register of every letter and email, with receipts.
+4. **Review rounds (Red).** Build a pack, scan it for things that must never leave, mask signatures, send it to an outside reviewer from a different AI family, log what comes back, sort each point into a fact, a task, or a rejection with a reason.
+5. **Money.** Claims, outcomes, the walk-away, behind a deliberate lock so figures never leak into ordinary work.
+6. **Drafting and filing.** The pleading-paper pipeline that already exists, wrapped as buttons that take facts from the record and cite the stamped pages.
+7. **Docket.** Read the court's public case page on a schedule, compare it with the record, raise a contradiction when they differ.
+8. **Firm mode.** Many cases, many people, roles, an audit trail of who ticked what, walls between cases, hosting per firm, the security paperwork small firms ask for.
+
+### A6. How the build works
+
+- The building is done by a coding agent (Claude Code) in sittings of one to four hours. Nothing runs unattended for weeks.
+- Every sitting ends with: the code pushed to the private GitHub repo, the tests passing, and a short plain-English note in `SITTINGS.md` saying what changed, what works, what is next, and anything Andy has to decide.
+- At the end of each phase there is a check Andy can see: a count that matches, a screen that opens, a test that a fresh chat passes.
+- Andy's job: look at each phase's check, answer the numbered questions, and say go.
+
+### A7. The plain-English rule
+
+If Andy falls off, the whole thing falls off. So:
+
+- Every screen, button, message, error and report Arepo shows is in plain English. No jargon, no code numbers, no abbreviations a non-lawyer wouldn't know.
+- Every sitting note, every question to Andy, every summary is in plain English. Questions are numbered so he can answer by number.
+- A technical word is only allowed in Part B of this spec and in the code. If one must reach Andy, it comes with its plain meaning in the same sentence.
+- `PLAIN_ENGLISH.md` holds the rule and a glossary. Breaking the rule is a bug and is fixed like one.
+
+### A8. What never goes on GitHub
+
+The code goes on GitHub (private). The case never does. The database with the record, the source documents and anything copied from them live outside the repo: on the machine running Arepo now, on Sonic later, and in the backups Andy chooses. The repo's ignore file blocks the case folders, and a test fails if case data appears inside the repo. That way the repo can become the product without carrying a case in its history.
+
+---
+
+## PART B — FOR THE BUILDER
+
+### B1. Shape of the system
+
+- **One SQLite database per case** (`<case>.db`), holding every table below plus full-text search. One file is easy to back up, copy and hand over. Exports to CSV and JSON are always available.
+- **A Python core** (`arepo/`): schema, importers, checker, search, proposals, the plug. The existing tools (verifier, head cutter, OCR pipeline, pleading pipeline, court-day arithmetic) are Python and are folded in as modules over time.
+- **The plug**: an MCP server (`arepo/plug.py`) over stdio for local agents (Claude Desktop, Claude Code, Hermes) and streamable HTTP for remote ones. One plug process serves one case database.
+- **The web face (phase 3)**: React, read-only first, served by the same Python service. Lovable can draw screens against the API.
+- **Hosting**: a laptop or Sonic now; one small cloud box or the firm's own machine per firm later.
+- **Models**: never inside the record. Models only propose; the record only accepts ticks. See B6.
+
+### B2. Data model (version 1)
+
+All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text is kept verbatim.
+
+- `cases(case_id, title, stamp_prefix, zones, settings_json, created_at)` — one row; `zones` lists the time zones the case runs in; `settings_json` holds case settings (for example `correspondence_section`, the appendix section that banks the letters).
+- `documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref)` — one row per source file.
+- `pages(page_id, doc_id, page_num, stamp, bank_id, legacy_ref)` — one row per page of a document (unique on document and page number); `stamp` is the permanent page stamp (`<PREFIX><000001>`), issued once and never reused; `bank_id` is where the page's words are banked, when known.
+- `page_reviews(review_id, page_id, page_type_seen, render_status, render_dpi, eyes_on_date, eyes_on_note, marks_present, contested_flag, mark_read_primary, mark_read_independent, mark_status, extract_methods, text_bytes_layout, text_bytes_tess, disagreement_note, flag, tool_limitation, bank_ref, bank_ref_kind, bank_id, reviewer, legacy_ref)` — one row per look at a page; a page can be looked at more than once. `bank_ref_kind` ∈ bank_section, bank_pinpoint, outside_ocr, none, unreadable.
+- `bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref)` — the banked text: sections of the old appendix (`kind='section'`, `label='6.13'`), blocks inside them (`kind='block'`), and pinpoints (`kind='pinpoint'`, `label='6.13.2'`). Text is verbatim.
+- `facts(fact_id, case_id, date_text, date_start, date_end, date_precision, category, title, body, tier, status, created_at, created_by, legacy_ref, line_start)` — one row per fact. `tier` ∈ record, testimony, inference, analysis, computed, fact, untagged. `status` ∈ imported (carried from the old record, not yet re-ticked), proposed, approved, retired.
+- `fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved, note)` — every reference a fact makes: `ref_kind` ∈ bank_section, bank_pinpoint, correspondence, contradiction, page, external; `target_id` is filled when it resolves.
+- `correspondence(corr_id, date_text, channel, parties, content, status, bank_ref, legacy_ref)` — the register of letters, emails, texts.
+- `contradictions(d_id, title, evidence, why, status, legacy_ref)` — things that don't agree, and their state.
+- `clocks(clock_id, label, due_text, due_second_zone, source_status, legacy_ref)` — live dates as carried; phase 6 adds computed dates and rules.
+- `legacy_sections(section_id, heading, text, line_start, line_end, source_file, converted_to)` — every part of the old timeline, verbatim, so nothing is lost (the docket register, next actions, standing items, strategy, theory bank, held-not-held ledger, archive, confidence declaration). `converted_to` names the table a part has been turned into (correspondence, contradictions, clocks); converted parts stay for reference and drop out of search. The rest are searchable and converted phase by phase.
+- `people(person_id, name, role, notes)`, `issues(issue_id, title, notes)`, `fact_people`, `fact_issues` — created empty in phase 1; filled through proposals.
+- `proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status, decided_by, decided_at, decision_note)` — everything a model or a person suggests. Nothing in a proposal is part of the record until accepted.
+- `audit(seq, at, actor, action, object_id, detail_json, prev_hash, hash)` — append-only; `hash = sha256(prev_hash + canonical JSON of the row)`. The checker verifies the chain.
+- `meta(key, value)` — schema version, import provenance (source file names, sizes and sha256).
+- Full-text search: one FTS5 index (`search_index`, porter stemming, so "evict" finds "eviction") over facts that aren't retired, bank blocks and pinpoints in full, bank sections by their opening text only (their blocks carry the rest), correspondence, contradictions, and legacy sections not yet converted.
+
+### B3. What the checker enforces
+
+The checker (`arepo check`) uses no model. It prints a plain-English report and a one-line summary, and exits non-zero when a blocking check fails.
+
+Blocking:
+1. Every fact reference that names the bank (a section, a pinpoint) resolves to a real bank entry.
+2. Every page-look's bank reference in the internal form resolves to a real bank entry.
+3. The audit chain is unbroken.
+4. No page stamp is used twice; no document has two rows for the same page.
+5. Every correspondence row that names the bank resolves to real bank entries. A row whose reference names no appendix label, or says register-only or ledger-only, counts as register-only, the way the old verifier counted it.
+6. When the case settings name a correspondence section, every pinpoint in that section is cited by at least one correspondence row (no orphan letters).
+
+Reported, not blocking:
+7. Facts with no reference at all.
+8. Fact references to letters and contradictions that don't exist.
+9. Page-looks whose words are in an outside OCR bank not loaded into this database (counted, named by file).
+10. Documents whose pages don't cover 1 to the page total.
+11. Pages looked at more than once.
+12. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
+13. Imported facts not yet re-ticked (the record's provisional share).
+14. Facts by tier, open contradictions, proposals waiting for a tick.
+
+The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> documents · <bank> bank entries | <CLEAN or n blocking> | <the reported counts>`.
+
+### B4. The plug: tools and rules of engagement
+
+Rules, enforced by the code and stated in the server's instructions:
+- A search result is never a read. Search returns ids, titles and a short snippet marked "not a read — open it". Only `open_*` returns full text.
+- The plug never writes to the record. `propose_fact` writes to `proposals` only.
+- Every response names the case and the database's schema version.
+- Ticks happen outside the plug: `arepo accept` and `arepo reject` on the command line now, on screen from phase 4.
+
+Tools (version 1): `case_info`, `search`, `open_fact`, `open_bank`, `open_page`, `timeline`, `clocks`, `contradictions`, `correspondence`, `check`, `propose_fact`, `list_proposals`.
+
+Phase 2 adds the machine-read OCR text to what `open_page` and `search` return. Phase 3 (the screen) adds `open_document`, page images, and people and issue filters. Phase 5 adds intake tools.
+
+### B5. The BUILD39 import (the first case)
+
+Source files (held outside the repo): `HILLSIDE_MASTER_TIMELINE_BUILD39.md`, `HILLSIDE_MASTER_APPENDIX_BUILD39.md`, `HILLSIDE_PAGE_STATUS_LEDGER_BUILD39.csv`, `HILLSIDE_CORRESPONDENCE_LEDGER_BUILD39.csv`. The money ledger is not imported (module 5, locked).
+
+Mapping:
+- Timeline Part 1 (chronology) → `facts`, one per `### date — CATEGORY — title` entry, body verbatim; tier from the first evidence tag in the entry; references parsed into `fact_sources`.
+- Timeline Part 2A → `correspondence` (cross-checked against the correspondence ledger; the ledger wins on any difference and the difference is reported).
+- Timeline Part 3 → `contradictions`; status parsed from the title.
+- Timeline Part 4A → `clocks`, verbatim.
+- Every other part of the timeline → `legacy_sections`, verbatim.
+- Appendix → `bank`: each `## 6.x` heading a section, each `### ` heading a block, each `[6.x.n]` tag a pinpoint.
+- Page ledger → `documents` (one per file path), `pages` (one per file and page number, stamps issued in ledger order) and `page_reviews` (one per ledger row).
+- Every imported fact gets `status='imported'`: carried from the old record, waiting to be re-ticked in the new one.
+
+Counts on BUILD39 (the import's acceptance test, met in sitting 1): 310 facts (308 dated to the day, 2 approximate); 101 correspondence rows (66 resolving into the appendix, 35 register-only, no orphan letters; 28 rows differ between the timeline's register and the ledger, and the ledger is kept); 74 contradictions (an earlier draft said 75 by counting the table's header row); 19 clocks; 378 documents; 779 pages and 798 page-looks (19 pages were looked at twice); 1,600 bank entries (131 sections, 491 blocks, 978 pinpoints); 281 page-looks whose bank reference resolves inside the appendix and 517 pointing at the outside OCR banks — the same figures the old verifier gave on the same files. The checker runs clean on the import.
+
+### B6. Models and roles
+
+- **Clerk** — proposes facts from pages during intake, labels documents. Claude (Haiku for routine lots, Sonnet or Opus for close calls).
+- **Drafter** — drafts letters and filings from the record. Claude.
+- **Reviewer (Red)** — reviews from the other side's seat; must be a different model family with no shared context. OpenAI.
+- **Tester** — exercises the app; any model, including a Kimi swarm. Andy's call, 9 November 2026: testers may use the real case.
+- Each role names a provider and a model in settings; swapping one is a settings change, not a code change.
+- A model only ever creates proposals. Only a human tick changes the record.
+
+### B7. Components and licences
+
+Rule: MIT, Apache, BSD, MPL and public-domain components only inside the product. GPL and AGPL tools may run beside it as separate programs, never built into it. Every component is listed in `THIRD_PARTY_NOTICES.md`.
+
+In use now: Python standard library, SQLite with FTS5 (public domain), the MCP Python SDK (MIT), pytest (MIT, tests only).
+
+Planned: Docling (MIT) and OCRmyPDF (MPL) with Tesseract (Apache) for reading documents; pdfplumber (MIT) and pikepdf (MPL) for PDFs and stamping; PDF.js (Apache) and react-pdf-highlighter (MIT) for the page viewer; vis-timeline (Apache/MIT) for the chronology view; sqlite-vec (Apache/MIT) for meaning search; eyecite (BSD) for legal citations; docassemble (MIT) for forms later; Graphiti (Apache) only if graph reasoning is wanted later. Not inside the product: PyMuPDF (AGPL) and Marker (GPL).
+
+### B8. Phases and their acceptance checks
+
+1. **Foundation (sitting 1, done 9 November 2026).** Schema, BUILD39 importer, checker, search, plug, command line, tests. Accepted: the B5 counts match; the checker runs clean on the import; an agent connected to the plug searched, opened a fact, opened its page, and proposed a fact that landed in proposals only; no case data is inside the repo.
+2. **Working memory in use (next; Andy's priority).** (a) Load the two outside OCR text banks (`OCR_TEXT_BANK_2026-08-31.md`, 449 pages across 65 files; `OCR_TEXT_BANK_PHOTOS_2026-09-24.md`, 59 document images) into the bank as machine-read text (`kind='ocr'`), labelled finding-aid grade because looking at the page stays the evidence standard, each page joined to its page row, so every page's words are searchable. (b) Connect the plug to Hermes on Andy's computer (`~/.hermes/config.yaml`, under `mcp_servers`; `/reload-mcp` in a Hermes chat), and to Claude Desktop if wanted, with a one-page plain-English how-to. (c) Settle which record is the master until intake exists (B10). (d) Meaning search (sqlite-vec) is added here if word search falls short in daily use; Andy's call after using it. Accept when: Andy asks Hermes a question about the case and the answer opens the pages and cites their stamps; the checker reports no page-looks whose words are outside the database.
+3. **The screen, read-only.** Chronology, document rail, page viewer with the proving words highlighted, contradictions, clocks, correspondence, search, integrity strip. Accept when Andy can find any fact and open its page in two clicks.
+4. **Proposals and ticks.** Approve, edit or reject proposals on screen; audit trail visible (Blue). Imported facts re-ticked in bulk by Andy's choice, with the old record's line as the source.
+5. **Intake.** The tray, eyes-first order enforced, OCR, banking, proposed facts. Accept on a real new document end to end. (Moves ahead of the screen if Andy makes Arepo the master record before intake exists; B10.)
+6. **Clocks and correspondence.** Computed dates, court-day rules, chains, two zones.
+7. **Red.** Review packs, exposure scans, masking, triage log.
+8. **Money (locked).** Then drafting and filing, docket, firm mode, in that order unless Andy reorders.
+
+### B9. Firm mode (requirements to keep in view from day one)
+
+Many cases per firm; people with roles (operator, reviewer, read-only); every tick and edit attributed; walls between cases; export and archive of a whole case; encryption at rest; backups the firm controls; a plain-English security summary; a list of every third-party component and where data goes. Nothing in phase 1 may make these harder: one case per database, every change through the audit chain, no hidden global state.
+
+### B10. Open decisions for Andy (numbered; answered in `SITTINGS.md`)
+
+1. Whether to plug Arepo into Hermes, and on which computer.
+2. Whether to load the two outside OCR text banks, and where they come from (attached in the chat, or a connected folder).
+3. Which record is the master until intake exists: (a) the old BUILD files stay master and Arepo is re-imported after each new build, nothing ticked in Arepo meanwhile; or (b) Arepo becomes master now and intake moves ahead of the screen.
+4. Three defaults: page stamps for Hillside start `HILL` (in use since the sitting-1 import); imported facts show as provisional until re-ticked, in bulk by section; the case database lives on the computer that runs Hermes, in a folder Andy picks, backed up, until Sonic.
