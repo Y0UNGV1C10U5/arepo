@@ -1,0 +1,102 @@
+"""The plug: an MCP server that lets any AI work one case. It can look and propose. It can never change the record."""
+from __future__ import annotations
+
+from typing import Optional
+
+from mcp.server.mcpserver import MCPServer
+
+from . import record
+from .check import run_check
+from .db import ArepoError, connect, get_meta
+from .search import search as _search
+
+INSTRUCTIONS = """You are connected to an Arepo case record. Rules of engagement:
+1. A search result is never a read. It is a pointer. Before you say what a document, page or fact says, open it with open_fact, open_bank or open_page.
+2. A banked entry can be long. open_bank returns it in parts; keep calling with start_char=next_start until next_start is empty. Only then has it been read in full.
+3. Facts marked 'imported' were carried over from the old record and haven't been re-ticked yet. Say so when you rely on one.
+4. You cannot change the record. To add a fact, use propose_fact with at least one page stamp or banked entry as its source. A person ticks it in or out.
+5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), letter (C12), contradiction (D4).
+6. Write to the person in plain English."""
+
+
+def build_server(db_path: str) -> MCPServer:
+    con0 = connect(db_path)
+    info = record.case_info(con0)
+    con0.close()
+    server = MCPServer(name=f"arepo-{info['case_id']}", title=f"Arepo · {info['title']}", instructions=INSTRUCTIONS, version="0.1.0")
+
+    def run(fn):
+        con = connect(db_path)
+        try:
+            result = fn(con)
+            return {"case": info["title"], "schema_version": get_meta(con, "schema_version"), "result": result}
+        except ArepoError as e:
+            return {"case": info["title"], "error": str(e)}
+        finally:
+            con.close()
+
+    @server.tool(description="What this case is, how big the record is, and how much of it is still provisional.")
+    def case_info() -> dict:
+        return run(record.case_info)
+
+    @server.tool(description="Find facts, banked text, letters, contradictions or old-timeline sections. Results are pointers, not reads: open what you need. kinds: any of fact, bank, correspondence, contradiction, legacy.")
+    def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
+        return run(lambda con: _search(con, query, kinds=kinds, limit=limit))
+
+    @server.tool(description="Read one fact in full, with every source it cites and whether each source exists in the record.")
+    def open_fact(fact_id: str) -> dict:
+        return run(lambda con: record.open_fact(con, fact_id))
+
+    @server.tool(description="Read a banked entry word for word: a section (S6.13), a block inside it (S6.13/B2) or a pinpoint (P6.13.2). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
+    def open_bank(bank_id: str, start_char: int = 0, max_chars: int = 20000) -> dict:
+        return run(lambda con: record.open_bank(con, bank_id, start_char, max_chars))
+
+    @server.tool(description="Open a page by its stamp (HILL000123) or as 'file name page 3': the document, every look anyone has had at it, and where its words are banked.")
+    def open_page(page: str) -> dict:
+        return run(lambda con: record.open_page(con, page))
+
+    @server.tool(description="List facts in date order (titles only). Filter by dates (YYYY-MM-DD), category, tier (record, testimony, inference, analysis, computed, fact, untagged) or status (imported, approved).")
+    def timeline(date_from: Optional[str] = None, date_to: Optional[str] = None, category: Optional[str] = None,
+                 tier: Optional[str] = None, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
+        return run(lambda con: record.timeline(con, date_from, date_to, category, tier, status, limit, offset))
+
+    @server.tool(description="Every live date in the record, as carried, with its source.")
+    def clocks() -> dict:
+        return run(record.clocks)
+
+    @server.tool(description="Things in the record that don't agree, with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
+    def contradictions(status: Optional[str] = None) -> dict:
+        return run(lambda con: record.contradictions(con, status))
+
+    @server.tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD).")
+    def correspondence(date_from: Optional[str] = None, date_to: Optional[str] = None) -> dict:
+        return run(lambda con: record.correspondence(con, date_from, date_to))
+
+    @server.tool(description="Run the record check (no AI involved) and return the plain-English report and the counts.")
+    def check() -> dict:
+        def _c(con):
+            text, blocking, summ = run_check(con)
+            return {"report": text, "blocking": blocking, "counts": summ}
+        return run(_c)
+
+    @server.tool(description="Suggest a new fact. It does not go into the record: a person ticks it in or out. Cite at least one page stamp, banked entry or letter in sources.")
+    def propose_fact(date_text: str, title: str, body: str, sources: list[str], proposed_by: str, tier: str = "record") -> dict:
+        return run(lambda con: record.propose_fact(con, date_text=date_text, title=title, body=body, sources=sources, proposed_by=proposed_by, tier=tier))
+
+    @server.tool(description="List proposals and their status: pending, accepted or rejected.")
+    def list_proposals(status: str = "pending") -> dict:
+        def _l(con):
+            import json
+            return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
+                    for r in con.execute("SELECT * FROM proposals WHERE status = ? ORDER BY proposed_at", (status,))]
+        return run(_l)
+
+    return server
+
+
+def serve(db_path: str, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8765) -> None:
+    server = build_server(db_path)
+    if transport == "stdio":
+        server.run("stdio")
+    else:
+        server.run("streamable-http", host=host, port=port)

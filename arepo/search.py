@@ -1,0 +1,50 @@
+"""Full-text search over the record. A search result is a pointer, never a read."""
+from __future__ import annotations
+
+import re
+import sqlite3
+
+NOT_A_READ = "not a read — open it to read it"
+
+
+def rebuild(con: sqlite3.Connection) -> int:
+    """Rebuild the search index from the record. Returns the number of entries indexed.
+    Blocks are indexed in full; a section only for its own words before its first block, so a hit isn't counted twice."""
+    con.execute("DELETE FROM search_index")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'fact', fact_id, title, body FROM facts WHERE status != 'retired'")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'bank', bank_id, title, text FROM bank WHERE kind = 'block'")
+    for row in con.execute("SELECT bank_id, title, text FROM bank WHERE kind = 'section'").fetchall():
+        intro = row["text"].split("\n### ", 1)[0]
+        con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('bank', ?, ?, ?)", (row["bank_id"], row["title"], intro))
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'correspondence', corr_id, coalesce(parties,''), coalesce(content,'') FROM correspondence")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'contradiction', d_id, title, coalesce(evidence,'') || ' ' || coalesce(why,'') FROM contradictions")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL")
+    return con.execute("SELECT count(*) FROM search_index").fetchone()[0]
+
+
+def _fts_query(q: str) -> str:
+    """Turn what a person types into a safe search: every word must appear; quotes keep phrases together."""
+    phrases = re.findall(r'"([^"]+)"', q)
+    rest = re.sub(r'"[^"]+"', " ", q)
+    words = [w for w in re.findall(r"[\w'’-]+", rest) if w.strip("-'’")]
+    parts = ['"' + p.replace('"', "") + '"' for p in phrases] + ['"' + w.replace('"', "") + '"' for w in words]
+    return " AND ".join(parts)
+
+
+def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
+    """Return hits as dicts: kind, id, title, snippet, note. Never the full text."""
+    fq = _fts_query(query)
+    if not fq:
+        return []
+    sql = ("SELECT kind, object_id, title, snippet(search_index, 3, '[', ']', ' … ', 18) AS snip, bm25(search_index) AS score "
+           "FROM search_index WHERE search_index MATCH ?")
+    args = [fq]
+    if kinds:
+        sql += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+        args += list(kinds)
+    sql += " ORDER BY score LIMIT ?"
+    args.append(max(1, min(int(limit), 100)))
+    out = []
+    for r in con.execute(sql, args):
+        out.append({"kind": r["kind"], "id": r["object_id"], "title": r["title"], "snippet": r["snip"], "note": NOT_A_READ})
+    return out

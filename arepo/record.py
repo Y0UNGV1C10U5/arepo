@@ -1,0 +1,259 @@
+"""Reading the record and proposing changes to it. Shared by the command line and the plug.
+Reads return full text. Proposals never touch the record until a person ticks them."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import uuid
+
+from .db import ArepoError, audit, now
+
+IMPORTED_NOTE = "Carried over from the old record. Not yet re-ticked in Arepo, so treat it as provisional."
+DEFAULT_MAX_CHARS = 20000
+
+
+def _row(r):
+    return {k: r[k] for k in r.keys()} if r else None
+
+
+def case_info(con: sqlite3.Connection) -> dict:
+    c = con.execute("SELECT * FROM cases LIMIT 1").fetchone()
+    q = lambda sql: con.execute(sql).fetchone()[0]
+    meta = {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM meta")}
+    return {
+        "case_id": c["case_id"], "title": c["title"], "page_stamp_prefix": c["stamp_prefix"],
+        "time_zones": json.loads(c["zones"] or "[]"), "schema_version": meta.get("schema_version"),
+        "imported_from_build": meta.get("legacy_build"), "imported_at": meta.get("imported_at"),
+        "counts": {
+            "facts": q("SELECT count(*) FROM facts WHERE status != 'retired'"),
+            "facts_imported_not_reticked": q("SELECT count(*) FROM facts WHERE status = 'imported'"),
+            "documents": q("SELECT count(*) FROM documents"), "pages": q("SELECT count(*) FROM pages"),
+            "bank_entries": q("SELECT count(*) FROM bank"), "correspondence": q("SELECT count(*) FROM correspondence"),
+            "contradictions": q("SELECT count(*) FROM contradictions"), "clocks": q("SELECT count(*) FROM clocks"),
+            "pending_proposals": q("SELECT count(*) FROM proposals WHERE status = 'pending'"),
+        },
+    }
+
+
+def _target_summary(con, kind, target_id):
+    if not target_id:
+        return None
+    if kind in ("bank_section", "bank_pinpoint"):
+        r = con.execute("SELECT bank_id, kind, title FROM bank WHERE bank_id = ?", (target_id,)).fetchone()
+        return {"open_with": "open_bank", "id": r["bank_id"], "title": r["title"]} if r else None
+    if kind == "correspondence":
+        r = con.execute("SELECT corr_id, date_text, parties, content FROM correspondence WHERE corr_id = ?", (target_id,)).fetchone()
+        return {"open_with": "correspondence", "id": r["corr_id"], "title": f"{r['date_text']} {r['parties']}: {r['content'][:120]}"} if r else None
+    if kind == "contradiction":
+        r = con.execute("SELECT d_id, title, status FROM contradictions WHERE d_id = ?", (target_id,)).fetchone()
+        return {"open_with": "contradictions", "id": r["d_id"], "title": r["title"], "status": r["status"]} if r else None
+    return None
+
+
+def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
+    f = con.execute("SELECT * FROM facts WHERE fact_id = ?", (fact_id,)).fetchone()
+    if not f:
+        raise ArepoError(f"There's no fact {fact_id} in this record.")
+    out = _row(f)
+    out["sources"] = []
+    for s in con.execute("SELECT * FROM fact_sources WHERE fact_id = ? ORDER BY source_id", (fact_id,)):
+        out["sources"].append({"as_written": s["ref_text"], "kind": s["ref_kind"], "resolves": bool(s["resolved"]),
+                               "target": _target_summary(con, s["ref_kind"], s["target_id"]) if s["resolved"] else None,
+                               "wanted": None if s["resolved"] else s["target_id"]})
+    if f["status"] == "imported":
+        out["note"] = IMPORTED_NOTE
+    return out
+
+
+def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
+    b = con.execute("SELECT * FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
+    if not b:
+        raise ArepoError(f"There's no banked entry {bank_id}. Banked sections look like S6.13, pinpoints like P6.13.2.")
+    text = b["text"]
+    start = max(0, int(start_char))
+    end = min(len(text), start + max(1000, int(max_chars)))
+    out = {k: b[k] for k in ("bank_id", "kind", "label", "title", "parent_id", "legacy_ref")}
+    out.update(text=text[start:end], start_char=start, end_char=end, total_chars=len(text),
+               complete=(start == 0 and end == len(text)),
+               next_start=(end if end < len(text) else None))
+    if end < len(text):
+        out["note"] = f"This is part of the entry. Read on with start_char={end} until next_start is empty; only then has it been read in full."
+    out["inside"] = [{"id": r["bank_id"], "kind": r["kind"], "title": r["title"]}
+                     for r in con.execute("SELECT bank_id, kind, title FROM bank WHERE parent_id = ? ORDER BY line_start", (bank_id,))]
+    out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? ORDER BY stamp", (bank_id,))]
+    return out
+
+
+def _find_page(con, ref: str):
+    r = con.execute("SELECT * FROM pages WHERE stamp = ? OR page_id = ?", (ref, ref)).fetchone()
+    if r:
+        return r
+    m = re.match(r"^(.+?)\s*(?:#|page|p)\s*(\d+)$", ref.strip(), re.I)
+    if m:
+        return con.execute("SELECT p.* FROM pages p JOIN documents d USING(doc_id) WHERE (d.file_name = ? OR d.doc_id = ?) AND p.page_num = ?",
+                           (m.group(1).strip(), m.group(1).strip(), int(m.group(2)))).fetchone()
+    return None
+
+
+def open_page(con: sqlite3.Connection, ref: str) -> dict:
+    p = _find_page(con, ref)
+    if not p:
+        raise ArepoError(f"I can't find the page '{ref}'. Use its stamp (like HILL000123), or the file name and page number ('file.pdf page 3').")
+    d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (p["doc_id"],)).fetchone()
+    out = {"stamp": p["stamp"], "page_id": p["page_id"], "document": d["file_name"], "doc_id": d["doc_id"],
+           "page": p["page_num"], "of": d["page_total"], "document_sha256": d["sha256"], "legacy_ref": p["legacy_ref"]}
+    out["looks"] = []
+    for r in con.execute("SELECT * FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)):
+        out["looks"].append({k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
+                                                 "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")})
+    if p["bank_id"]:
+        b = con.execute("SELECT bank_id, kind, title FROM bank WHERE bank_id = ?", (p["bank_id"],)).fetchone()
+        out["words_banked_in"] = {"open_with": "open_bank", "id": b["bank_id"], "kind": b["kind"], "title": b["title"]}
+    else:
+        kinds = {r["bank_ref_kind"] for r in con.execute("SELECT bank_ref_kind FROM page_reviews WHERE page_id = ?", (p["page_id"],))}
+        out["words_banked_in"] = None
+        out["note"] = ("This page's words are in an outside OCR bank that isn't loaded into this record yet."
+                       if "outside_ocr" in kinds else "This page's words aren't banked yet.")
+    return out
+
+
+def timeline(con: sqlite3.Connection, date_from=None, date_to=None, category=None, tier=None, status=None, limit=100, offset=0) -> dict:
+    sql = "SELECT fact_id, date_text, date_start, category, title, tier, status, (SELECT count(*) FROM fact_sources s WHERE s.fact_id = f.fact_id) AS n_sources FROM facts f WHERE status != 'retired'"
+    args = []
+    if date_from:
+        sql += " AND coalesce(date_end, date_start) >= ?"; args.append(date_from)
+    if date_to:
+        sql += " AND date_start <= ?"; args.append(date_to)
+    if category:
+        sql += " AND category LIKE ?"; args.append(f"%{category}%")
+    if tier:
+        sql += " AND tier = ?"; args.append(tier)
+    if status:
+        sql += " AND status = ?"; args.append(status)
+    total = con.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
+    sql += " ORDER BY date_start IS NULL, date_start, line_start LIMIT ? OFFSET ?"
+    args += [max(1, min(int(limit), 500)), max(0, int(offset))]
+    rows = [_row(r) for r in con.execute(sql, args)]
+    return {"total": total, "offset": offset, "facts": rows,
+            "note": "These are titles only. Open a fact to read it and see the pages it cites."}
+
+
+def clocks(con: sqlite3.Connection) -> list:
+    return [_row(r) for r in con.execute("SELECT * FROM clocks ORDER BY CAST(substr(clock_id, 2) AS INTEGER)")]
+
+
+def contradictions(con: sqlite3.Connection, status=None) -> list:
+    if status:
+        rows = con.execute("SELECT * FROM contradictions WHERE status = ? ORDER BY CAST(substr(d_id, 2) AS INTEGER)", (status,))
+    else:
+        rows = con.execute("SELECT * FROM contradictions ORDER BY CAST(substr(d_id, 2) AS INTEGER)")
+    return [_row(r) for r in rows]
+
+
+def correspondence(con: sqlite3.Connection, date_from=None, date_to=None) -> list:
+    sql = "SELECT * FROM correspondence WHERE 1=1"
+    args = []
+    if date_from:
+        sql += " AND date_text >= ?"; args.append(date_from)
+    if date_to:
+        sql += " AND date_text <= ?"; args.append(date_to)
+    sql += " ORDER BY CAST(substr(corr_id, 2) AS INTEGER)"
+    return [_row(r) for r in con.execute(sql, args)]
+
+
+def open_any(con: sqlite3.Connection, ident: str) -> dict:
+    i = ident.strip()
+    if re.match(r"^F\d+$", i):
+        return open_fact(con, i)
+    if re.match(r"^[SP]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
+        return open_bank(con, i)
+    if re.match(r"^C\d+$", i):
+        r = con.execute("SELECT * FROM correspondence WHERE corr_id = ?", (i,)).fetchone()
+        if r:
+            return _row(r)
+    if re.match(r"^D\d+$", i):
+        r = con.execute("SELECT * FROM contradictions WHERE d_id = ?", (i,)).fetchone()
+        if r:
+            return _row(r)
+    if re.match(r"^K\d+$", i):
+        r = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (i,)).fetchone()
+        if r:
+            return _row(r)
+    if re.match(r"^DOC\d+$", i):
+        d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (i,)).fetchone()
+        if d:
+            out = _row(d)
+            out["pages"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE doc_id = ? ORDER BY page_num", (i,))]
+            return out
+    return open_page(con, i)
+
+
+# ------------------------------------------------------------------------------------------------- proposals
+def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: str, sources, proposed_by: str, tier: str = "record") -> dict:
+    if not (date_text and title and body):
+        raise ArepoError("A proposed fact needs a date, a one-line title and the words of the fact.")
+    if tier not in ("record", "testimony", "inference", "analysis", "computed", "fact", "untagged"):
+        raise ArepoError("The tier must be one of: record, testimony, inference, analysis, computed, fact, untagged.")
+    sources = [s.strip() for s in (sources or []) if s and s.strip()]
+    if not sources:
+        raise ArepoError("A proposed fact must cite at least one page stamp or banked entry. Facts without a source don't go in the record.")
+    checked = []
+    for s in sources:
+        ok = bool(con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (s,)).fetchone() or
+                  con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone() or
+                  con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone())
+        checked.append({"source": s, "found": ok})
+    if not any(c["found"] for c in checked):
+        raise ArepoError("None of the cited sources exist in this record. Cite a page stamp (HILL000123), a banked entry (S6.13 or P6.13.2) or a letter (C12).")
+    pid = "PR-" + uuid.uuid4().hex[:10]
+    payload = {"date_text": date_text, "title": title, "body": body, "sources": sources, "tier": tier}
+    con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
+                (pid, "fact", json.dumps(payload, ensure_ascii=False), proposed_by, now()))
+    audit(con, proposed_by, "propose", pid, {"kind": "fact", "title": title, "sources": sources})
+    con.commit()
+    return {"proposal_id": pid, "status": "pending", "sources_checked": checked,
+            "message": "Proposed. It is not in the record. It waits for a person's tick."}
+
+
+def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, who: str, note: str = "") -> str:
+    from .importers.legacy_spine import parse_date
+    p = con.execute("SELECT * FROM proposals WHERE proposal_id = ?", (proposal_id,)).fetchone()
+    if not p:
+        raise ArepoError(f"There's no proposal {proposal_id}.")
+    if p["status"] != "pending":
+        raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
+    if not who.strip():
+        raise ArepoError("Say who is deciding; every tick is signed.")
+    t = now()
+    if not accept:
+        con.execute("UPDATE proposals SET status='rejected', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
+        audit(con, who, "reject", proposal_id, {"note": note})
+        return f"Rejected {proposal_id}. Nothing changed in the record."
+    payload = json.loads(p["payload_json"])
+    n = con.execute("SELECT count(*) FROM facts").fetchone()[0]
+    fid = f"F{n + 1:04d}"
+    while con.execute("SELECT 1 FROM facts WHERE fact_id = ?", (fid,)).fetchone():
+        n += 1
+        fid = f"F{n + 1:04d}"
+    start, end, prec = parse_date(payload["date_text"])
+    case_id = con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()[0]
+    con.execute("INSERT INTO facts(fact_id, case_id, date_text, date_start, date_end, date_precision, category, title, body, tier, status, created_at, created_by, legacy_ref, line_start) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                (fid, case_id, payload["date_text"], start, end, prec, payload.get("category"), payload["title"], payload["body"],
+                 payload.get("tier", "record"), "approved", t, who, f"proposal {proposal_id} by {p['proposed_by']}"))
+    for k, s in enumerate(payload["sources"], start=1):
+        if con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (s,)).fetchone():
+            kind = "bank_pinpoint" if s.startswith("P") else "bank_section"; ok = 1
+        elif con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone():
+            kind = "page"; ok = 1
+        elif con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone():
+            kind = "correspondence"; ok = 1
+        else:
+            kind = "external"; ok = 0
+        con.execute("INSERT INTO fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved) VALUES (?,?,?,?,?,?)",
+                    (f"{fid}.{k}", fid, s, kind, s, ok))
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('fact', ?, ?, ?)", (fid, payload["title"], payload["body"]))
+    con.execute("UPDATE proposals SET status='accepted', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
+    audit(con, who, "accept", proposal_id, {"fact_id": fid, "note": note})
+    return f"Accepted {proposal_id}. It is now fact {fid}, ticked by {who}."

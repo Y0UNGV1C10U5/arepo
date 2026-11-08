@@ -1,0 +1,178 @@
+"""The checker: proves the record hangs together, with no AI involved. Plain-English report plus a one-line summary."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import Counter
+
+from .db import verify_audit
+
+SECT = re.compile(r"(6\.\d+[A-Za-z]?(?:\.\d+)?)")
+
+
+def _corr_resolution(con: sqlite3.Connection):
+    """(resolved, register_only, unresolved_rows) for the correspondence register's bank references."""
+    bank = {r[0] for r in con.execute("SELECT bank_id FROM bank")}
+    resolved = register_only = 0
+    unresolved = []
+    for row in con.execute("SELECT corr_id, bank_ref FROM correspondence"):
+        ref = (row["bank_ref"] or "").strip()
+        labels = SECT.findall(ref)
+        if not labels or "register-only" in ref or ref.startswith("ledger-only"):
+            register_only += 1
+            continue
+        missing = [l for l in labels if ("P" + l if l.count(".") == 2 else "S" + l) not in bank]
+        if missing:
+            unresolved.append((row["corr_id"], row["bank_ref"], missing))
+        else:
+            resolved += 1
+    return resolved, register_only, unresolved
+
+
+def run_check(con: sqlite3.Connection):
+    """Returns (report_text, blocking_count, summary_dict)."""
+    q = lambda sql, *a: con.execute(sql, a).fetchone()[0]
+    lines = []
+    say = lines.append
+    case = con.execute("SELECT case_id, title FROM cases LIMIT 1").fetchone()
+    n_facts = q("SELECT count(*) FROM facts WHERE status != 'retired'")
+    n_pages = q("SELECT count(*) FROM pages")
+    n_docs = q("SELECT count(*) FROM documents")
+    n_bank = q("SELECT count(*) FROM bank")
+    n_rev = q("SELECT count(*) FROM page_reviews")
+    blocking = 0
+    reported = {}
+
+    say(f"Record check for {case['title'] if case else 'this case'}.")
+    say(f"The record holds {n_facts} facts, {n_docs} documents with {n_pages} pages ({n_rev} looks at those pages), and {n_bank} banked entries.")
+    say("")
+    say("Things that must be right (any problem here turns the strip red):")
+
+    # 1. fact references to the bank
+    bad_fact_bank = con.execute("SELECT f.fact_id, f.title, s.ref_text FROM fact_sources s JOIN facts f USING(fact_id) "
+                                "WHERE s.ref_kind IN ('bank_section','bank_pinpoint') AND s.resolved = 0 AND f.status != 'retired' ORDER BY f.fact_id").fetchall()
+    if bad_fact_bank:
+        blocking += len(bad_fact_bank)
+        say(f"  ✗ {len(bad_fact_bank)} references from facts to the banked text point at entries that don't exist. First ones:")
+        for r in bad_fact_bank[:8]:
+            say(f"      {r['fact_id']} ('{r['title'][:70]}') cites {r['ref_text']}")
+    else:
+        say("  ✓ Every reference a fact makes to the banked text lands on a real entry.")
+
+    # 2. page reviews' internal bank references
+    bad_page_bank = con.execute("SELECT r.review_id, p.stamp, d.file_name, p.page_num, r.bank_ref FROM page_reviews r JOIN pages p USING(page_id) JOIN documents d USING(doc_id) "
+                                "WHERE r.bank_ref_kind IN ('bank_section','bank_pinpoint') AND r.bank_id IS NULL").fetchall()
+    n_internal = q("SELECT count(*) FROM page_reviews WHERE bank_ref_kind IN ('bank_section','bank_pinpoint')")
+    if bad_page_bank:
+        blocking += len(bad_page_bank)
+        say(f"  ✗ {len(bad_page_bank)} of {n_internal} page reviews say the page's words are banked here, but the entry doesn't exist. First ones:")
+        for r in bad_page_bank[:8]:
+            say(f"      {r['stamp']} ({r['file_name']} page {r['page_num']}) says {r['bank_ref']}")
+    else:
+        say(f"  ✓ All {n_internal} pages whose words are banked here point at a real entry.")
+
+    # 3. the audit chain
+    n_audit, bad_seq = verify_audit(con)
+    if bad_seq is not None:
+        blocking += 1
+        say(f"  ✗ The audit log has been changed: the chain breaks at entry {bad_seq} of {n_audit}.")
+    else:
+        say(f"  ✓ The audit log is unbroken ({n_audit} {'entry' if n_audit == 1 else 'entries'}).")
+
+    # 4. stamps and page uniqueness (the database enforces both; this proves it)
+    dup_stamps = q("SELECT count(*) FROM (SELECT stamp FROM pages GROUP BY stamp HAVING count(*) > 1)")
+    dup_pages = q("SELECT count(*) FROM (SELECT doc_id, page_num FROM pages GROUP BY doc_id, page_num HAVING count(*) > 1)")
+    if dup_stamps or dup_pages:
+        blocking += dup_stamps + dup_pages
+        say(f"  ✗ {dup_stamps} page stamps are used twice and {dup_pages} pages appear twice.")
+    else:
+        say("  ✓ Every page stamp is used once, and every page appears once.")
+
+    # 5. correspondence references that name a banked entry which doesn't exist
+    c_ok, c_reg, c_bad = _corr_resolution(con)
+    n_corr = q("SELECT count(*) FROM correspondence")
+    if c_bad:
+        blocking += len(c_bad)
+        say(f"  ✗ {len(c_bad)} correspondence rows point at banked entries that don't exist. First ones:")
+        for cid, ref, missing in c_bad[:8]:
+            say(f"      {cid} says {ref} (missing: {', '.join(missing)})")
+    else:
+        say(f"  ✓ Every correspondence row that points at banked text lands on a real entry ({c_ok} of {n_corr}; the other {c_reg} are in the register only).")
+
+    # 6. banked letters nobody lists in the register (the case names the banked section that holds its letters)
+    settings = json.loads(con.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
+    corr_sec = settings.get("correspondence_section")
+    if corr_sec:
+        cited = set()
+        for r in con.execute("SELECT bank_ref FROM correspondence"):
+            cited.update(re.findall(re.escape(corr_sec) + r"\.\d+", r[0] or ""))
+        orphans = [r[0] for r in con.execute("SELECT label FROM bank WHERE kind = 'pinpoint' AND label LIKE ? ORDER BY line_start", (corr_sec + ".%",))
+                   if r[0] not in cited]
+        reported["banked_letters_not_in_register"] = len(orphans)
+        if orphans:
+            blocking += len(orphans)
+            say(f"  ✗ {len(orphans)} banked letters in section {corr_sec} aren't listed in the correspondence register: {', '.join(orphans[:10])}.")
+        else:
+            say(f"  ✓ Every banked letter in section {corr_sec} is listed in the correspondence register.")
+
+    say("")
+    say("Things to know (they don't turn the strip red):")
+
+    no_ref = q("SELECT count(*) FROM facts f WHERE f.status != 'retired' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
+    reported["facts_without_any_reference"] = no_ref
+    say(f"  • {no_ref} facts don't point at anything yet (no page, banked entry, letter or contradiction named).")
+
+    loose = con.execute("SELECT ref_kind, count(*) AS n FROM fact_sources s JOIN facts f USING(fact_id) WHERE s.resolved = 0 AND s.ref_kind IN ('correspondence','contradiction') AND f.status != 'retired' GROUP BY ref_kind").fetchall()
+    loose_d = {r["ref_kind"]: r["n"] for r in loose}
+    reported["fact_refs_to_missing_letters"] = loose_d.get("correspondence", 0)
+    reported["fact_refs_to_missing_contradictions"] = loose_d.get("contradiction", 0)
+    say(f"  • {loose_d.get('correspondence', 0)} references from facts name a letter number, and {loose_d.get('contradiction', 0)} name a contradiction number, that isn't in the record.")
+
+    outside = con.execute("SELECT bank_ref FROM page_reviews WHERE bank_ref_kind = 'outside_ocr'").fetchall()
+    out_files = Counter(re.sub(r"\s+p\d+\b.*$", "", r[0].split("·", 1)[-1].strip()) for r in outside)
+    reported["pages_banked_outside"] = len(outside)
+    say(f"  • {len(outside)} page reviews say the page's words are in an outside OCR bank that isn't loaded here ({len(out_files)} files), so they can't be checked yet.")
+
+    gaps = 0
+    missing_pages = 0
+    for d in con.execute("SELECT doc_id, page_total FROM documents WHERE page_total IS NOT NULL"):
+        have = {r[0] for r in con.execute("SELECT page_num FROM pages WHERE doc_id = ?", (d["doc_id"],))}
+        want = set(range(1, d["page_total"] + 1))
+        if want - have:
+            gaps += 1
+            missing_pages += len(want - have)
+    reported["documents_with_missing_pages"] = gaps
+    reported["missing_pages"] = missing_pages
+    say(f"  • {gaps} documents have pages nobody has looked at yet ({missing_pages} pages in all).")
+
+    multi = q("SELECT count(*) FROM (SELECT page_id FROM page_reviews GROUP BY page_id HAVING count(*) > 1)")
+    reported["pages_looked_at_more_than_once"] = multi
+    say(f"  • {multi} pages have been looked at more than once (each look is kept).")
+
+    flags = Counter((r[0] or "").strip() for r in con.execute("SELECT flag FROM page_reviews"))
+    flagged = {k: v for k, v in flags.items() if k and k not in ("none",)}
+    reported["page_flags"] = flagged
+    if flagged:
+        say("  • Page flags: " + "; ".join(f"{v} {k.replace('_', ' ').replace(';', ' and ')}" for k, v in sorted(flagged.items(), key=lambda kv: -kv[1])) + ".")
+
+    imported = q("SELECT count(*) FROM facts WHERE status = 'imported'")
+    reported["facts_imported_not_reticked"] = imported
+    say(f"  • {imported} of {n_facts} facts were carried over from the old record and haven't been re-ticked in Arepo yet.")
+
+    tiers = Counter(r[0] for r in con.execute("SELECT tier FROM facts WHERE status != 'retired'"))
+    say("  • How sure the facts are: " + ", ".join(f"{v} {k}" for k, v in tiers.most_common()) + ".")
+
+    open_d = q("SELECT count(*) FROM contradictions WHERE status = 'open'")
+    say(f"  • {open_d} contradictions are open.")
+    pending = q("SELECT count(*) FROM proposals WHERE status = 'pending'")
+    say(f"  • {pending} proposals are waiting for a tick.")
+
+    verdict = "CLEAN" if blocking == 0 else f"{blocking} blocking"
+    summary = (f"RECORD CHECK: {n_facts} facts · {n_pages} pages · {n_docs} documents · {n_bank} bank entries | {verdict} | "
+               f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}")
+    say("")
+    say(summary)
+    summ = {"facts": n_facts, "pages": n_pages, "documents": n_docs, "bank": n_bank, "page_reviews": n_rev,
+            "blocking": blocking, "correspondence_resolved": c_ok, "correspondence_register_only": c_reg, **reported}
+    return "\n".join(lines), blocking, summ
