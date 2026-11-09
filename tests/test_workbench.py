@@ -210,22 +210,23 @@ def rich_db(tmp_path, legacy_dir):
 
 
 def test_the_old_timeline_sections_move_onto_the_workbench_word_for_word(rich_db):
+    # Strategy by front is its own lane now (tests/test_lanes.py), so the workbench takes next actions, standing items and theories.
     con = connect(rich_db)
     dry = wb.notes_from_legacy(con, who="Andy", dry_run=True)
-    assert {s["kind"]: s["notes"] for s in dry["sections"].values()} == {"next step": 4, "standing": 4, "strategy": 3, "theory": 2}
+    assert {s["kind"]: s["notes"] for s in dry["sections"].values()} == {"next step": 4, "standing": 4, "theory": 2}
     assert con.execute("SELECT count(*) FROM notes").fetchone()[0] == 0
     rep = wb.notes_from_legacy(con, who="Andy")
-    assert rep["notes"] == 13
+    assert rep["notes"] == 10
     rows = {r["title"]: r for r in con.execute("SELECT * FROM notes")}
     assert rows["Draft the reply to the manager,"]["body"] == "2. Draft the reply to the manager,\n   keeping it short."
     assert rows["S2 — Never call the office"]["body"] == "#: S2\nItem: Never call the office\nSince: BUILD5"
     assert rows["T2 — The ledger was backdated"]["kind"] == "theory" and "Status: parked" in rows["T2 — The ledger was backdated"]["body"]
-    assert rows["Front 1 — Repairs"]["body"].startswith("#### Front 1 — Repairs\n- Push on the hot water.")
+    assert not any("Front 1" in t for t in rows)
     assert any(t.endswith(": introduction") and "Ranked by urgency." in r["body"] for t, r in rows.items())
     assert "Carried since the first build." in {r["body"] for r in rows.values()}
     assert all(r["came_from"].startswith("the old timeline, BUILD7:") for r in rows.values())
     moved = {r[0] for r in con.execute("SELECT section_id FROM legacy_sections WHERE converted_to = 'notes'")}
-    assert moved == {"part-4-4b", "part-4-4c", "part-4-4d", "part-4-4e"}
+    assert moved == {"part-4-4b", "part-4-4c", "part-4-4e"}
     assert {h["kind"] for h in search(con, "backdated")} == {"note"}
     with pytest.raises(ArepoError, match="already been moved"):
         wb.notes_from_legacy(con, who="Andy", sections=["part-4-4e"])
@@ -248,7 +249,7 @@ INSERT INTO fs3 SELECT * FROM fact_sources; DROP TABLE fact_sources; ALTER TABLE
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(db)
-    assert "version 4" in migrate(db, who="test")
+    assert "version 5" in migrate(db, who="test")
     con = connect(db)
     assert con.execute("SELECT count(*) FROM fact_sources").fetchone()[0] == n_sources
     assert "'statement'" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'fact_sources'").fetchone()[0]

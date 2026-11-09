@@ -1,0 +1,325 @@
+"""Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its status and its front.
+
+Each version is a file in the case folder, fingerprinted when it's recorded. A recorded file is never changed or removed:
+a new version is a new file. Status (draft, sent, served, filed) changes by adding a version of the draft, with the reason,
+so the history shows which file was sent, served or filed, and when. Drafts are work product beside the record, never facts."""
+from __future__ import annotations
+
+import csv
+import os
+import re
+import shutil
+import sqlite3
+
+from . import lanes
+from .db import ArepoError, audit, begin_write, next_id, now, sha256_file
+from .lanes import DRAFT, clean
+
+KINDS = ("motion", "letter", "stipulation", "pleading", "discovery set", "proposed order", "brief", "other", "not sorted")
+STATUSES = ("draft", "sent", "served", "filed", "not sorted")
+FOLDER = "Drafts and filings"
+LOOKS_LIKE = "Drafts look like DR3; 'arepo drafts' lists them."
+WHAT_THIS_IS = "A draft or filing: work product beside the record, kept with every version. Not a fact; the filed paper is the record."
+DOC_TYPES = (".pdf", ".odt", ".docx", ".doc", ".txt", ".md", ".html", ".htm", ".rtf")
+
+
+def case_folder(con: sqlite3.Connection) -> str:
+    """The folder the case database sits in: the case folder."""
+    for r in con.execute("PRAGMA database_list"):
+        if r[1] == "main" and r[2]:
+            return os.path.dirname(os.path.realpath(r[2]))
+    raise ArepoError("This database has no folder on disk, so drafts can't be kept beside it.")
+
+
+def _check(kind=None, status=None):
+    if kind is not None and kind not in KINDS:
+        raise ArepoError(f"A draft's kind is one of: {', '.join(KINDS)}.")
+    if status is not None and status not in STATUSES:
+        raise ArepoError(f"A draft's status is one of: {', '.join(STATUSES)}.")
+
+
+def _front(con, front_id):
+    if not front_id:
+        return None
+    f = con.execute("SELECT kind FROM fronts WHERE front_id = ?", (front_id,)).fetchone()
+    if not f or f["kind"] != "front":
+        raise ArepoError(f"{front_id} isn't a front. 'arepo fronts' lists them.")
+    return front_id
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w .,()&'-]+", "_", name).strip(" ._")[:80] or "draft"
+
+
+def _index(con, draft_id) -> None:
+    d = lanes.get(con, DRAFT, draft_id)
+    files = " ".join(f"{r['label'] or ''} {os.path.basename(r['file_path'])}" for r in
+                     con.execute("SELECT label, file_path FROM draft_files WHERE draft_id = ? ORDER BY file_no", (draft_id,)))
+    lanes.index(con, "draft", draft_id, d["title"], f"{d['kind']} {d['status']} {files}")
+
+
+def _take_file(con, draft_id: str, title: str, src: str, allow_outside: bool):
+    """Where the file will be recorded: in place if it's already in the case folder; otherwise copied in (only when a person
+    asked from the command line). Returns (path, sha256, bytes, copied)."""
+    src = os.path.abspath(os.path.expanduser(src or ""))
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise ArepoError(f"There's no file at {src}.")
+    folder = case_folder(con)
+    real = os.path.realpath(src)
+    if real.startswith(folder + os.sep):
+        return real, sha256_file(real), os.path.getsize(real), False
+    if not allow_outside:
+        raise ArepoError(f"{src} isn't in the case folder ({folder}). Save it there first; a person can also copy it in with 'arepo draft-file'.")
+    dest_dir = os.path.join(folder, FOLDER, _safe(f"{draft_id} {title}"))
+    os.makedirs(dest_dir, exist_ok=True)
+    base, ext = os.path.splitext(os.path.basename(src))
+    dest, k = os.path.join(dest_dir, base + ext), 2
+    while os.path.exists(dest):
+        dest, k = os.path.join(dest_dir, f"{base} ({k}){ext}"), k + 1
+    shutil.copy2(src, dest)
+    sha = sha256_file(dest)
+    if sha != sha256_file(src):
+        os.remove(dest)
+        raise ArepoError(f"The copy of {src} doesn't match the original, so it wasn't kept. Check the disk and try again.")
+    return dest, sha, os.path.getsize(dest), True
+
+
+def _record_file(con, draft_id, title, src, who, label, note, allow_outside, copies):
+    path, sha, size, copied = _take_file(con, draft_id, title, src, allow_outside)
+    if copied:
+        copies.append(path)
+    same = con.execute("SELECT file_no FROM draft_files WHERE draft_id = ? AND sha256 = ?", (draft_id, sha)).fetchone()
+    if same:
+        raise ArepoError(f"That exact file is already recorded as file {same[0]} of {draft_id}. Nothing was added.")
+    file_no = 1 + (con.execute("SELECT max(file_no) FROM draft_files WHERE draft_id = ?", (draft_id,)).fetchone()[0] or 0)
+    con.execute("INSERT INTO draft_files(draft_id, file_no, label, file_path, sha256, bytes, added_at, added_by, note) VALUES (?,?,?,?,?,?,?,?,?)",
+                (draft_id, file_no, clean(label), path, sha, size, now(), who, clean(note)))
+    row = con.execute("SELECT * FROM draft_files WHERE draft_id = ? AND file_no = ?", (draft_id, file_no)).fetchone()
+    audit(con, who, "draft-file", draft_id, {"file_no": file_no, "file_sha256": sha, "sha256": lanes.file_sha(row), "copied_in": copied})
+    return file_no, path
+
+
+def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not sorted", status: str = "draft", front_id=None,
+              file_path=None, label=None, came_from=None, why: str = "filed", note=None, allow_outside: bool = False,
+              commit: bool = True) -> dict:
+    """Start a draft (a motion, letter, stipulation, pleading, discovery set ...), optionally with its first file."""
+    kind = (kind or "not sorted").strip().lower()
+    status = (status or "draft").strip().lower()
+    _check(kind, status)
+    title, who = (title or "").strip(), (who or "").strip()
+    if not title:
+        raise ArepoError("A draft needs a title, e.g. 'Motion for leave to file the SAC'.")
+    if not who:
+        raise ArepoError("Say who is recording the draft: a person's name, or the AI's.")
+    copies = []
+    begin_write(con)
+    try:
+        fid = _front(con, clean(front_id))
+        did = next_id(con, "drafts", "draft_id", "DR")
+        lanes.insert(con, DRAFT, did, {"title": title, "kind": kind, "front_id": fid, "status": status,
+                                       "current_file": 1 if file_path else None, "came_from": clean(came_from)},
+                     who=who, why=(why or "").strip() or "filed")
+        path = None
+        if file_path:
+            _, path = _record_file(con, did, title, file_path, who, label, note, allow_outside, copies)
+        _index(con, did)
+        if commit:
+            con.commit()
+        return {"draft_id": did, "file": path, "message": f"Recorded {did} ({kind}, {status})" + (f" with its file at {path}" if path else "") + "."}
+    except Exception:
+        if commit:
+            con.rollback()
+        for c in copies:
+            if os.path.exists(c):
+                os.remove(c)
+        raise
+
+
+def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, who: str, why: str, label=None, status=None,
+                   note=None, allow_outside: bool = False, commit: bool = True) -> dict:
+    """Record a new version of a draft as a new file, and make it the one the draft's status is about."""
+    who, why = lanes.who_why(who, why, "recording the file")
+    status = status.strip().lower() if status else None
+    _check(None, status)
+    copies = []
+    begin_write(con)
+    try:
+        d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+        file_no, path = _record_file(con, draft_id, d["title"], file_path, who, label, note, allow_outside, copies)
+        lanes.update(con, DRAFT, draft_id, {"current_file": file_no, "status": status}, who=who, why=why)
+        _index(con, draft_id)
+        if commit:
+            con.commit()
+        row = lanes.get(con, DRAFT, draft_id)
+        return {"draft_id": draft_id, "file_no": file_no, "file": path, "status": row["status"],
+                "message": f"{draft_id} file {file_no}{' (' + label + ')' if label else ''} recorded at {path}; status {row['status']}."}
+    except Exception:
+        if commit:
+            con.rollback()
+        for c in copies:
+            if os.path.exists(c):
+                os.remove(c)
+        raise
+
+
+def update_draft(con: sqlite3.Connection, draft_id: str, *, who: str, why: str, title=None, kind=None, front_id=None, status=None,
+                 current_file=None, commit: bool = True) -> dict:
+    """Change a draft by adding a version: its status (with the date in the reason), kind, front, title, or which file it's about."""
+    who, why = lanes.who_why(who, why, "changing the draft")
+    kind = kind.strip().lower() if kind else None
+    status = status.strip().lower() if status else None
+    _check(kind, status)
+    begin_write(con)
+    try:
+        lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+        if current_file is not None and not con.execute("SELECT 1 FROM draft_files WHERE draft_id = ? AND file_no = ?",
+                                                        (draft_id, int(current_file))).fetchone():
+            raise ArepoError(f"{draft_id} has no file {current_file}.")
+        changes = {"title": clean(title), "kind": kind, "status": status, "front_id": _front(con, clean(front_id)),
+                   "current_file": int(current_file) if current_file is not None else None}
+        version = lanes.update(con, DRAFT, draft_id, changes, who=who, why=why)
+        if not version:
+            raise ArepoError(f"Nothing to change in {draft_id}.")
+        _index(con, draft_id)
+        if commit:
+            con.commit()
+        row = lanes.get(con, DRAFT, draft_id)
+        return {"draft_id": draft_id, "version": version, "status": row["status"],
+                "message": f"{draft_id} is now version {version}: {row['kind']}, {row['status']}"
+                           + (f", on {row['front_id']}" if row["front_id"] else "") + ". Every earlier version is kept."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
+def open_draft(con: sqlite3.Connection, draft_id: str, history: bool = False) -> dict:
+    d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+    out = {k: d[k] for k in d.keys()}
+    out["what_this_is"] = WHAT_THIS_IS
+    out["files"] = [dict(r) for r in con.execute("SELECT file_no, label, file_path, sha256, bytes, added_at, added_by, note "
+                                                 "FROM draft_files WHERE draft_id = ? ORDER BY file_no", (draft_id,))]
+    out["versions"] = lanes.versions(con, DRAFT, draft_id, history)
+    if d["status"] == "not sorted" or d["kind"] == "not sorted":
+        out["note"] = "Not sorted yet: say what kind of paper it is and what happened to it (draft, sent, served or filed)."
+    return out
+
+
+def list_drafts(con: sqlite3.Connection, status=None, front=None) -> dict:
+    sql = ("SELECT d.draft_id, d.title, d.kind, d.status, d.front_id, d.current_file, d.changed_at, "
+           "(SELECT count(*) FROM draft_files f WHERE f.draft_id = d.draft_id) AS files FROM drafts d WHERE 1=1")
+    args = []
+    if status:
+        _check(None, status.strip().lower())
+        sql += " AND d.status = ?"; args.append(status.strip().lower())
+    if front:
+        sql += " AND d.front_id = ?"; args.append(front)
+    rows = [dict(r) for r in con.execute(sql + " ORDER BY CAST(substr(d.draft_id, 3) AS INTEGER)", args)]
+    counts = {s: c for s, c in con.execute("SELECT status, count(*) FROM drafts GROUP BY status")}
+    return {"counts": counts, "drafts": rows, "note": "Drafts and filings, each with every version kept. Open one to see its files and history."}
+
+
+# --------------------------------------------------------------------------- seeding from folders of existing drafts
+_VERSION = re.compile(r"(?:^|[ _-])(v\d+(?:[._]\d+)*[a-z]?)(?=$|[ _.-])", re.I)
+_DATE = re.compile(r"(?:^|[ _-])((?:19|20)\d{2}[-_]?\d{2}[-_]?\d{2})(?=$|[ _.-])")
+_NOISE = re.compile(r"(?:^|[ _-])(final|master|copy|\(\d+\)|\d)(?=$|[ _.-])", re.I)
+
+
+def stem(file_name: str):
+    """(a name shared by every version of the same paper, the version or date that tells them apart).
+    'STIP_v6C_2026-09-28.txt' -> ('stip', 'v6C 2026-09-28')."""
+    base = os.path.splitext(os.path.basename(file_name))[0]
+    label = [m.group(1) for m in _VERSION.finditer(base)] + [m.group(1) for m in _DATE.finditer(base)]
+    s = _VERSION.sub(" ", base)
+    s = _DATE.sub(" ", s)
+    s = _NOISE.sub(" ", s)
+    s = re.sub(r"[_\- ]+", " ", s).strip().lower()
+    return (s or base.lower()), " ".join(label)
+
+
+def plan_from_folder(folder: str, out_csv: str) -> dict:
+    """Write a plan for seeding drafts from a folder of existing papers: one row per file, grouped into drafts by a shared name.
+    Kind, front and status are left blank for a person to fill in; blank means 'not sorted'. Nothing is recorded."""
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        raise ArepoError(f"There's no folder at {folder}.")
+    if os.path.exists(out_csv):
+        raise ArepoError(f"{out_csv} already exists. Pick a new name so nothing is overwritten.")
+    rows = []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for fn in sorted(filenames):
+            p = os.path.join(dirpath, fn)
+            if fn.startswith(".") or os.path.islink(p) or os.path.splitext(fn)[1].lower() not in DOC_TYPES:
+                continue
+            title, label = stem(fn)
+            rows.append({"file": p, "draft": title, "kind": "", "front": "", "label": label, "status": "", "why": ""})
+    rows.sort(key=lambda r: (r["draft"], r["label"], r["file"]))
+    with open(out_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["file", "draft", "kind", "front", "label", "status", "why"])
+        w.writeheader()
+        w.writerows(rows)
+    return {"files": len(rows), "drafts": len({r["draft"] for r in rows}), "plan": out_csv}
+
+
+def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run: bool = False) -> dict:
+    """Record drafts from a plan (see plan_from_folder): rows with the same 'draft' name become one draft, in the order given,
+    each row a file (a version). Files outside the case folder are copied into its 'Drafts and filings' folder; nothing is
+    overwritten. A blank kind, status or front means 'not sorted' or none. All in one go: if any row is wrong, nothing is recorded."""
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is seeding the drafts.")
+    with open(plan_csv, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    need = {"file", "draft"}
+    if not rows or not need <= set(rows[0]):
+        raise ArepoError("The plan needs at least the columns 'file' and 'draft' (make one with 'arepo drafts-plan').")
+    fronts = {r["front_id"]: r["front_id"] for r in con.execute("SELECT front_id FROM fronts WHERE kind = 'front'")}
+    fronts.update({r["title"].strip().lower(): r["front_id"] for r in con.execute("SELECT front_id, title FROM fronts WHERE kind = 'front'")})
+    groups, problems = {}, []
+    for i, r in enumerate(rows, start=2):
+        name = (r.get("draft") or "").strip()
+        path = os.path.abspath(os.path.expanduser((r.get("file") or "").strip()))
+        kind = (r.get("kind") or "").strip().lower() or "not sorted"
+        status = (r.get("status") or "").strip().lower() or "not sorted"
+        front = (r.get("front") or "").strip()
+        if not name:
+            problems.append(f"row {i}: no draft name")
+        if not os.path.isfile(path):
+            problems.append(f"row {i}: no file at {path}")
+        if kind not in KINDS:
+            problems.append(f"row {i}: kind '{kind}' (use one of: {', '.join(KINDS)})")
+        if status not in STATUSES:
+            problems.append(f"row {i}: status '{status}' (use one of: {', '.join(STATUSES)})")
+        fid = fronts.get(front) or fronts.get(front.lower()) if front else None
+        if front and not fid:
+            problems.append(f"row {i}: no front called '{front}'")
+        groups.setdefault(name, []).append({"path": path, "kind": kind, "status": status, "front": fid,
+                                            "label": (r.get("label") or "").strip(), "why": (r.get("why") or "").strip(), "row": i})
+    if problems:
+        raise ArepoError("The plan has problems, so nothing was recorded: " + "; ".join(problems[:8]) + ("; and more" if len(problems) > 8 else "") + ".")
+    report = {"drafts": len(groups), "files": len(rows), "dry_run": dry_run}
+    if dry_run:
+        return report
+    copies, made = [], []
+    begin_write(con)
+    try:
+        for name, files in groups.items():
+            first = files[0]
+            res = add_draft(con, title=name, who=who, kind=first["kind"], status=first["status"], front_id=first["front"],
+                            file_path=first["path"], label=first["label"], why=first["why"] or f"seeded from {os.path.basename(plan_csv)}",
+                            allow_outside=True, commit=False, came_from=f"seeded from {os.path.basename(plan_csv)}, row {first['row']}")
+            made.append(res["draft_id"])
+            for f in files[1:]:
+                add_draft_file(con, res["draft_id"], file_path=f["path"], who=who, label=f["label"], status=f["status"],
+                               why=f["why"] or f"seeded from {os.path.basename(plan_csv)}, row {f['row']}", allow_outside=True, commit=False)
+        con.commit()
+    except Exception:
+        con.rollback()
+        folder = os.path.join(case_folder(con), FOLDER)
+        for did in made:
+            for p in [os.path.join(dp, fn) for dp, _, fns in os.walk(folder) for fn in fns if os.path.basename(dp).startswith(did + " ")]:
+                os.remove(p)
+        raise
+    report["made"] = made
+    return report

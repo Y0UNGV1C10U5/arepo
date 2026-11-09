@@ -38,8 +38,14 @@ def case_info(con: sqlite3.Connection) -> dict:
             "settled_statements": q("SELECT count(*) FROM statements"),
             "working_notes": q("SELECT count(*) FROM notes"),
             "working_notes_open": q("SELECT count(*) FROM notes WHERE status IN ('open','working')"),
+            "fronts": q("SELECT count(*) FROM fronts WHERE kind = 'front'"),
+            "fronts_active": q("SELECT count(*) FROM fronts WHERE kind = 'front' AND state = 'active'"),
+            "evidence_wanted_still_to_come": q("SELECT count(*) FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted')"),
+            "drafts_and_filings": q("SELECT count(*) FROM drafts"),
         },
-        "workbench": "Working notes (N1, N2, ...) hold strategy, theories, leads, memories, decisions and next steps. They're not part of the record.",
+        "workbench": ("Working notes (N1, N2, ...) hold theories, leads, memories, decisions and next steps; fronts (FR1, ...) hold the strategy; "
+                      "evidence wanted (L1, ...) lists what's still to come in; drafts and filings (DR1, ...) keep every version of every paper. "
+                      "None of them is part of the record."),
     }
 
 
@@ -253,6 +259,15 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
     i = ident.strip()
     if re.match(r"^F\d+$", i):
         return open_fact(con, i)
+    if re.match(r"^FR\d+$", i):
+        from .fronts import open_front
+        return open_front(con, i, history=history)
+    if re.match(r"^DR\d+$", i):
+        from .drafts import open_draft
+        return open_draft(con, i, history=history)
+    if re.match(r"^L(N?)\d+", i) and con.execute("SELECT 1 FROM evidence_wanted WHERE item_id = ?", (i,)).fetchone():
+        from .evidence import open_evidence
+        return open_evidence(con, i, history=history)
     if re.match(r"^N\d+$", i):
         return open_note(con, i, history=history)
     if re.match(r"^ST\d+$", i):

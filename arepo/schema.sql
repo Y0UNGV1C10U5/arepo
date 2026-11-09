@@ -1,8 +1,10 @@
--- Arepo case database, schema version 4. One database file holds one case.
+-- Arepo case database, schema version 5. One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
 -- Version 4 adds the workbench (working notes, every version kept) and settled statements, which facts can cite.
+-- Version 5 adds the lanes beside the workbench: fronts (strategy), evidence wanted, and drafts and filings, each with
+-- every version kept; a next move on every note and a 'merged' state for duplicates; and when banked text was added.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -52,7 +54,8 @@ CREATE TABLE IF NOT EXISTS bank (
   line_end   INTEGER,
   legacy_ref TEXT,
   grade      TEXT,                   -- NULL = word for word from the record; 'machine-read' = OCR, a finding aid
-  page_num   INTEGER                 -- for OCR pages: the page of the file
+  page_num   INTEGER,                -- for OCR pages: the page of the file
+  added_at   TEXT                    -- when it was banked (NULL = before schema 5)
 );
 CREATE INDEX IF NOT EXISTS bank_label ON bank(kind, label);
 
@@ -241,9 +244,11 @@ CREATE TABLE IF NOT EXISTS notes (
   kind       TEXT NOT NULL CHECK (kind IN ('strategy','theory','idea','lead','memory','observation','decision','next step','standing','summary','general')),
   title      TEXT NOT NULL,
   body       TEXT NOT NULL,
-  status     TEXT NOT NULL CHECK (status IN ('open','working','parked','dead end','done','in record')),
+  status     TEXT NOT NULL CHECK (status IN ('open','working','parked','dead end','done','in record','merged')),
   came_from  TEXT,                            -- where it came from: a chat, a call, a reading session, the old timeline
   jogged_by  TEXT,                            -- what brought it to mind: a page stamp, a letter, a document
+  next_move  TEXT,                            -- what moves it on: for a lead, what would settle it; for a theory, what would prove or kill it
+  merged_into TEXT REFERENCES notes(note_id), -- for a note marked 'merged': the note it was folded into
   version    INTEGER NOT NULL,
   changed_at TEXT NOT NULL,                   -- when this version was written
   changed_by TEXT NOT NULL,                   -- who wrote this version: a person, or the AI that filed it
@@ -263,6 +268,8 @@ CREATE TABLE IF NOT EXISTS note_versions (
   changed_at TEXT NOT NULL,
   changed_by TEXT NOT NULL,
   why        TEXT,
+  next_move  TEXT,
+  merged_into TEXT,
   PRIMARY KEY (note_id, version)
 );
 
@@ -270,16 +277,16 @@ CREATE TRIGGER IF NOT EXISTS notes_start_at_one BEFORE INSERT ON notes WHEN NEW.
 BEGIN SELECT RAISE(ABORT, 'A new working note starts at version 1.'); END;
 CREATE TRIGGER IF NOT EXISTS notes_keep_first AFTER INSERT ON notes
 BEGIN
-  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why)
-  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why);
+  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why, next_move, merged_into)
+  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why, NEW.next_move, NEW.merged_into);
 END;
 CREATE TRIGGER IF NOT EXISTS notes_one_version_at_a_time BEFORE UPDATE ON notes
 WHEN NEW.version != OLD.version + 1 OR NEW.note_id != OLD.note_id
 BEGIN SELECT RAISE(ABORT, 'A working note changes only by adding a new version; every version is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS notes_keep_each AFTER UPDATE ON notes
 BEGIN
-  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why)
-  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why);
+  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why, next_move, merged_into)
+  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why, NEW.next_move, NEW.merged_into);
 END;
 CREATE TRIGGER IF NOT EXISTS notes_no_delete BEFORE DELETE ON notes
 BEGIN SELECT RAISE(ABORT, 'Working notes are kept. Mark one parked or a dead end instead.'); END;
@@ -296,6 +303,7 @@ CREATE TABLE IF NOT EXISTS note_links (
   added_by  TEXT NOT NULL,
   PRIMARY KEY (note_id, target_id)
 );
+CREATE INDEX IF NOT EXISTS note_links_target ON note_links(target_id);
 
 -- Settled statements: what a person has decided to stand behind, in their own words as of the day they settled it.
 -- Part of the record, and only ever made by a person. A fact tagged testimony can cite one.
@@ -316,6 +324,203 @@ BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it
 CREATE TRIGGER IF NOT EXISTS statements_no_delete BEFORE DELETE ON statements
 BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
 
+-- The lanes beside the workbench (schema 5). Like working notes, none of them is part of the record: nothing in the record
+-- cites them, and each changes only by adding a version, every version kept.
+
+-- Fronts: the strategy lane. A front has an aim, where it stands now, what would win or lose it, and a state.
+-- The top of the lane holds what applies to every front: the ground rules, the orientation, carried lists.
+CREATE TABLE IF NOT EXISTS fronts (
+  front_id   TEXT PRIMARY KEY,                -- 'FR1', 'FR2', ...
+  kind       TEXT NOT NULL CHECK (kind IN ('front','top of lane')),
+  title      TEXT NOT NULL,
+  aim        TEXT,                            -- what the front is for
+  position   TEXT NOT NULL,                   -- where it stands now (for the top of the lane: its words)
+  win_if     TEXT,                            -- what would win it
+  lose_if    TEXT,                            -- what would lose it
+  state      TEXT NOT NULL CHECK (state IN ('active','paused','won','lost','dropped','standing')),
+  place      INTEGER NOT NULL,                -- its order in the lane
+  came_from  TEXT,
+  version    INTEGER NOT NULL,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  why        TEXT,
+  legacy_ref TEXT,
+  CHECK ((kind = 'front' AND state != 'standing') OR (kind = 'top of lane' AND state = 'standing'))
+);
+CREATE TABLE IF NOT EXISTS front_versions (
+  front_id   TEXT NOT NULL REFERENCES fronts(front_id),
+  version    INTEGER NOT NULL,
+  kind       TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  aim        TEXT,
+  position   TEXT NOT NULL,
+  win_if     TEXT,
+  lose_if    TEXT,
+  state      TEXT NOT NULL,
+  came_from  TEXT,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  why        TEXT,
+  PRIMARY KEY (front_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS fronts_start_at_one BEFORE INSERT ON fronts WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new front starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS fronts_keep_first AFTER INSERT ON fronts
+BEGIN
+  INSERT INTO front_versions(front_id, version, kind, title, aim, position, win_if, lose_if, state, came_from, changed_at, changed_by, why)
+  VALUES (NEW.front_id, NEW.version, NEW.kind, NEW.title, NEW.aim, NEW.position, NEW.win_if, NEW.lose_if, NEW.state, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS fronts_one_version_at_a_time BEFORE UPDATE ON fronts
+WHEN NEW.version != OLD.version + 1 OR NEW.front_id != OLD.front_id OR NEW.place != OLD.place
+BEGIN SELECT RAISE(ABORT, 'A front changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS fronts_keep_each AFTER UPDATE ON fronts
+BEGIN
+  INSERT INTO front_versions(front_id, version, kind, title, aim, position, win_if, lose_if, state, came_from, changed_at, changed_by, why)
+  VALUES (NEW.front_id, NEW.version, NEW.kind, NEW.title, NEW.aim, NEW.position, NEW.win_if, NEW.lose_if, NEW.state, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS fronts_no_delete BEFORE DELETE ON fronts
+BEGIN SELECT RAISE(ABORT, 'Fronts are kept. Mark one paused, won, lost or dropped instead.'); END;
+CREATE TRIGGER IF NOT EXISTS front_versions_no_update BEFORE UPDATE ON front_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS front_versions_no_delete BEFORE DELETE ON front_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
+
+-- Evidence wanted: the live list of evidence still to come into the record (the old held vs not-held ledger).
+-- Ids carry over the old ledger's numbers (L1, L2, ...); new items take the next free number.
+CREATE TABLE IF NOT EXISTS evidence_wanted (
+  item_id     TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('item','top of lane')),
+  title       TEXT NOT NULL,                  -- what the evidence is
+  body        TEXT NOT NULL,                  -- the full words (a row from the old ledger: every cell, labelled)
+  state       TEXT NOT NULL CHECK (state IN ('held','not held','asked for','not sorted','standing')),
+  coming_from TEXT,                           -- where it's coming from: who has it, or how it will be got
+  settled_by  TEXT,                           -- the document, page or banked entry in the record that settles it, once it arrives
+  place       INTEGER NOT NULL,
+  came_from   TEXT,
+  version     INTEGER NOT NULL,
+  changed_at  TEXT NOT NULL,
+  changed_by  TEXT NOT NULL,
+  why         TEXT,
+  legacy_ref  TEXT,
+  CHECK ((kind = 'item' AND state != 'standing') OR (kind = 'top of lane' AND state = 'standing'))
+);
+CREATE TABLE IF NOT EXISTS evidence_versions (
+  item_id     TEXT NOT NULL REFERENCES evidence_wanted(item_id),
+  version     INTEGER NOT NULL,
+  kind        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  state       TEXT NOT NULL,
+  coming_from TEXT,
+  settled_by  TEXT,
+  came_from   TEXT,
+  changed_at  TEXT NOT NULL,
+  changed_by  TEXT NOT NULL,
+  why         TEXT,
+  PRIMARY KEY (item_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS evidence_start_at_one BEFORE INSERT ON evidence_wanted WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new evidence-wanted item starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_keep_first AFTER INSERT ON evidence_wanted
+BEGIN
+  INSERT INTO evidence_versions(item_id, version, kind, title, body, state, coming_from, settled_by, came_from, changed_at, changed_by, why)
+  VALUES (NEW.item_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.state, NEW.coming_from, NEW.settled_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_one_version_at_a_time BEFORE UPDATE ON evidence_wanted
+WHEN NEW.version != OLD.version + 1 OR NEW.item_id != OLD.item_id OR NEW.place != OLD.place
+BEGIN SELECT RAISE(ABORT, 'An evidence-wanted item changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_keep_each AFTER UPDATE ON evidence_wanted
+BEGIN
+  INSERT INTO evidence_versions(item_id, version, kind, title, body, state, coming_from, settled_by, came_from, changed_at, changed_by, why)
+  VALUES (NEW.item_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.state, NEW.coming_from, NEW.settled_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence_wanted
+BEGIN SELECT RAISE(ABORT, 'Evidence-wanted items are kept. Mark one held or not held instead.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_versions_no_update BEFORE UPDATE ON evidence_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_versions_no_delete BEFORE DELETE ON evidence_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
+
+-- Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its status and its front.
+-- Each version is a file in the case folder, fingerprinted when it was recorded; files are never changed or removed.
+CREATE TABLE IF NOT EXISTS drafts (
+  draft_id     TEXT PRIMARY KEY,              -- 'DR1', 'DR2', ...
+  title        TEXT NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('motion','letter','stipulation','pleading','discovery set','proposed order','brief','other','not sorted')),
+  front_id     TEXT REFERENCES fronts(front_id),
+  status       TEXT NOT NULL CHECK (status IN ('draft','sent','served','filed','not sorted')),
+  current_file INTEGER,                       -- which of its files the status is about (draft_files.file_no)
+  came_from    TEXT,
+  version      INTEGER NOT NULL,
+  changed_at   TEXT NOT NULL,
+  changed_by   TEXT NOT NULL,
+  why          TEXT,
+  legacy_ref   TEXT
+);
+CREATE TABLE IF NOT EXISTS draft_versions (
+  draft_id     TEXT NOT NULL REFERENCES drafts(draft_id),
+  version      INTEGER NOT NULL,
+  title        TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  front_id     TEXT,
+  status       TEXT NOT NULL,
+  current_file INTEGER,
+  came_from    TEXT,
+  changed_at   TEXT NOT NULL,
+  changed_by   TEXT NOT NULL,
+  why          TEXT,
+  PRIMARY KEY (draft_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS drafts_start_at_one BEFORE INSERT ON drafts WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new draft starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS drafts_keep_first AFTER INSERT ON drafts
+BEGIN
+  INSERT INTO draft_versions(draft_id, version, title, kind, front_id, status, current_file, came_from, changed_at, changed_by, why)
+  VALUES (NEW.draft_id, NEW.version, NEW.title, NEW.kind, NEW.front_id, NEW.status, NEW.current_file, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS drafts_one_version_at_a_time BEFORE UPDATE ON drafts
+WHEN NEW.version != OLD.version + 1 OR NEW.draft_id != OLD.draft_id
+BEGIN SELECT RAISE(ABORT, 'A draft changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS drafts_keep_each AFTER UPDATE ON drafts
+BEGIN
+  INSERT INTO draft_versions(draft_id, version, title, kind, front_id, status, current_file, came_from, changed_at, changed_by, why)
+  VALUES (NEW.draft_id, NEW.version, NEW.title, NEW.kind, NEW.front_id, NEW.status, NEW.current_file, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS drafts_no_delete BEFORE DELETE ON drafts
+BEGIN SELECT RAISE(ABORT, 'Drafts are kept. Every version stays, whatever happened to it.'); END;
+CREATE TRIGGER IF NOT EXISTS draft_versions_no_update BEFORE UPDATE ON draft_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS draft_versions_no_delete BEFORE DELETE ON draft_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
+
+CREATE TABLE IF NOT EXISTS draft_files (
+  draft_id  TEXT NOT NULL REFERENCES drafts(draft_id),
+  file_no   INTEGER NOT NULL,                 -- 1, 2, ... in the order they were recorded
+  label     TEXT,                             -- e.g. 'v27A'
+  file_path TEXT NOT NULL,                    -- where the file sits in the case folder
+  sha256    TEXT NOT NULL,                    -- its fingerprint when recorded; the checker compares
+  bytes     INTEGER NOT NULL,
+  added_at  TEXT NOT NULL,
+  added_by  TEXT NOT NULL,
+  note      TEXT,
+  PRIMARY KEY (draft_id, file_no)
+);
+CREATE TRIGGER IF NOT EXISTS draft_files_no_update BEFORE UPDATE ON draft_files
+BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
+CREATE TRIGGER IF NOT EXISTS draft_files_no_delete BEFORE DELETE ON draft_files
+BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
+
+-- What hangs off what in the lanes: an evidence-wanted item or a draft hung on a front, or what a front rests on
+-- (facts, pages, documents, letters). Working notes use note_links for the same thing.
+CREATE TABLE IF NOT EXISTS lane_links (
+  from_id   TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  added_at  TEXT NOT NULL,
+  added_by  TEXT NOT NULL,
+  PRIMARY KEY (from_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS lane_links_target ON lane_links(target_id);
+
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
   seq         INTEGER PRIMARY KEY,
@@ -335,7 +540,7 @@ BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.');
 
 -- Full-text search. These are filled by arepo.search.rebuild().
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
-  kind UNINDEXED,      -- fact | bank | ocr | correspondence | contradiction | legacy | note | statement
+  kind UNINDEXED,      -- fact | bank | ocr | correspondence | contradiction | legacy | note | statement | front | evidence | draft
   object_id UNINDEXED,
   title,
   text,

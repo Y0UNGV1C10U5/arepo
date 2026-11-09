@@ -218,14 +218,14 @@ def _text(value, path):
 def cmd_notes(a):
     from .notes import list_notes
     con = connect(a.db)
-    res = list_notes(con, a.kind, a.status, a.limit, 0)
+    res = list_notes(con, a.kind, a.status, a.limit, 0, a.front)
     if not res["notes"]:
-        print("No working notes like that." if (a.kind or a.status) else "No working notes yet.")
+        print("No working notes like that.")
         return 0
     for n in res["notes"]:
         print(f"{n['note_id']:>6}  [{n['kind']}, {n['status']}]  {n['title'][:90]}")
-    print(f"({len(res['notes'])} of {res['total']}, most recently changed first. Working notes are thinking, not part of the record. "
-          "'arepo open N12' reads one.)")
+    print(f"({len(res['notes'])} of {res['total']} {'live (open or working)' if res['status_shown'] == 'live' else res['status_shown']}, most recently changed first. "
+          "Working notes are thinking, not part of the record. 'arepo open N12' reads one; --status all shows every note.)")
     return 0
 
 
@@ -233,7 +233,7 @@ def cmd_note_add(a):
     from .notes import add_note
     con = connect(a.db)
     nid = add_note(con, kind=a.kind, title=a.title, body=_text(a.body, a.body_file), who=a.who, came_from=a.came_from,
-                   jogged_by=a.jogged_by, links=a.link or [])
+                   jogged_by=a.jogged_by, links=a.link or [], next_move=a.next_move)
     print(f"Filed {nid} ({a.kind}) on the workbench.")
     return 0
 
@@ -242,7 +242,7 @@ def cmd_note_edit(a):
     from .notes import update_note
     con = connect(a.db)
     res = update_note(con, a.note_id, who=a.who, why=a.why, title=a.title, body=_text(a.body, a.body_file), status=a.status,
-                      kind=a.kind, came_from=a.came_from, jogged_by=a.jogged_by, add_links=a.link or [])
+                      kind=a.kind, came_from=a.came_from, jogged_by=a.jogged_by, next_move=a.next_move, add_links=a.link or [])
     print(res["message"])
     return 0
 
@@ -266,6 +266,158 @@ def cmd_settle(a):
     con.commit()
     print(f"Settled {sid} from {a.note_id}: {a.given_by or a.who}'s own account, in these words, as of today. It's in the record now and "
           "is kept as written; a correction is a new statement that replaces it.")
+    return 0
+
+
+def cmd_note_merge(a):
+    from .notes import merge_notes
+    con = connect(a.db)
+    print(merge_notes(con, a.spare, a.into, who=a.who, why=a.why)["message"])
+    return 0
+
+
+def cmd_move_in(a):
+    from .movein import move_in, render
+    con = connect(a.db)
+    print(render(move_in(con, who=a.who, dry_run=a.dry_run)))
+    return 0
+
+
+def cmd_review(a):
+    from .review import render, review
+    con = connect(a.db)
+    r = review(con, stalled_days=a.stalled_days, limit=a.limit, include_memories=a.memories)
+    if a.json:
+        _print_json(r)
+    else:
+        print(render(r))
+    return 0
+
+
+def cmd_fronts(a):
+    from .fronts import list_fronts
+    con = connect(a.db)
+    res = list_fronts(con)
+    if not res["top_of_lane"] and not res["fronts"]:
+        print("No fronts yet. 'arepo move-in' brings the old strategy by front across; 'arepo front-add' opens one.")
+        return 0
+    if res["top_of_lane"]:
+        print("At the top of the lane (applies to every front):")
+        for t in res["top_of_lane"]:
+            print(f"  {t['front_id']:>5}  {t['title'][:100]}")
+    for f in res["fronts"]:
+        print(f"{f['front_id']:>5}  {f['title']} [{f['state']}]  {f['live_notes']} live notes, {f['live_next_steps']} live next steps, "
+              f"{f['evidence_still_wanted']} evidence still wanted, {f['drafts']} drafts")
+    print("(Strategy on the workbench, not part of the record. 'arepo open FR2' reads a front and everything on it.)")
+    return 0
+
+
+def cmd_front_add(a):
+    from .fronts import add_front
+    con = connect(a.db)
+    fid = add_front(con, title=a.title, position=_text(a.position, a.position_file), who=a.who, aim=a.aim, win_if=a.win_if,
+                    lose_if=a.lose_if, state=a.state, kind="top of lane" if a.top else "front", links=a.link or [])
+    print(f"Opened {fid}" + (" at the top of the lane." if a.top else "."))
+    return 0
+
+
+def cmd_front_edit(a):
+    from .fronts import update_front
+    con = connect(a.db)
+    res = update_front(con, a.front_id, who=a.who, why=a.why, title=a.title, position=_text(a.position, a.position_file), aim=a.aim,
+                       win_if=a.win_if, lose_if=a.lose_if, state=a.state, add_links=a.link or [])
+    print(res["message"])
+    return 0
+
+
+def cmd_hang(a):
+    from .fronts import hang_on_front
+    con = connect(a.db)
+    print(hang_on_front(con, a.front_id, a.ids, who=a.who)["message"])
+    return 0
+
+
+def cmd_evidence(a):
+    from .evidence import list_evidence
+    con = connect(a.db)
+    res = list_evidence(con, a.state)
+    for e in res["items"]:
+        fronts = f"  on {', '.join(e['on_fronts'])}" if e["on_fronts"] else ""
+        print(f"{e['item_id']:>7}  [{e['state']}]  {e['title'][:90]}{fronts}")
+    print("(" + ", ".join(f"{v} {k}" for k, v in sorted(res["counts"].items())) + ". Evidence still to come in; not evidence itself. "
+          "'arepo open L22' reads one; --state all shows every item.)")
+    return 0
+
+
+def cmd_evidence_add(a):
+    from .evidence import add_evidence
+    con = connect(a.db)
+    iid = add_evidence(con, title=a.title, who=a.who, body=a.body, state=a.state, coming_from=a.coming_from, settled_by=a.settled_by,
+                       links=a.link or [])
+    print(f"Added {iid} to evidence wanted.")
+    return 0
+
+
+def cmd_evidence_edit(a):
+    from .evidence import update_evidence
+    con = connect(a.db)
+    print(update_evidence(con, a.item_id, who=a.who, why=a.why, state=a.state, coming_from=a.coming_from, settled_by=a.settled_by,
+                          title=a.title, body=a.body, add_links=a.link or [])["message"])
+    return 0
+
+
+def cmd_drafts(a):
+    from .drafts import list_drafts
+    con = connect(a.db)
+    res = list_drafts(con, a.status, a.front)
+    if not res["drafts"]:
+        print("No drafts or filings recorded" + (" like that." if (a.status or a.front) else " yet."))
+        return 0
+    for d in res["drafts"]:
+        print(f"{d['draft_id']:>6}  [{d['kind']}, {d['status']}]  {d['title'][:80]}  ({d['files']} file{'s' if d['files'] != 1 else ''}"
+              + (f", on {d['front_id']})" if d["front_id"] else ")"))
+    print("(Every version kept. 'arepo open DR3' shows a draft's files and history.)")
+    return 0
+
+
+def cmd_draft_add(a):
+    from .drafts import add_draft
+    con = connect(a.db)
+    print(add_draft(con, title=a.title, who=a.who, kind=a.kind, status=a.status, front_id=a.front, file_path=a.file, label=a.label,
+                    note=a.note, allow_outside=True)["message"])
+    return 0
+
+
+def cmd_draft_file(a):
+    from .drafts import add_draft_file
+    con = connect(a.db)
+    print(add_draft_file(con, a.draft_id, file_path=a.file, who=a.who, why=a.why, label=a.label, status=a.status, note=a.note,
+                         allow_outside=True)["message"])
+    return 0
+
+
+def cmd_draft_edit(a):
+    from .drafts import update_draft
+    con = connect(a.db)
+    print(update_draft(con, a.draft_id, who=a.who, why=a.why, title=a.title, kind=a.kind, front_id=a.front, status=a.status,
+                       current_file=a.file_no)["message"])
+    return 0
+
+
+def cmd_drafts_plan(a):
+    from .drafts import plan_from_folder
+    rep = plan_from_folder(a.src, a.out)
+    print(f"Wrote {rep['plan']}: {rep['files']} files in {rep['drafts']} groups. Fill in kind, front and status (blank means 'not sorted'), "
+          "fix any grouping, then run 'arepo drafts-seed'. Nothing was recorded.")
+    return 0
+
+
+def cmd_drafts_seed(a):
+    from .drafts import seed_from_plan
+    con = connect(a.db)
+    rep = seed_from_plan(con, a.plan, who=a.who, dry_run=a.dry_run)
+    print(("Dry run, nothing recorded. The plan is sound: " if a.dry_run else "Recorded ") + f"{rep['drafts']} drafts with {rep['files']} files."
+          + ("" if a.dry_run else " Files from outside the case folder were copied into its 'Drafts and filings' folder. Run 'arepo check' next."))
     return 0
 
 
@@ -382,24 +534,26 @@ def main(argv=None):
     s.add_argument("--to", required=True, help="The new file to write. It must not exist yet.")
     s.set_defaults(fn=cmd_backup)
 
+    from .search import KINDS as SEARCH_KINDS
     s = sub.add_parser("search", help="Find things. Results are pointers, not reads.")
     s.add_argument("--db", required=True)
     s.add_argument("query")
-    s.add_argument("--kind", action="append", choices=["fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "note", "statement"])
+    s.add_argument("--kind", action="append", choices=SEARCH_KINDS)
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_search)
 
-    s = sub.add_parser("open", help="Open anything by its id: a fact (F0001), a page stamp, a banked entry (S6.13), a letter (C1), a contradiction (D1), a clock (K1), a working note (N12) or a settled statement (ST3).")
+    s = sub.add_parser("open", help="Open anything by its id: a fact (F0001), a page stamp, a banked entry (S6.13), a letter (C1), a contradiction (D1), a clock (K1), a working note (N12), a settled statement (ST3), a front (FR2), an evidence-wanted item (L22) or a draft (DR3).")
     s.add_argument("--db", required=True)
     s.add_argument("id")
-    s.add_argument("--history", action="store_true", help="For a working note: show the words of every earlier version too.")
+    s.add_argument("--history", action="store_true", help="For a working note, front, evidence item or draft: show every earlier version too.")
     s.set_defaults(fn=cmd_open)
 
     from .notes import KINDS, STATUSES
-    s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first.")
+    s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first (live ones by default).")
     s.add_argument("--db", required=True)
     s.add_argument("--kind", choices=KINDS)
-    s.add_argument("--status", choices=STATUSES)
+    s.add_argument("--status", default="live", choices=("live", "all") + STATUSES, help="live (open or working, the default), all, or one status.")
+    s.add_argument("--front", default=None, help="Only notes hung on this front, e.g. FR2.")
     s.add_argument("--limit", type=int, default=100)
     s.set_defaults(fn=cmd_notes)
 
@@ -413,7 +567,8 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.add_argument("--came-from", default=None, help="Where it came from, e.g. 'call with the mediator, 9 Nov'.")
     s.add_argument("--jogged-by", default=None, help="For a memory: what brought it back, e.g. a page stamp.")
-    s.add_argument("--link", action="append", help="An id the note relates to (page, fact, letter, statement, note). Repeat as needed.")
+    s.add_argument("--link", action="append", help="An id the note relates to (its front, a page, fact, letter, statement, note). Repeat as needed.")
+    s.add_argument("--next-move", default=None, help="What moves it on: for a lead, what would settle it; for a theory, what would prove or kill it.")
     s.set_defaults(fn=cmd_note_add)
 
     s = sub.add_parser("note-edit", help="Change a working note. Adds a version; every earlier version is kept.")
@@ -430,9 +585,159 @@ def main(argv=None):
     s.add_argument("--came-from", default=None)
     s.add_argument("--jogged-by", default=None)
     s.add_argument("--link", action="append")
+    s.add_argument("--next-move", default=None, help="A new next move; an empty string clears it.")
     s.set_defaults(fn=cmd_note_edit)
 
-    s = sub.add_parser("notes-from-legacy", help="Move the old timeline's next actions, standing items, strategy and theory bank onto the workbench, word for word.")
+    s = sub.add_parser("note-merge", help="Fold a duplicate note into the note it repeats. The spare is marked merged, never deleted; its links carry over.")
+    s.add_argument("--db", required=True)
+    s.add_argument("spare", help="The duplicate, e.g. N40.")
+    s.add_argument("into", help="The note it goes into, e.g. N12.")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.set_defaults(fn=cmd_note_merge)
+
+    s = sub.add_parser("move-in", help="Move the old timeline's working sections in, word for word: next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, held vs not held into evidence wanted.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--who", required=True)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_move_in)
+
+    s = sub.add_parser("review", help="The workbench review: front by front, what's new in the record, what's stalled, what has no next move, what's not on a front, likely duplicates.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--stalled-days", type=int, default=21, help="How long without a change counts as stalled (default 21 days).")
+    s.add_argument("--limit", type=int, default=10, help="How many of each to list (the counts are always whole).")
+    s.add_argument("--memories", action="store_true", help="Also list open memories (left out unless asked).")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_review)
+
+    from .fronts import STATES as FRONT_STATES
+    s = sub.add_parser("fronts", help="The strategy lane: the top of the lane, then each front.")
+    s.add_argument("--db", required=True)
+    s.set_defaults(fn=cmd_fronts)
+
+    s = sub.add_parser("front-add", help="Open a front (or, with --top, add an entry at the top of the lane).")
+    s.add_argument("--db", required=True)
+    s.add_argument("--title", required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--position", help="Where it stands now.")
+    g.add_argument("--position-file")
+    s.add_argument("--aim", default=None)
+    s.add_argument("--win-if", default=None, help="What would win it.")
+    s.add_argument("--lose-if", default=None, help="What would lose it.")
+    s.add_argument("--state", default="active", choices=FRONT_STATES)
+    s.add_argument("--top", action="store_true", help="An entry at the top of the lane: a ground rule or standing material for every front.")
+    s.add_argument("--link", action="append", help="Notes, evidence items or drafts to hang on it; facts or pages it rests on.")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_front_add)
+
+    s = sub.add_parser("front-edit", help="Change a front: its position, aim, what would win or lose it, or state. Adds a version; every earlier one is kept.")
+    s.add_argument("--db", required=True)
+    s.add_argument("front_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--title")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--position")
+    g.add_argument("--position-file")
+    s.add_argument("--aim", default=None)
+    s.add_argument("--win-if", default=None)
+    s.add_argument("--lose-if", default=None)
+    s.add_argument("--state", choices=FRONT_STATES)
+    s.add_argument("--link", action="append")
+    s.set_defaults(fn=cmd_front_edit)
+
+    s = sub.add_parser("hang", help="Hang notes, evidence-wanted items and drafts on a front (facts and pages become what it rests on).")
+    s.add_argument("--db", required=True)
+    s.add_argument("front_id")
+    s.add_argument("ids", nargs="+")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_hang)
+
+    from .evidence import STATES as EV_STATES
+    s = sub.add_parser("evidence", help="The evidence-wanted list (what's still to come in, by default).")
+    s.add_argument("--db", required=True)
+    s.add_argument("--state", default="live", choices=("live", "all") + EV_STATES)
+    s.set_defaults(fn=cmd_evidence)
+
+    s = sub.add_parser("evidence-add", help="Put an item on the evidence-wanted list.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--title", required=True)
+    s.add_argument("--body", default=None)
+    s.add_argument("--state", default="not held", choices=EV_STATES)
+    s.add_argument("--coming-from", default=None, help="Who has it, or how it will be got.")
+    s.add_argument("--settled-by", default=None, help="The document, page or banked entry that settles it, if it's already in the record.")
+    s.add_argument("--link", action="append", help="The front(s) it supports, e.g. FR2.")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_evidence_add)
+
+    s = sub.add_parser("evidence-edit", help="Change an evidence-wanted item: its state, where it's coming from, or what settles it.")
+    s.add_argument("--db", required=True)
+    s.add_argument("item_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--state", choices=EV_STATES)
+    s.add_argument("--coming-from", default=None)
+    s.add_argument("--settled-by", default=None)
+    s.add_argument("--title", default=None)
+    s.add_argument("--body", default=None)
+    s.add_argument("--link", action="append")
+    s.set_defaults(fn=cmd_evidence_edit)
+
+    from .drafts import KINDS as DRAFT_KINDS, STATUSES as DRAFT_STATUSES
+    s = sub.add_parser("drafts", help="Drafts and filings: every motion, letter, stipulation, pleading and discovery set.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--status", choices=DRAFT_STATUSES)
+    s.add_argument("--front", default=None)
+    s.set_defaults(fn=cmd_drafts)
+
+    s = sub.add_parser("draft-add", help="Record a new draft or filing, with its first file (copied into the case folder if it's outside it).")
+    s.add_argument("--db", required=True)
+    s.add_argument("--title", required=True)
+    s.add_argument("--kind", default="not sorted", choices=DRAFT_KINDS)
+    s.add_argument("--status", default="draft", choices=DRAFT_STATUSES)
+    s.add_argument("--front", default=None)
+    s.add_argument("--file", default=None)
+    s.add_argument("--label", default=None, help="The version's name, e.g. v1.")
+    s.add_argument("--note", default=None)
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_draft_add)
+
+    s = sub.add_parser("draft-file", help="Record a new version of a draft as a new file (copied into the case folder if it's outside it).")
+    s.add_argument("--db", required=True)
+    s.add_argument("draft_id")
+    s.add_argument("--file", required=True)
+    s.add_argument("--label", default=None)
+    s.add_argument("--status", choices=DRAFT_STATUSES)
+    s.add_argument("--note", default=None)
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.set_defaults(fn=cmd_draft_file)
+
+    s = sub.add_parser("draft-edit", help="Change a draft: its status (sent, served, filed; put the date in --why), kind, front, title, or which file it's about.")
+    s.add_argument("--db", required=True)
+    s.add_argument("draft_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--title", default=None)
+    s.add_argument("--kind", choices=DRAFT_KINDS)
+    s.add_argument("--front", default=None)
+    s.add_argument("--status", choices=DRAFT_STATUSES)
+    s.add_argument("--file-no", type=int, default=None)
+    s.set_defaults(fn=cmd_draft_edit)
+
+    s = sub.add_parser("drafts-plan", help="Write a plan (a spreadsheet) for seeding drafts from a folder of existing papers. Records nothing.")
+    s.add_argument("--from", dest="src", required=True)
+    s.add_argument("--out", required=True, help="The plan to write (a .csv file that doesn't exist yet).")
+    s.set_defaults(fn=cmd_drafts_plan)
+
+    s = sub.add_parser("drafts-seed", help="Record drafts from a plan made by drafts-plan and filled in by a person. All or nothing.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--plan", required=True)
+    s.add_argument("--who", required=True)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_drafts_seed)
+
+    s = sub.add_parser("notes-from-legacy", help="Move the old timeline's next actions, standing items and theory bank onto the workbench, word for word (move-in does this and the lanes).")
     s.add_argument("--db", required=True)
     s.add_argument("--who", required=True)
     s.add_argument("--section", action="append", help="Only this kept section (e.g. part-4-4d). Repeat as needed. Default: every next-actions, standing, strategy and theory section.")

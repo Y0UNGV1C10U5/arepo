@@ -12,9 +12,12 @@ A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English 
 - Keep a list of open items: things that need a person.
 - Check the record (no AI involved): a plain-English report and a one-line summary, green or red.
 - Search it, and open any fact, banked entry, page, letter, contradiction or deadline.
-- The workbench: working notes beside the record (strategy, theories, ideas, leads, memories, observations, decisions, next steps, standing items, summaries). Every version is kept. A note is never a fact. The old timeline's next actions, standing items, strategy and theory bank move in word for word.
+- The workbench: working notes beside the record (theories, ideas, leads, memories, observations, decisions, next steps, standing items, summaries). Every version is kept, every note carries its next move, and a duplicate is folded in and marked merged, never deleted. A note is never a fact.
+- The lanes beside it: fronts (the strategy: aim, where it stands, what would win or lose it, and everything hanging off it), evidence wanted (what's still to come in: held, not held or asked for, and what settles it), and drafts and filings (every version of every paper as a fingerprinted file, with its status and front). Every version kept; never facts.
+- The review: front by front, what's new in the record against open work, what's stalled, what has no next move, what's not on a front, likely duplicates, and the top theories to work. No AI involved; memories are never pushed.
+- Moving the old timeline in: next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, the held vs not-held ledger into evidence wanted, all word for word.
 - Settled statements: a person's own account, settled by them from a memory or observation note, in their words as of that day. Part of the record; a fact tagged testimony can stand on one.
-- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts and keep the workbench. It can't change the record.
+- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts, and keep the workbench and its lanes. It can't change the record.
 - Tick proposals in or out, and settle statements, from the command line.
 
 ## Setting it up
@@ -43,11 +46,26 @@ arepo confirm --db CASE.db --by-content [--dry-run] --who "Andy" # confirm the o
 arepo finish-intake --db CASE.db --batch "NAME"                  # finish an intake that was interrupted
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, N12, ST3, or a page stamp
-arepo notes --db CASE.db [--kind theory] [--status open]          # the workbench, most recently changed first
-arepo note-add --db CASE.db --kind lead --title "..." --body "..." --who "Andy" [--jogged-by HILL000123] [--link C12]
-arepo note-edit --db CASE.db N12 --why "more came back" [--body "..."] [--status "dead end"] --who "Andy"
-arepo open --db CASE.db N12 --history         # a note with the words of every earlier version
-arepo notes-from-legacy --db CASE.db --who "Andy" [--dry-run]    # move the old next actions, standing items, strategy and theories in
+arepo notes --db CASE.db [--kind theory] [--status live|all|parked ...] [--front FR2]   # the workbench (live notes by default)
+arepo note-add --db CASE.db --kind lead --title "..." --body "..." --who "Andy" [--next-move "..."] [--jogged-by HILL000123] [--link FR2 --link C12]
+arepo note-edit --db CASE.db N12 --why "more came back" [--body "..."] [--next-move "..."] [--status "dead end"] --who "Andy"
+arepo note-merge --db CASE.db N40 N12 --why "same lead twice" --who "Andy"   # fold a duplicate in; it's marked merged, never deleted
+arepo open --db CASE.db N12 --history         # a note (or front, evidence item, draft) with every earlier version
+arepo move-in --db CASE.db --who "Andy" [--dry-run]   # move the old next actions, standing items, theories, strategy and held vs not held in
+arepo review --db CASE.db [--stalled-days 21] [--memories] [--json]   # the workbench review
+arepo fronts --db CASE.db                     # the strategy lane
+arepo front-add --db CASE.db --title "Deposit" --position "..." [--aim ...] [--win-if ...] [--lose-if ...] [--top] --who "Andy"
+arepo front-edit --db CASE.db FR2 --why "..." [--position ...] [--aim ...] [--state paused] --who "Andy"
+arepo hang --db CASE.db FR2 N12 L22 DR3 HILL000123 --who "Andy"   # hang things on a front (pages and facts: what it rests on)
+arepo evidence --db CASE.db [--state live|all|held ...]          # evidence wanted
+arepo evidence-add --db CASE.db --title "..." [--state "asked for"] [--coming-from "..."] [--link FR2] --who "Andy"
+arepo evidence-edit --db CASE.db L22 --why "arrived" --state held --settled-by HILL000123 --who "Andy"
+arepo drafts --db CASE.db [--status filed] [--front FR2]          # drafts and filings
+arepo draft-add --db CASE.db --title "..." --kind motion [--front FR1] [--file PATH --label v1] --who "Andy"
+arepo draft-file --db CASE.db DR3 --file PATH --label v2 [--status sent] --why "sent 10/22" --who "Andy"
+arepo draft-edit --db CASE.db DR3 --status filed --why "filed 2026-10-22" --who "Andy"
+arepo drafts-plan --from FOLDER --out plan.csv                     # a plan for seeding drafts from old papers; records nothing
+arepo drafts-seed --db CASE.db --plan plan.csv --who "Andy" [--dry-run]   # record the plan once a person has filled it in
 arepo settle --db CASE.db N12 --who "Andy" [--text "..."] [--replaces ST2]   # settle your own account into the record
 arepo setting --db CASE.db --name notes_filing --value "file and tell" --who "Andy"   # or "ask first"
 arepo proposals --db CASE.db                  # what's waiting for a tick

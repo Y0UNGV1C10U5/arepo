@@ -97,19 +97,19 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
                 body += "\n\n--- notes in the bank ---\n" + "\n".join(f["notes"])
             if len(f["pages"]) != f["pages_declared"]:
                 short_files.append(f"{f['name']} ({len(f['pages'])} of {f['pages_declared']} pages)")
-            con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num) "
-                        "VALUES (?, 'ocr_file', ?, ?, ?, NULL, ?, ?, ?, ?, NULL)",
+            con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num, added_at) "
+                        "VALUES (?, 'ocr_file', ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?)",
                         (fid, f["name"], f"{f['name']}: machine-read text, {len(f['pages'])} pages", body, f["line"],
-                         f["pages"][-1]["line_end"] if f["pages"] else f["line"], f"{name} line {f['line']}", GRADE))
+                         f["pages"][-1]["line_end"] if f["pages"] else f["line"], f"{name} line {f['line']}", GRADE, t))
             for p in f["pages"]:
                 if p["name"] != f["name"]:
                     mismatched_names.append(f"{f['name']} page {p['page']} is headed {p['name']}")
                 pid = f"{fid}.{p['page']}"
                 ptitle = f"{f['name']}, page {p['page']} (machine-read" + (f"; {p['flag'].strip(' []')}" if p["flag"] else "") + ")"
-                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num) "
-                            "VALUES (?, 'ocr_page', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num, added_at) "
+                            "VALUES (?, 'ocr_page', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (pid, f"{f['name']} p{p['page']}", ptitle, p["text"], fid, p["line_start"], p["line_end"],
-                             f"{name} line {p['line_start']}", GRADE, p["page"]))
+                             f"{name} line {p['line_start']}", GRADE, p["page"], t))
                 index[(f["name"], p["page"])] = pid
                 index.setdefault((_norm(f["name"]), p["page"]), pid)
                 n_pages += 1

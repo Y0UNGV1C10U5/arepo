@@ -155,7 +155,12 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
     names = {t.name for t in tools}
     assert names == {"case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions",
                      "correspondence", "check", "propose_fact", "list_proposals", "list_open_items",
-                     "open_statement", "list_notes", "open_note", "add_note", "update_note"}
-    # It can propose facts and keep working notes. Nothing it offers ticks, settles, deletes or edits the record.
-    assert {n for n in names if n.startswith(("add", "update", "propose"))} == {"propose_fact", "add_note", "update_note"}
-    assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick")) for n in names)
+                     "open_statement", "list_notes", "open_note", "add_note", "update_note", "merge_notes", "review",
+                     "list_fronts", "open_front", "add_front", "update_front", "hang_on_front",
+                     "list_evidence_wanted", "open_evidence", "add_evidence", "update_evidence",
+                     "list_drafts", "open_draft", "add_draft", "update_draft"}
+    # It can propose facts and keep the workbench and its lanes. Nothing it offers ticks, settles, deletes or edits the record.
+    assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {
+        "propose_fact", "add_note", "update_note", "merge_notes", "add_front", "update_front", "hang_on_front",
+        "add_evidence", "update_evidence", "add_draft", "update_draft"}
+    assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick", "remove")) for n in names)

@@ -15,16 +15,30 @@ import sqlite3
 from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now
 
 KINDS = ("strategy", "theory", "idea", "lead", "memory", "observation", "decision", "next step", "standing", "summary", "general")
-STATUSES = ("open", "working", "parked", "dead end", "done", "in record")
+STATUSES = ("open", "working", "parked", "dead end", "done", "in record", "merged")
+LIVE = ("open", "working")               # the live view; parked, dead-end, done, in-record and merged notes are kept and searchable
+NEEDS_NEXT_MOVE = ("strategy", "theory", "idea", "lead", "general")   # memories, observations, decisions, standing items,
+                                         # summaries and next steps (each one a move in itself) don't need one
 SETTLEABLE = ("memory", "observation")   # a person's own account; the other kinds are thinking, not testimony
 NOT_A_FACT = "A working note: thinking, not a fact and not evidence. Never cite it as a source."
 LINKABLE = ("a page stamp, fact (F0001), banked entry, letter (C12), contradiction (D4), clock (K1), document (DOC0001), "
-            "statement (ST1), proposal or another note (N3)")
+            "statement (ST1), proposal, front (FR2), evidence-wanted item (L22), draft (DR3) or another note (N3)")
 
 
-def version_sha(kind, title, body, status, came_from, jogged_by) -> str:
-    """The fingerprint of one version of a note, kept in the audit log so the checker can prove no version was altered."""
-    return hashlib.sha256(canonical([kind, title, body, status, came_from, jogged_by]).encode("utf-8")).hexdigest()
+def version_sha(kind, title, body, status, came_from, jogged_by, next_move=None, merged_into=None) -> str:
+    """The fingerprint of one version of a note, kept in the audit log so the checker can prove no version was altered.
+    A next move or a merge is only part of the fingerprint when there is one, so versions written before schema 5 keep theirs."""
+    fields = [kind, title, body, status, came_from, jogged_by]
+    if next_move is not None or merged_into is not None:
+        fields += [next_move, merged_into]
+    return hashlib.sha256(canonical(fields).encode("utf-8")).hexdigest()
+
+
+def row_sha(n) -> str:
+    """version_sha for a notes or note_versions row."""
+    keys = n.keys()
+    return version_sha(n["kind"], n["title"], n["body"], n["status"], n["came_from"], n["jogged_by"],
+                       n["next_move"] if "next_move" in keys else None, n["merged_into"] if "merged_into" in keys else None)
 
 
 def statement_sha(text, given_by) -> str:
@@ -45,7 +59,10 @@ def what_is(con: sqlite3.Connection, ident: str):
                       ("clock", "SELECT 1 FROM clocks WHERE clock_id = ?"),
                       ("document", "SELECT 1 FROM documents WHERE doc_id = ?"),
                       ("open item", "SELECT 1 FROM open_items WHERE item_id = ?"),
-                      ("proposal", "SELECT 1 FROM proposals WHERE proposal_id = ?")):
+                      ("proposal", "SELECT 1 FROM proposals WHERE proposal_id = ?"),
+                      ("front", "SELECT 1 FROM fronts WHERE front_id = ?"),
+                      ("evidence wanted", "SELECT 1 FROM evidence_wanted WHERE item_id = ?"),
+                      ("draft", "SELECT 1 FROM drafts WHERE draft_id = ?")):
         if con.execute(sql, (i,)).fetchone():
             return name
     return None
@@ -86,8 +103,12 @@ def _index_note(con, note_id, title, body):
     con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('note', ?, ?, ?)", (note_id, title, body))
 
 
+def _clean(s):
+    return (s or "").strip() or None
+
+
 def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: str, came_from=None, jogged_by=None,
-             links=(), status: str = "open", why: str = "", legacy_ref=None, commit: bool = True, log: bool = True) -> str:
+             links=(), status: str = "open", why: str = "", legacy_ref=None, next_move=None, commit: bool = True, log: bool = True) -> str:
     """File a working note. Returns its id (N1, N2, ...). Never touches the record."""
     kind = (kind or "").strip().lower()
     status = (status or "open").strip().lower()
@@ -97,21 +118,21 @@ def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: 
         raise ArepoError("A working note needs a one-line title and the words of the note.")
     if not who:
         raise ArepoError("Say who is filing the note: a person's name, or the AI's.")
-    if status == "in record":
-        raise ArepoError("A new note can't start as 'in record'. File it, then mark it 'in record' once the record holds it.")
-    came_from, jogged_by = (came_from or "").strip() or None, (jogged_by or "").strip() or None
+    if status in ("in record", "merged"):
+        raise ArepoError(f"A new note can't start as '{status}'. File it first, then change it.")
+    came_from, jogged_by, next_move = _clean(came_from), _clean(jogged_by), _clean(next_move)
     begin_write(con)
     try:
         links = _clean_links(con, links)
         nid = next_id(con, "notes", "note_id", "N")
-        con.execute("INSERT INTO notes(note_id, kind, title, body, status, came_from, jogged_by, version, changed_at, changed_by, why, legacy_ref) "
-                    "VALUES (?,?,?,?,?,?,?,1,?,?,?,?)",
-                    (nid, kind, title, body, status, came_from, jogged_by, now(), who, (why or "").strip() or "filed", legacy_ref))
+        con.execute("INSERT INTO notes(note_id, kind, title, body, status, came_from, jogged_by, next_move, version, changed_at, changed_by, why, legacy_ref) "
+                    "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?)",
+                    (nid, kind, title, body, status, came_from, jogged_by, next_move, now(), who, (why or "").strip() or "filed", legacy_ref))
         _add_links(con, nid, links, who)
         _index_note(con, nid, title, body)
         if log:
             audit(con, who, "note-add", nid, {"version": 1, "kind": kind, "status": status, "links": links,
-                                              "sha256": version_sha(kind, title, body, status, came_from, jogged_by)})
+                                              "sha256": version_sha(kind, title, body, status, came_from, jogged_by, next_move)})
         if commit:
             con.commit()
         return nid
@@ -122,8 +143,9 @@ def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: 
 
 
 def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, title=None, body=None, status=None, kind=None,
-                came_from=None, jogged_by=None, add_links=(), commit: bool = True) -> dict:
-    """Change a working note by adding a version; the earlier versions stay as they were. Links can be added without a new version."""
+                came_from=None, jogged_by=None, next_move=None, add_links=(), commit: bool = True, _merged_into=None) -> dict:
+    """Change a working note by adding a version; the earlier versions stay as they were. Links can be added without a new version.
+    next_move: None leaves it as it is; an empty string clears it."""
     who, why = (who or "").strip(), (why or "").strip()
     if not who:
         raise ArepoError("Say who is changing the note.")
@@ -132,27 +154,37 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
     kind = kind.strip().lower() if kind else None
     status = status.strip().lower() if status else None
     _check_words(kind, status)
+    if status == "merged" and not _merged_into:
+        raise ArepoError("To mark a note merged, fold it into the note it duplicates with merge_notes (arepo note-merge); "
+                         "that records which note it went into.")
     begin_write(con)
     try:
         n = con.execute("SELECT * FROM notes WHERE note_id = ?", (note_id,)).fetchone()
         if not n:
             raise ArepoError(f"There's no working note {note_id}. Notes look like N12.")
+        if n["status"] == "merged" and not _merged_into:
+            raise ArepoError(f"{note_id} was merged into {n['merged_into']}. Change that note instead.")
         links = _clean_links(con, add_links, note_id)
         new = {"kind": kind or n["kind"], "title": (title or "").strip() or n["title"], "body": (body or "").strip() or n["body"],
                "status": status or n["status"],
-               "came_from": n["came_from"] if came_from is None else ((came_from or "").strip() or None),
-               "jogged_by": n["jogged_by"] if jogged_by is None else ((jogged_by or "").strip() or None)}
+               "came_from": n["came_from"] if came_from is None else _clean(came_from),
+               "jogged_by": n["jogged_by"] if jogged_by is None else _clean(jogged_by),
+               "next_move": n["next_move"] if next_move is None else _clean(next_move),
+               "merged_into": _merged_into or n["merged_into"]}
         changed = any(new[k] != n[k] for k in new)
         if not changed and not [t for t in links if not con.execute("SELECT 1 FROM note_links WHERE note_id = ? AND target_id = ?", (note_id, t)).fetchone()]:
-            raise ArepoError(f"Nothing to change in {note_id}: give new words, a new title, status or kind, or a new link.")
+            raise ArepoError(f"Nothing to change in {note_id}: give new words, a new title, status, kind or next move, or a new link.")
         version = n["version"]
         if changed:
             version += 1
-            con.execute("UPDATE notes SET kind=?, title=?, body=?, status=?, came_from=?, jogged_by=?, version=?, changed_at=?, changed_by=?, why=? WHERE note_id=?",
-                        (new["kind"], new["title"], new["body"], new["status"], new["came_from"], new["jogged_by"], version, now(), who, why, note_id))
+            con.execute("UPDATE notes SET kind=?, title=?, body=?, status=?, came_from=?, jogged_by=?, next_move=?, merged_into=?, version=?, "
+                        "changed_at=?, changed_by=?, why=? WHERE note_id=?",
+                        (new["kind"], new["title"], new["body"], new["status"], new["came_from"], new["jogged_by"], new["next_move"],
+                         new["merged_into"], version, now(), who, why, note_id))
             _index_note(con, note_id, new["title"], new["body"])
             audit(con, who, "note-edit", note_id, {"version": version, "status": new["status"], "why": why,
-                                                    "sha256": version_sha(new["kind"], new["title"], new["body"], new["status"], new["came_from"], new["jogged_by"])})
+                                                    "sha256": version_sha(new["kind"], new["title"], new["body"], new["status"], new["came_from"],
+                                                                          new["jogged_by"], new["next_move"], new["merged_into"])})
         added = _add_links(con, note_id, links, who)
         if added:
             audit(con, who, "note-link", note_id, {"targets": added})
@@ -169,6 +201,41 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
         raise
 
 
+def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why: str, commit: bool = True) -> dict:
+    """Fold a duplicate into the note it repeats. The spare is marked 'merged' (never deleted) and everything it was linked to,
+    including the fronts it hung on, is linked to the note it went into. Folding in any words the spare has that the other lacks
+    is a separate update_note, so it carries its own reason."""
+    who, why = (who or "").strip(), (why or "").strip()
+    if not who or not why:
+        raise ArepoError("Say who is merging the notes and why.")
+    if spare == into:
+        raise ArepoError("A note can't be merged into itself.")
+    begin_write(con)
+    try:
+        rows = {r["note_id"]: r for r in con.execute("SELECT * FROM notes WHERE note_id IN (?, ?)", (spare, into))}
+        for nid in (spare, into):
+            if nid not in rows:
+                raise ArepoError(f"There's no working note {nid}.")
+        if rows[spare]["status"] == "merged":
+            raise ArepoError(f"{spare} was already merged into {rows[spare]['merged_into']}.")
+        if rows[into]["status"] == "merged":
+            raise ArepoError(f"{into} was itself merged into {rows[into]['merged_into']}. Merge into that note instead.")
+        carried = [r[0] for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? AND target_id != ?", (spare, into))]
+        res = update_note(con, spare, who=who, why=why, status="merged", add_links=[into], commit=False, _merged_into=into)
+        moved = _add_links(con, into, [t for t in carried if t != into], who)
+        if moved:
+            audit(con, who, "note-link", into, {"targets": moved, "carried_from": spare})
+        if commit:
+            con.commit()
+        return {"spare": spare, "into": into, "version": res["version"], "links_carried": moved,
+                "message": f"{spare} is marked merged into {into} (kept, and still searchable)"
+                           + (f"; {into} now also links to {', '.join(moved)}" if moved else "") + "."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
 def open_note(con: sqlite3.Connection, note_id: str, history: bool = False) -> dict:
     n = con.execute("SELECT * FROM notes WHERE note_id = ?", (note_id,)).fetchone()
     if not n:
@@ -177,32 +244,41 @@ def open_note(con: sqlite3.Connection, note_id: str, history: bool = False) -> d
     out["what_this_is"] = NOT_A_FACT
     out["links"] = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
                     for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? ORDER BY added_at, target_id", (note_id,))]
+    out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
     out["linked_from_notes"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (note_id,))]
     settled = [r[0] for r in con.execute("SELECT statement_id FROM statements WHERE from_note = ? ORDER BY settled_at", (note_id,))]
     if settled:
         out["settled_as"] = settled
+    if n["status"] == "merged":
+        out["note"] = f"Merged into {n['merged_into']}: read that one."
     meta = ("version", "changed_at", "changed_by", "why", "status")
     out["versions"] = [({k: v[k] for k in v.keys() if k != "note_id"} if history else {k: v[k] for k in meta})
                        for v in con.execute("SELECT * FROM note_versions WHERE note_id = ? ORDER BY version", (note_id,))]
     return out
 
 
-def list_notes(con: sqlite3.Connection, kind=None, status=None, limit: int = 100, offset: int = 0) -> dict:
+def list_notes(con: sqlite3.Connection, kind=None, status="live", limit: int = 100, offset: int = 0, front=None) -> dict:
+    """status: 'live' (open or working, the default), 'all', or one status. front: only notes hung on that front."""
     kind = kind.strip().lower() if kind else None
-    status = status.strip().lower() if status else None
-    _check_words(kind, status)
-    sql = "SELECT note_id, kind, status, title, version, changed_at, changed_by FROM notes WHERE 1=1"
+    status = (status or "live").strip().lower()
+    _check_words(kind, None if status in ("live", "all") else status)
+    sql = "SELECT note_id, kind, status, title, next_move, version, changed_at, changed_by FROM notes WHERE 1=1"
     args = []
     if kind:
         sql += " AND kind = ?"; args.append(kind)
-    if status:
+    if status == "live":
+        sql += " AND status IN ('open','working')"
+    elif status != "all":
         sql += " AND status = ?"; args.append(status)
+    if front:
+        sql += " AND note_id IN (SELECT note_id FROM note_links WHERE target_id = ?)"; args.append(front)
     total = con.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
     sql += " ORDER BY changed_at DESC, CAST(substr(note_id, 2) AS INTEGER) LIMIT ? OFFSET ?"
     args += [max(1, min(int(limit), 500)), max(0, int(offset))]
     rows = [{k: r[k] for k in r.keys()} for r in con.execute(sql, args)]
-    return {"total": total, "offset": offset, "notes": rows,
-            "note": "Working notes: thinking, not facts. Most recently changed first. Titles only; open one to read it."}
+    return {"total": total, "offset": offset, "status_shown": status, "notes": rows,
+            "note": "Working notes: thinking, not facts. Most recently changed first. Titles only; open one to read it. "
+                    "'live' means open or working; parked, dead-end, done, in-record and merged notes are kept and searchable (status='all')."}
 
 
 # ---------------------------------------------------------------------------------------------- settled statements
@@ -251,9 +327,13 @@ def open_statement(con: sqlite3.Connection, statement_id: str) -> dict:
 
 
 # --------------------------------------------------------------------------- moving the old timeline's sections in
-SECTION_KINDS = (("NEXT ACTION", "next step"), ("STANDING", "standing"), ("STRATEGY", "strategy"), ("THEORY", "theory"))
+# Strategy by front no longer becomes notes: it is its own lane (arepo.fronts). The held vs not-held ledger becomes evidence wanted.
+SECTION_KINDS = (("NEXT ACTION", "next step"), ("STANDING", "standing"), ("THEORY", "theory"))
 _TABLE_SEP = re.compile(r"^\s*\|\s*:?-{2,}")
 _ITEM = re.compile(r"^(\d+[.)]|[-*•])\s+")
+_STRUCK = re.compile(r"~~.*?~~", re.S)
+# A theory's row says what it is now. Only these clear words change the note's state; everything else stays open.
+THEORY_STATUS_WORDS = (("REJECTED", "dead end"), ("SUPERSEDED", "parked"))
 
 
 def _plain(s: str) -> str:
@@ -275,21 +355,25 @@ def _cells(line: str) -> list:
 
 
 def split_section(text: str) -> list:
-    """Split one kept section of the old timeline into notes, word for word.
-    '####' headings give one note per block; otherwise tables give one note per row (each cell labelled with its column),
-    and numbered or bulleted lists one note per item. Anything else stays one note. Text outside the rows or items becomes
-    a note of its own. Each part says which lines of the section it holds, so the caller can prove nothing was dropped."""
+    """Split one kept section of the old timeline into parts, word for word.
+    '####' headings give one part per block; otherwise tables give one part per row (each cell labelled with its column),
+    and numbered or bulleted lists one part per item. Anything else stays one part. Text outside the rows or items becomes
+    a part of its own. Each part says which lines of the section it holds, so the caller can prove nothing was dropped.
+    A table row also carries its cells by column name ('by_column'), so a converter can read a column such as 'Front'."""
     lines = text.split("\n")
     start = 1 if lines and lines[0].lstrip().startswith("#") else 0
     idx = list(range(start, len(lines)))
     parts = []
 
-    def block(ixs, title=None):
+    def block(ixs, title=None, heading=None):
         ixs = [i for i in ixs if lines[i].strip()]
         if ixs:
             body = "\n".join(lines[ixs[0]:ixs[-1] + 1]).strip()
-            parts.append({"title": title or _short(_ITEM.sub("", lines[ixs[0]].strip())), "body": body, "first_line": ixs[0],
-                          "lines": list(range(ixs[0], ixs[-1] + 1))})
+            part = {"title": title or _short(_ITEM.sub("", lines[ixs[0]].strip())), "body": body, "first_line": ixs[0],
+                    "lines": list(range(ixs[0], ixs[-1] + 1))}
+            if heading is not None:
+                part["heading"] = heading
+            parts.append(part)
 
     h4 = [i for i in idx if lines[i].startswith("#### ")]
     tables = [i for i in idx if lines[i].lstrip().startswith("|")]
@@ -297,7 +381,7 @@ def split_section(text: str) -> list:
     if h4:
         block(range(start, h4[0]), "Introduction")
         for j, i in enumerate(h4):
-            block(range(i, h4[j + 1] if j + 1 < len(h4) else len(lines)), _short(lines[i][5:]))
+            block(range(i, h4[j + 1] if j + 1 < len(h4) else len(lines)), _short(lines[i][5:]), heading=lines[i][5:].strip())
     elif len(tables) >= 2:
         headers, loose = None, []
         for i in idx:
@@ -319,7 +403,8 @@ def split_section(text: str) -> list:
                     labels = headers or [""] * len(cells)
                     body = "\n".join(f"{h}: {c}" if h else c for h, c in zip(labels, cells) if c)
                     parts.append({"title": _short(" — ".join(c for c in cells[:2] if c)) or "Row", "body": body,
-                                  "first_line": i, "lines": [i], "cells": [c for c in cells if c]})
+                                  "first_line": i, "lines": [i], "cells": [c for c in cells if c],
+                                  "by_column": {h: c for h, c in zip(labels, cells) if h}})
             elif l.strip():
                 loose.append(i)
             elif loose:
@@ -330,13 +415,14 @@ def split_section(text: str) -> list:
         block(range(start, items[0]), "Introduction")
         for j, i in enumerate(items):
             block(range(i, items[j + 1] if j + 1 < len(items) else len(lines)))
+            parts[-1]["item"] = True
     else:
         block(idx, "Whole section")
     return parts
 
 
 def _covers_everything(text: str, parts: list) -> list:
-    """Lines of the section that no part holds (should be none), and rows whose cells didn't all reach the note."""
+    """Lines of the section that no part holds (should be none), and rows whose cells didn't all reach the part."""
     lines = text.split("\n")
     start = 1 if lines and lines[0].lstrip().startswith("#") else 0
     held = set()
@@ -350,13 +436,32 @@ def _covers_everything(text: str, parts: list) -> list:
     return problems
 
 
-def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_run: bool = False) -> dict:
-    """Move the old timeline's next actions, standing items, strategy and theory bank into the workbench as notes.
-    The sections themselves stay word for word (marked as moved, and out of search so nothing shows twice)."""
-    who = (who or "").strip()
-    if not who:
-        raise ArepoError("Say who is moving the sections in.")
-    build = get_meta(con, "legacy_build") or "?"
+def column(part: dict, *names):
+    """A table row's cell under the first column whose name starts with one of names (case ignored); None if blank or a dash."""
+    for h, c in (part.get("by_column") or {}).items():
+        if any(h.strip().lower().startswith(n) for n in names):
+            v = c.strip()
+            return None if v in ("", "—", "-", "–") else v
+    return None
+
+
+def theory_status(part: dict):
+    """(note status, the word that decided it) from a theory row's Status cell; struck-through words don't count."""
+    cell = _STRUCK.sub("", column(part, "status") or "").upper()
+    for word, status in THEORY_STATUS_WORDS:
+        if re.search(rf"\b{word}\b", cell):
+            return status, word
+    return "open", None
+
+
+def heading_key(heading: str) -> str:
+    """The part of a heading that names the section, before any bracketed remarks: '4D — STRATEGY BY FRONT (… every theory …)'
+    is a strategy section, not a theory section."""
+    return (heading or "").upper().split("(", 1)[0]
+
+
+def legacy_sections_to_move(con, words, sections=None):
+    """The kept sections whose heading names one of words (before any bracketed remarks), not yet moved (or exactly those named)."""
     rows = con.execute("SELECT section_id, heading, text, line_start, source_file, converted_to FROM legacy_sections ORDER BY line_start").fetchall()
     if sections:
         wanted = {s.strip() for s in sections}
@@ -367,20 +472,39 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
         done = [r["section_id"] for r in chosen if r["converted_to"]]
         if done:
             raise ArepoError(f"{', '.join(done)} {'has' if len(done) == 1 else 'have'} already been moved. Nothing was changed.")
-    else:
-        chosen = [r for r in rows if not r["converted_to"] and any(w in r["heading"].upper() for w, _ in SECTION_KINDS)]
+        return chosen
+    return [r for r in rows if not r["converted_to"] and any(w in heading_key(r["heading"]) for w in words)]
+
+
+def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_run: bool = False, commit: bool = True) -> dict:
+    """Move the old timeline's next actions, standing items and theory bank into the workbench as notes, word for word.
+    A theory's 'What changes it' becomes its next move, and its Status cell marks it a dead end (REJECTED) or parked
+    (SUPERSEDED); every other note starts open. The sections themselves stay word for word (marked as moved, and out of
+    search so nothing shows twice). Theories are hung on their fronts by their Front column once the fronts are in."""
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is moving the sections in.")
+    build = get_meta(con, "legacy_build") or "?"
+    chosen = legacy_sections_to_move(con, [w for w, _ in SECTION_KINDS], sections)
     plan, report = [], {"build": build, "sections": {}, "notes": 0, "dry_run": dry_run}
     for r in chosen:
-        kind = next((k for w, k in SECTION_KINDS if w in r["heading"].upper()), "general")
+        kind = next((k for w, k in SECTION_KINDS if w in heading_key(r["heading"])), "general")
         parts = [p for p in split_section(r["text"]) if not p.get("header")]
         problems = _covers_everything(r["text"], split_section(r["text"]))
         if problems:
             raise ArepoError(f"Splitting {r['section_id']} would drop words ({'; '.join(problems[:5])}). Nothing was changed.")
         plan.append((r, kind, parts))
-        report["sections"][r["section_id"]] = {"heading": r["heading"], "kind": kind, "notes": len(parts)}
+        states = {}
+        for p in parts:
+            st = theory_status(p)[0] if kind == "theory" else "open"
+            if kind in ("next step", "theory") and not (p.get("cells") or p.get("item") or p.get("heading")):
+                st = "standing note"
+            states[st] = states.get(st, 0) + 1
+        report["sections"][r["section_id"]] = {"heading": r["heading"], "kind": kind, "notes": len(parts), "states": states,
+                                               "with_next_move": sum(1 for p in parts if column(p, "what changes"))}
         report["notes"] += len(parts)
     if not plan:
-        raise ArepoError("There are no next-actions, standing, strategy or theory sections left to move in.")
+        raise ArepoError("There are no next-actions, standing or theory sections left to move in.")
     if dry_run:
         return report
     begin_write(con)
@@ -391,17 +515,26 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
             for p in parts:
                 line_no = (r["line_start"] or 1) + p["first_line"]
                 title = f"{label}: {p['title'].lower()}" if p["title"] in ("Introduction", "Whole section") else p["title"]
-                nid = add_note(con, kind=kind, title=title, body=p["body"], who=who,
+                status, word = theory_status(p) if kind == "theory" else ("open", None)
+                why = "moved in from the old timeline" + (f"; marked {status} because its Status cell says {word}" if word else "")
+                kind_here = kind
+                if kind in ("next step", "theory") and not (p.get("cells") or p.get("item") or p.get("heading")):
+                    kind_here = "standing"      # the section's own opening or loose words: carried as a standing note, not a step or a theory
+                    why += "; the section's own words around its list, kept as a standing note"
+                nid = add_note(con, kind=kind_here, title=title, body=p["body"], who=who, status=status,
                                came_from=f"the old timeline, BUILD{build}: {label}, line {line_no}",
-                               why="moved in from the old timeline", legacy_ref=f"{r['source_file']} line {line_no}",
-                               commit=False, log=False)
-                n = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
-                hashes[nid] = version_sha(n["kind"], n["title"], n["body"], n["status"], n["came_from"], n["jogged_by"])
+                               why=why, legacy_ref=f"{r['source_file']} line {line_no}",
+                               next_move=column(p, "what changes"), commit=False, log=False)
+                hashes[nid] = row_sha(con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone())
             con.execute("UPDATE legacy_sections SET converted_to = 'notes' WHERE section_id = ?", (r["section_id"],))
             con.execute("DELETE FROM search_index WHERE kind = 'legacy' AND object_id = ?", (r["section_id"],))
         audit(con, who, "notes-from-legacy", None, {"build": build, "sections": report["sections"], "sha256": hashes})
-        con.commit()
+        from .fronts import hang_theories_by_front_column
+        report["theories_hung_on_fronts"] = hang_theories_by_front_column(con, who=who)
+        if commit:
+            con.commit()
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return report

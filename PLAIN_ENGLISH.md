@@ -26,6 +26,16 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Search result**: a pointer to where something might be. It is not a read. You open the thing to read it.
 - **Workbench**: the working notes beside the record. Where strategy, theories, leads, memories, decisions and next steps live. Thinking, not facts.
 - **Working note**: one thing on the workbench, like N12. Every version is kept, with who changed it and why. Never a fact, and never cited as one.
+- **Next move**: what moves a note on. For a lead, what would settle it; for a theory, what would prove or kill it; for strategy, the decision or step it's waiting on.
+- **Live**: a note that's open or being worked on. Parked, dead-end, done and merged notes are kept and searchable, but out of the live view.
+- **Merged**: a duplicate note folded into the note it repeats. It's kept, never deleted.
+- **Front**: one line of strategy, like FR2: its aim, where it stands now, what would win or lose it, and whether it's active, paused, won, lost or dropped. Theories, leads, next steps, evidence and drafts hang off it.
+- **Top of the lane**: what applies to every front: the ground rules, the orientation, carried lists.
+- **Evidence wanted**: the list of evidence still to come into the record, like L22. Each item is held, not held or asked for, and names the document that settles it once it arrives.
+- **Not sorted**: carried over from the old record, where its own words didn't say plainly what it is. It waits for a person, rather than being guessed.
+- **Draft or filing**: a motion, letter, stipulation, pleading or discovery set, like DR3, with every version kept as a file and its status: draft, sent, served or filed.
+- **The review**: the regular look over the workbench that keeps the live pile small and moving. The code finds things, the AI judges them, and you decide.
+- **Stalled**: hasn't moved in three weeks. It comes to you as a one-line call: push it forward, park it, or call it a dead end.
 - **Settled statement**: your own account, in your words, as of the day you settle it, like ST3. Only a person settles one. It's part of the record, and a fact can stand on it.
 - **Testimony**: a fact that rests on someone's account rather than on a page. The record shows the difference at a glance.
 - **Contradiction**: two things in the record that don't agree, kept side by side until resolved.

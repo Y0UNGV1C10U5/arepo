@@ -7,29 +7,37 @@ from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
 
+from . import drafts as dr
+from . import evidence as ev
+from . import fronts as fr
 from . import notes as wb
 from . import record
+from .review import review as _review
 from .check import run_check
 from .db import ArepoError, connect, get_meta
 from .search import search as _search
 
-RULES = """You are connected to an Arepo case record and its workbench. Rules of engagement:
-1. A search result is never a read. It is a pointer. Before you say what a document, page, fact, note or statement says, open it.
+RULES = """You are connected to an Arepo case record, its workbench and the lanes beside it. Rules of engagement:
+1. A search result is never a read. It is a pointer. Before you say what a document, page, fact, note, front or statement says, open it.
 2. A banked entry can be long. open_bank returns it in parts; keep calling with start_char=next_start until next_start is empty. Only then has it been read in full.
 3. Facts marked 'imported' were carried over from the old record and haven't been re-ticked yet. Say so when you rely on one.
 4. You cannot change the record. To add a fact, use propose_fact with at least one source: a page stamp, a banked entry, a letter or a settled statement. A person ticks it in or out. The plug keeps track of what you've read: a proposal can only cite pages you've opened, banked entries you've read to the end, letters you've listed and statements you've opened.
-5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), machine-read OCR text (O0012.3), letter (C12), contradiction (D4), settled statement (ST3), working note (N12).
+5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), machine-read OCR text (O0012.3), letter (C12), contradiction (D4), settled statement (ST3), working note (N12), front (FR2), evidence-wanted item (L22), draft (DR3).
 6. Banked text from the appendix is word for word. OCR text (ids starting with O) is machine-read: use it to find things, and say so when you quote it.
 7. Write to the person in plain English.
 
-The workbench (working notes):
-8. Working notes hold strategy, theories, loose ideas, leads to chase, memories as they come back, observations, decisions and their reasons, next steps, standing items and summaries. A note is thinking, never a fact and never evidence: don't present one as a fact, and never cite one as a fact's source.
-9. Watch the conversation for workbench material and capture it yourself; the person won't always flag it. Much of the best material is your own summary of how things developed: a theory taking shape, a change of strategy and why, a lead worth chasing, a decision and its reasons, something noticed in a document, a memory the person mentions, a next step. {filing}
-10. When a thread of work wraps up or the subject changes, file a short summary note (kind 'summary') of what moved: what was worked out, what changed and why, and what's still open. Link the notes, facts and pages it touches.
-11. At the start of a session, call list_notes for open and working strategy, leads, decisions and next steps, so you pick up where things were left.
-12. When a note changes, update it with update_note instead of filing a new one, and say why: every version is kept. Notes are never deleted; a lead that goes nowhere is marked 'dead end'.
-13. A memory note is the person's own recollection. Keep their words, don't make it firmer than they said it, and put what brought it back in jogged_by (the page or letter they were reading). Memories come back in pieces as the person reads: add to the note as more comes back. A memory goes into the record only when the person settles it themselves. You can't settle one, and you never push them to.
-14. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, mark the note 'in record' and link the fact."""
+The workbench and its lanes (thinking, never facts and never evidence; nothing in them is cited as a fact's source):
+8. Working notes hold theories, loose ideas, leads to chase, memories as they come back, observations, decisions and their reasons, next steps, standing items and summaries. Fronts hold the strategy. Evidence wanted lists what's still to come into the record. Drafts and filings keep every version of every paper.
+9. Watch the conversation for workbench material and capture it yourself; the person won't always flag it. Much of the best material is your own summary of how things developed: a theory taking shape, a change of strategy and why, a lead worth chasing, a decision and its reasons, something noticed in a document, a memory the person mentions, a next step, evidence still wanted, a new version of a paper. {filing}
+10. When a thread of work wraps up or the subject changes, file a short summary note (kind 'summary') of what moved: what was worked out, what changed and why, and what's still open. Link the notes, fronts, facts and pages it touches.
+11. At the start of a session, call review. Give the person a short version, a few lines: what's new in the record against open work, the fronts that need a next step, and a one-line call for each stalled note ("push it forward, park it, or call it a dead end?"). Don't list everything; the job is to keep the live pile small and moving. Never list memories unless asked.
+12. When something changes, update it instead of filing it again, and say why: every version of every note, front, evidence item and draft is kept. Nothing is ever deleted: a lead that goes nowhere is marked 'dead end', a stalled note can be 'parked' (kept and searchable, out of the live view), and a duplicate is folded into the note it repeats with merge_notes (it's marked merged, never deleted) after the person says yes; first fold in any words the spare has that the keeper lacks, with update_note.
+13. Every theory, lead, idea, strategy or general note carries its next move: for a lead, what would settle it; for a theory, what would prove or kill it; for strategy, the decision or step it waits on.
+14. Hang what you file on the front it belongs to: links=['FR2'] when filing a note, or hang_on_front for several at once (notes, evidence items, drafts). Anything not on a front shows up in the review. A front's position changes with update_front and a reason; the entries at the top of the lane are ground rules for every front.
+15. Work the top theories the review names against the record: search and open what bears on each, then update the theory with the page that backs it or the problem you found.
+16. A memory note is the person's own recollection. Keep their words, don't make it firmer than they said it, and put what brought it back in jogged_by (the page or letter they were reading). Memories come back in pieces as the person reads: add to the note as more comes back. A memory goes into the record only when the person settles it themselves. You can't settle one, and you never push them to.
+17. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, mark the note 'in record' and link the fact. When a document arrives that settles an evidence-wanted item, mark it held and name the document or page that settles it.
+18. Each new version of a motion, letter, stipulation, pleading or discovery set is saved as a new file in the case folder and recorded with add_draft or update_draft; when it's sent, served or filed, update its status and put the date in the reason."""
 
 FILING = {
     "file and tell": "File notes as you go with add_note without asking first, and tell the person in one line what you filed (its id and kind) so they can correct it.",
@@ -93,7 +101,7 @@ def build_server(db_path: str) -> MCPServer:
     info = record.case_info(con0)
     settings = json.loads(con0.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
     con0.close()
-    server = MCPServer(name=f"arepo-{info['case_id']}", title=f"Arepo · {info['title']}", instructions=instructions(settings), version="0.4.0")
+    server = MCPServer(name=f"arepo-{info['case_id']}", title=f"Arepo · {info['title']}", instructions=instructions(settings), version="0.5.0")
     log = ReadLog()
 
     def run(fn):
@@ -110,7 +118,7 @@ def build_server(db_path: str) -> MCPServer:
     def case_info() -> dict:
         return run(record.case_info)
 
-    @server.tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes or settled statements. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement.")
+    @server.tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft.")
     def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
         return run(lambda con: _search(con, query, kinds=kinds, limit=limit))
 
@@ -187,29 +195,117 @@ def build_server(db_path: str) -> MCPServer:
         return run(_l)
 
     # ---------------------------------------------------------------------------------------------- the workbench
-    @server.tool(description="List working notes on the workbench, most recently changed first: strategy, theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. Optional filters: kind, and status (open, working, parked, dead end, done, in record).")
-    def list_notes(kind: Optional[str] = None, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
-        return run(lambda con: wb.list_notes(con, kind, status, limit, offset))
+    @server.tool(description="The workbench review: front by front (what moved, what's stalled, what has no next step), anything new in the record since a lead, theory, front or evidence item last changed, stalled notes, notes with no next move, anything not on a front, likely duplicates, the top theories to work, and what's waiting on evidence wanted and the drafts. Call it at the start of every session. Memories are only listed with include_memories=True.")
+    def review(stalled_days: int = 21, limit: int = 10, include_memories: bool = False) -> dict:
+        return run(lambda con: _review(con, stalled_days=stalled_days, limit=limit, include_memories=include_memories))
 
-    @server.tool(description="Read one working note (N12) in full: its words, what it links to, and its versions. history=True also gives the words of every earlier version.")
+    @server.tool(description="List working notes, most recently changed first: theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. status: live (open or working, the default), all, open, working, parked, dead end, done, in record or merged. front: only notes hung on that front (FR2).")
+    def list_notes(kind: Optional[str] = None, status: str = "live", front: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
+        return run(lambda con: wb.list_notes(con, kind, status, limit, offset, front))
+
+    @server.tool(description="Read one working note (N12) in full: its words, next move, the fronts it hangs on, what it links to, and its versions. history=True also gives the words of every earlier version.")
     def open_note(note_id: str, history: bool = False) -> dict:
         return run(lambda con: wb.open_note(con, note_id, history))
 
-    @server.tool(description="File a new working note on the workbench. Not part of the record, and never a fact. kind: strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary or general. came_from: where it came from (e.g. 'chat with Andy, 9 Nov 2026'). jogged_by: for a memory, what brought it back (a page stamp or letter). links: ids it relates to (pages, facts, letters, statements, other notes). filed_by: your name.")
-    def add_note(kind: str, title: str, body: str, filed_by: str, came_from: Optional[str] = None, jogged_by: Optional[str] = None,
-                 links: Optional[list[str]] = None) -> dict:
+    @server.tool(description="File a new working note. Not part of the record, and never a fact. kind: strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary or general. next_move: what moves it on (for a lead, what would settle it; for a theory, what would prove or kill it). links: ids it relates to, including the front it belongs to (FR2), pages, facts, letters, statements and other notes. came_from: where it came from (e.g. 'chat with Andy, 9 Nov 2026'). jogged_by: for a memory, what brought it back. filed_by: your name.")
+    def add_note(kind: str, title: str, body: str, filed_by: str, next_move: Optional[str] = None, came_from: Optional[str] = None,
+                 jogged_by: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
         def _a(con):
-            nid = wb.add_note(con, kind=kind, title=title, body=body, who=filed_by, came_from=came_from, jogged_by=jogged_by, links=links or [])
+            nid = wb.add_note(con, kind=kind, title=title, body=body, who=filed_by, came_from=came_from, jogged_by=jogged_by,
+                              links=links or [], next_move=next_move)
             return {"note_id": nid, "message": f"Filed {nid} ({kind.strip().lower()}) on the workbench. It's a working note, not part of the record. "
                                                "Tell the person in one line what you filed."}
         return run(_a)
 
-    @server.tool(description="Change a working note: new words, a new title, status (open, working, parked, dead end, done, in record) or kind, or new links. Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
+    @server.tool(description="Change a working note: new words, a new title, status (open, working, parked, dead end, done, in record), kind, next move (an empty string clears it), or new links (such as the front it belongs to). Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
     def update_note(note_id: str, why: str, filed_by: str, title: Optional[str] = None, body: Optional[str] = None,
-                    status: Optional[str] = None, kind: Optional[str] = None, came_from: Optional[str] = None,
+                    status: Optional[str] = None, kind: Optional[str] = None, next_move: Optional[str] = None, came_from: Optional[str] = None,
                     jogged_by: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: wb.update_note(con, note_id, who=filed_by, why=why, title=title, body=body, status=status, kind=kind,
-                                              came_from=came_from, jogged_by=jogged_by, add_links=add_links or []))
+                                              came_from=came_from, jogged_by=jogged_by, next_move=next_move, add_links=add_links or []))
+
+    @server.tool(description="Fold a duplicate note into the note it repeats, after the person says yes: the spare is marked merged (kept and searchable, never deleted) and its links, including its fronts, carry over to the keeper. Fold in any words the spare has that the keeper lacks with update_note first. why: a few words. filed_by: your name.")
+    def merge_notes(spare: str, into: str, why: str, filed_by: str) -> dict:
+        return run(lambda con: wb.merge_notes(con, spare, into, who=filed_by, why=why))
+
+    # ------------------------------------------------------------------------------------------------- fronts
+    @server.tool(description="The strategy lane: the entries at the top of the lane (ground rules for every front), then each front with its state, aim, when it last changed, and how much hangs off it.")
+    def list_fronts() -> dict:
+        return run(fr.list_fronts)
+
+    @server.tool(description="Read one front (FR2) in full: its aim, where it stands now, what would win or lose it, its state, everything hanging off it (notes by kind, evidence wanted, drafts) and what it rests on, and its versions. history=True gives the words of every earlier version.")
+    def open_front(front_id: str, history: bool = False) -> dict:
+        return run(lambda con: fr.open_front(con, front_id, history))
+
+    @server.tool(description="Open a new front, or add an entry at the top of the lane (kind='top of lane': a ground rule or standing material for every front). position: where it stands now. aim, win_if, lose_if: what it's for and what would win or lose it. state: active, paused, won, lost or dropped. filed_by: your name.")
+    def add_front(title: str, position: str, filed_by: str, aim: Optional[str] = None, win_if: Optional[str] = None, lose_if: Optional[str] = None,
+                  state: str = "active", kind: str = "front", came_from: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
+        def _a(con):
+            fid = fr.add_front(con, title=title, position=position, who=filed_by, aim=aim, win_if=win_if, lose_if=lose_if, state=state,
+                               kind=kind, came_from=came_from, links=links or [])
+            return {"front_id": fid, "message": f"Opened {fid}. It's strategy on the workbench, not part of the record. Tell the person in one line."}
+        return run(_a)
+
+    @server.tool(description="Change a front by adding a version: a new position (where it stands now), aim, what would win or lose it (win_if, lose_if; an empty string clears one), or state (active, paused, won, lost, dropped). Every earlier version is kept. why: what changed it. add_links: notes, evidence items or drafts to hang on it, or record facts and pages it rests on. filed_by: your name.")
+    def update_front(front_id: str, why: str, filed_by: str, title: Optional[str] = None, position: Optional[str] = None, aim: Optional[str] = None,
+                     win_if: Optional[str] = None, lose_if: Optional[str] = None, state: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
+        return run(lambda con: fr.update_front(con, front_id, who=filed_by, why=why, title=title, position=position, aim=aim, win_if=win_if,
+                                               lose_if=lose_if, state=state, add_links=add_links or []))
+
+    @server.tool(description="Hang several things on a front at once: working notes, evidence-wanted items and drafts go on it; facts, pages, documents, letters and statements become things the front rests on. Use it to clear what the review says isn't on a front, after the person agrees. filed_by: your name.")
+    def hang_on_front(front_id: str, ids: list[str], filed_by: str) -> dict:
+        return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
+
+    # -------------------------------------------------------------------------------------------- evidence wanted
+    @server.tool(description="The evidence-wanted list: what's still to come into the record. state: live (not held, asked for, or not sorted; the default), all, held, not held, asked for or not sorted. Each item shows where it's coming from, what settles it, and the fronts it's on.")
+    def list_evidence_wanted(state: str = "live") -> dict:
+        return run(lambda con: ev.list_evidence(con, state))
+
+    @server.tool(description="Read one evidence-wanted item (L22) in full, with its fronts, the notes that link to it, and its versions. history=True gives every earlier version's words.")
+    def open_evidence(item_id: str, history: bool = False) -> dict:
+        return run(lambda con: ev.open_evidence(con, item_id, history))
+
+    @server.tool(description="Put an item on the evidence-wanted list. state: not held (default), asked for, held or not sorted. coming_from: who has it or how it will be got. settled_by: the document, page or banked entry that settles it, if it's already in the record. links: the front(s) it supports (FR2). filed_by: your name.")
+    def add_evidence(title: str, filed_by: str, body: Optional[str] = None, state: str = "not held", coming_from: Optional[str] = None,
+                     settled_by: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
+        def _a(con):
+            iid = ev.add_evidence(con, title=title, who=filed_by, body=body, state=state, coming_from=coming_from, settled_by=settled_by, links=links or [])
+            return {"item_id": iid, "message": f"Added {iid} to evidence wanted. Tell the person in one line."}
+        return run(_a)
+
+    @server.tool(description="Change an evidence-wanted item by adding a version: its state (held, not held, asked for, not sorted), where it's coming from, or what settles it (a document, page stamp or banked entry in the record; name it when you mark an item held). add_links: front(s) it supports. why: what changed. filed_by: your name.")
+    def update_evidence(item_id: str, why: str, filed_by: str, state: Optional[str] = None, coming_from: Optional[str] = None,
+                        settled_by: Optional[str] = None, title: Optional[str] = None, body: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
+        return run(lambda con: ev.update_evidence(con, item_id, who=filed_by, why=why, state=state, coming_from=coming_from, settled_by=settled_by,
+                                                  title=title, body=body, add_links=add_links or []))
+
+    # ------------------------------------------------------------------------------------------ drafts and filings
+    @server.tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2).")
+    def list_drafts(status: Optional[str] = None, front: Optional[str] = None) -> dict:
+        return run(lambda con: dr.list_drafts(con, status, front))
+
+    @server.tool(description="Read one draft (DR3): its kind, status, front, every recorded file version with its fingerprint, and its history. history=True gives every earlier version.")
+    def open_draft(draft_id: str, history: bool = False) -> dict:
+        return run(lambda con: dr.open_draft(con, draft_id, history))
+
+    @server.tool(description="Record a new draft or filing. kind: motion, letter, stipulation, pleading, discovery set, proposed order, brief, other or not sorted. status: draft (default), sent, served, filed. front_id: the front it belongs to. file_path: its first version, a file already saved in the case folder. label: the version's name (e.g. 'v1'). filed_by: your name.")
+    def add_draft(title: str, kind: str, filed_by: str, status: str = "draft", front_id: Optional[str] = None,
+                  file_path: Optional[str] = None, label: Optional[str] = None) -> dict:
+        return run(lambda con: dr.add_draft(con, title=title, kind=kind, who=filed_by, status=status, front_id=front_id,
+                                            file_path=file_path, label=label))
+
+    @server.tool(description="Change a draft by adding a version: a new file version (file_path, a file saved in the case folder; label e.g. 'v2'), its status (sent, served or filed: put the date in why), kind, front or title. Every earlier version and every recorded file is kept. filed_by: your name.")
+    def update_draft(draft_id: str, why: str, filed_by: str, file_path: Optional[str] = None, label: Optional[str] = None,
+                     status: Optional[str] = None, kind: Optional[str] = None, front_id: Optional[str] = None, title: Optional[str] = None) -> dict:
+        def _u(con):
+            if file_path:
+                out = dr.add_draft_file(con, draft_id, file_path=file_path, who=filed_by, why=why, label=label, status=status, commit=False)
+                if kind or front_id or title:
+                    dr.update_draft(con, draft_id, who=filed_by, why=why, kind=kind, front_id=front_id, title=title, commit=False)
+                con.commit()
+                return out
+            return dr.update_draft(con, draft_id, who=filed_by, why=why, status=status, kind=kind, front_id=front_id, title=title)
+        return run(_u)
 
     return server
 

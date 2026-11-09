@@ -175,9 +175,9 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
                 sid = f"S{label}#{k}"; k += 1
             seen_sections.add(sid)
             sec_text = "\n".join(a_lines[s:e]).rstrip()
-            con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, added_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (sid, "section", label, heading or "Appendix preamble", sec_text, None, s + 1, e,
-                         f"BUILD{files['build']} appendix lines {s + 1}-{e}"))
+                         f"BUILD{files['build']} appendix lines {s + 1}-{e}", t0))
             n_sections += 1
             # blocks inside the section
             bidx = [i for i in range(s + 1, e) if a_lines[i].startswith("### ")]
@@ -185,9 +185,9 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
             for j, bi in enumerate(bidx):
                 be = bidx[j + 1] if j + 1 < len(bidx) else e
                 bid = f"{sid}/B{j + 1}"
-                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, added_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (bid, "block", a_lines[bi][4:].strip()[:200], a_lines[bi][4:].strip(), "\n".join(a_lines[bi:be]).rstrip(),
-                             sid, bi + 1, be, f"BUILD{files['build']} appendix lines {bi + 1}-{be}"))
+                             sid, bi + 1, be, f"BUILD{files['build']} appendix lines {bi + 1}-{be}", t0))
                 n_blocks += 1
                 for i in range(bi, be):
                     block_of_line[i] = (bid, be)
@@ -201,9 +201,9 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
                 if con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (pid,)).fetchone():
                     report["notes"].append(f"The pinpoint [{plabel}] is defined twice in the appendix; the first one was kept.")
                     continue
-                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+                con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, added_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (pid, "pinpoint", plabel, f"[{plabel}]", "\n".join(a_lines[pi:pe]).rstrip(), parent, pi + 1, pe,
-                             f"BUILD{files['build']} appendix lines {pi + 1}-{pe}"))
+                             f"BUILD{files['build']} appendix lines {pi + 1}-{pe}", t0))
                 n_pins += 1
         report.update(bank_sections=n_sections, bank_blocks=n_blocks, bank_pinpoints=n_pins)
 

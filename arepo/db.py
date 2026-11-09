@@ -8,8 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "4"
-MIGRATES_FROM = ("2", "3")   # versions 'arepo migrate' brings up to date in place
+SCHEMA_VERSION = "5"
+MIGRATES_FROM = ("2", "3", "4")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -121,10 +121,55 @@ def _allow_statement_sources(con: sqlite3.Connection) -> None:
     con.execute("CREATE INDEX IF NOT EXISTS fact_sources_fact ON fact_sources(fact_id)")
 
 
+def schema_statements(prefix: str = "") -> list:
+    """The statements in schema.sql, one per entry, optionally only those starting with prefix
+    (e.g. 'CREATE TRIGGER IF NOT EXISTS notes_')."""
+    out, buf = [], ""
+    for line in resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8").split("\n"):
+        if not buf and (not line.strip() or line.lstrip().startswith("--")):
+            continue
+        buf += line + "\n"
+        if sqlite3.complete_statement(buf):
+            out.append(buf.strip())
+            buf = ""
+    return [s for s in out if s.startswith(prefix)]
+
+
+def _add_column(con, table: str, column: str, decl: str = "TEXT") -> bool:
+    if column in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+        return False
+    con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    return True
+
+
+def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
+    """Schema 4 to 5: the lanes' tables come from schema.sql; this adds a next move to working notes and lets a note be
+    marked 'merged', and records when banked text was added. SQLite can't change a CHECK in place, so the notes table is
+    copied row for row (with foreign keys paused, as SQLite's own guide says) and the count compared."""
+    _add_column(con, "bank", "added_at")
+    _add_column(con, "note_versions", "next_move")
+    _add_column(con, "note_versions", "merged_into")
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes'").fetchone()[0]
+    if "'merged'" in sql:
+        return
+    create = schema_statements("CREATE TABLE IF NOT EXISTS notes ")[0].replace("CREATE TABLE IF NOT EXISTS notes ", "CREATE TABLE notes_v5 ", 1)
+    con.execute(create)
+    before = con.execute("SELECT count(*) FROM notes").fetchone()[0]
+    cols = "note_id, kind, title, body, status, came_from, jogged_by, version, changed_at, changed_by, why, legacy_ref"
+    con.execute(f"INSERT INTO notes_v5({cols}) SELECT {cols} FROM notes")
+    if con.execute("SELECT count(*) FROM notes_v5").fetchone()[0] != before:
+        raise ArepoError("Copying the working notes didn't carry every row across. Nothing was changed.")
+    con.execute("DROP TABLE notes")          # its triggers go with it; they are made again below, with the new columns
+    con.execute("ALTER TABLE notes_v5 RENAME TO notes")
+    for stmt in schema_statements("CREATE TRIGGER IF NOT EXISTS notes_"):
+        con.execute(stmt)
+
+
 def migrate(path: str, who: str = "arepo") -> str:
     """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost.
     2 to 3 records a fingerprint for every file the record knows the location of.
-    3 to 4 adds the workbench (working notes) and settled statements."""
+    3 to 4 adds the workbench (working notes) and settled statements.
+    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes."""
     con = connect(path, check_version=False)
     counts = {}
     try:
@@ -135,10 +180,15 @@ def migrate(path: str, who: str = "arepo") -> str:
             raise ArepoError(f"{path} is at schema {v}, which can't be brought up to date in place. Rebuild it with 'arepo import-legacy'.")
         # Adds any table, trigger or index that's missing. Everything already there is left exactly as it is.
         con.executescript(resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
+        con.execute("PRAGMA foreign_keys = OFF")   # only possible outside a transaction; the check below proves nothing broke
         begin_write(con)
         if v == "2":
             counts = _fingerprint_held(con)
         _allow_statement_sources(con)
+        _lanes_and_next_moves(con)
+        broken = con.execute("PRAGMA foreign_key_check").fetchall()
+        if broken:
+            raise ArepoError(f"Bringing {path} up to date would leave {len(broken)} broken links between tables. Nothing was changed.")
         set_meta(con, "schema_version", SCHEMA_VERSION)
         audit(con, who, "migrate", None, {"from": v, "to": SCHEMA_VERSION, **counts})
         con.commit()
@@ -146,11 +196,12 @@ def migrate(path: str, who: str = "arepo") -> str:
         con.rollback()
         raise
     finally:
+        con.execute("PRAGMA foreign_keys = ON")
         con.close()
     msg = f"Brought {path} up to version {SCHEMA_VERSION}."
     if counts:
         msg += " Files fingerprinted where they sit now: " + "; ".join(f"{n} {k}" for k, n in counts.items()) + "."
-    return msg + " The workbench (working notes) and settled statements are ready."
+    return msg + " The workbench, the fronts, evidence wanted, and drafts and filings are ready."
 
 
 def backup(src: str, dst: str) -> str:

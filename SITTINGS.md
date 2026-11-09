@@ -153,3 +153,39 @@ His answers, by number:
 
 **Next (a fresh chat, from the handoff)**
 The lanes (fronts, evidence wanted, drafts and filings) and the review; intake; the whole-kit review and the move into Hermes; the rebuild from the final build; testing; review round 4; the side-by-side; the switch.
+
+## Sitting 4: the lanes and the review — 9 November 2026
+
+**Andy's answers**
+- The final build of the old record is BUILD41.
+
+**What changed**
+- **Fronts**, the strategy lane. Each front has an aim, where it stands now, what would win or lose it, and a state (active, paused, won, lost or dropped). Theories, leads, next steps, decisions, evidence wanted and drafts hang off a front, so its page shows everything about it, with the facts and pages it rests on. The top of the lane holds what applies to every front: the ground rules, the orientation, the revisit list. The old strategy by front comes across word for word as each front's first version. Its aim and what would win or lose it are left to be written, because the old text doesn't separate them and nothing is made up; the review asks for them.
+- **Evidence wanted**, the old held vs not-held ledger made live: held, not held or asked for, where it's coming from, and the document that settles it once it arrives. Items keep their old numbers. Where an old row's own words don't say plainly whether it's held, it's marked "not sorted" and waits for you, rather than being guessed.
+- **Drafts and filings**: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served or filed) and front. Each version is a file in the case folder, fingerprinted when it's recorded and never changed after: a new version is a new file. A plan-then-seed pair of commands brings old drafts in, with you filling in what kind each paper is and what happened to it.
+- **Next moves and merging**: every theory, lead, idea and strategy note carries its next move. A duplicate is folded into the note it repeats and marked merged; it's never deleted, and its links carry over.
+- **The review**: front by front; anything new in the record that bears on open work; anything stalled for three weeks, as a one-line call (push it forward, park it, or call it a dead end); notes with no next move; anything not on a front; likely duplicates; the top theories to work against the record. The code finds things, the AI judges them, you decide. Memories are never listed unless you ask.
+- **Moving the old timeline in** is now one command (`arepo move-in`): next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, held vs not held into evidence wanted. A theory's "what changes it" becomes its next move, its Front column hangs it on its fronts, and its Status cell marks it a dead end if it says REJECTED or parked if it says SUPERSEDED (the word that decided is in the note's history). Every line is proved to have arrived before anything is written.
+- **The plug** has 15 new tools and new rules: start every session with the review, keep it short, hang what's filed on its front, give every note its next move, merge only after you say yes, work the top theories against the record, mark evidence held with what settles it, and record each new version of a paper as a new file.
+- The database is now version 5. `arepo migrate` brings a version 2, 3 or 4 database up to date in place.
+
+**What works**
+- 66 tests pass, 15 of them new.
+- On a scratch copy built from the BUILD41 timeline and ledgers (with a stand-in for the appendix, which wasn't available): 154 working notes (17 next steps, 44 standing items, 93 theories: 61 open, 24 dead ends, 8 parked; 42 with a next move), 5 fronts (SAC, Discovery, Settlement, Admin, Damages) with 4 entries at the top of the lane, and 114 evidence-wanted items (35 held, 32 not held, 47 not sorted). All 93 theories hung on their fronts. Every line of strategy by front and of held vs not held was found word for word, and the check shows nothing altered.
+- The first review on that copy: every front asks for a next step and for its aim and what would win or lose it; 28 open theories have no next move; 17 next steps and 79 evidence items aren't on a front yet; 1 likely duplicate.
+- A version 3 copy made by the program Sonic runs now was brought up to version 5 and moved in cleanly.
+
+**Found along the way**
+- The BUILD41 appendix was in the project at the start of this sitting and gone by the next listing. The rebuild needs it.
+- Strategy by front's heading mentions "theory" in brackets. Once strategy stopped becoming notes, the old matching took it for the theory bank. Fixed: a section is matched by its name, not the words in its brackets.
+- The opening words of the next-actions list and of the theory bank are now standing notes, not a next step and a theory.
+- The importer stops with a raw database error if the page ledger points at an appendix section that isn't there. It only showed up with the stand-in appendix; the real one should have them all, because the old checker proved the ledger against it. Not changed: it's outside this stage (question 2).
+- For the move into Hermes: `move-in` and `drafts-seed` join the commands Hermes must ask you before running.
+
+**Next**
+Stage B, intake. Then the whole-kit review and the move into Hermes.
+
+**Andy to decide** (answer by number)
+1. Where is the BUILD41 appendix? The rebuild needs it beside the BUILD41 timeline and ledgers.
+2. Make the importer report a missing appendix section in the check, instead of stopping with a raw error? Small.
+3. A note counts as stalled after 21 days without a change. Keep that, or another number?

@@ -6,7 +6,11 @@ import sqlite3
 
 NOT_A_READ = "not a read — open it to read it"
 LABELS = {"note": "a working note: thinking, not a fact — open it to read it",
-          "statement": "a settled statement: someone's own account — open it to read it"}
+          "statement": "a settled statement: someone's own account — open it to read it",
+          "front": "a front: strategy, not a fact — open it to read it",
+          "evidence": "evidence wanted: a list item, not evidence — open it to read it",
+          "draft": "a draft or filing: work product, not a fact — open it to see its files"}
+KINDS = ("fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "note", "statement", "front", "evidence", "draft")
 
 
 def rebuild(con: sqlite3.Connection) -> int:
@@ -24,6 +28,11 @@ def rebuild(con: sqlite3.Connection) -> int:
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'note', note_id, title, body FROM notes")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'statement', statement_id, 'Statement of ' || given_by, text FROM statements")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'front', front_id, title, "
+                "coalesce(aim || char(10), '') || position || coalesce(char(10) || win_if, '') || coalesce(char(10) || lose_if, '') FROM fronts")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'evidence', item_id, title, body || coalesce(char(10) || coming_from, '') FROM evidence_wanted")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'draft', d.draft_id, d.title, d.kind || ' ' || d.status || ' ' || "
+                "coalesce((SELECT group_concat(coalesce(f.label, '') || ' ' || f.file_path, ' ') FROM draft_files f WHERE f.draft_id = d.draft_id), '') FROM drafts d")
     return con.execute("SELECT count(*) FROM search_index").fetchone()[0]
 
 

@@ -130,3 +130,71 @@ def sample_db(tmp_path, legacy_dir):
     report = import_legacy_spine(db, legacy_dir, tag="SAMPLE", case_id="sample", title="Sample v. Example", stamp_prefix="SMP",
                                  zones=["America/Los_Angeles"], actor="test", settings={"correspondence_section": "6.3"})
     return db, report
+
+
+# A made-up Part 4 and Part 5 in the shape of the real thing, for the lanes (fronts, evidence wanted) and the review.
+LANES_PART_4 = """## PART 4 — OPEN ITEMS & CLOCKS
+### 4A — LIVE CLOCKS (deadline order)
+| Clock | Date (PT) | Brisbane | Source / status |
+|---|---|---|---|
+| Responses due | Fri 1/10/2025 | Sat 1/11 | C1 |
+### 4B — NEXT ACTIONS, ranked (as of BUILD7)
+Nothing here is sent without the tenant's word.
+1. Chase the plumber's invoice.
+2. Draft the reply to the manager.
+### 4C — STANDING / CARRIED
+| Item | Status |
+|---|---|
+| Keep every text from the manager | ADOPTED |
+| Never call the office | ADOPTED |
+### 4D — STRATEGY BY FRONT (current state as of BUILD7; every theory is indexed in 4E)
+This section is the only home for strategy.
+#### 4D.0 — ORIENTATION (verify before reciting)
+Sample v. Example, a made-up case.
+#### 4D.1 — FRONT: REPAIRS
+Position: push on the hot water.
+Guardrails: use the invoices.
+**[BUILD7 OVERLAY] The plumber came once.**
+#### 4D.2 — FRONT: NOTICES (opened 2025-01-01)
+Position: the notice timing matters.
+#### 4D.3 — DOCTRINES IN FORCE
+- Never name a number first.
+### 4E — THEORY BANK (work product)
+Every theory, indexed once and never deleted.
+| T | Theory / tool | Front | Status | Rating (value·conf, date) | What changes it |
+|---|---|---|---|---|---|
+| T1 | The notice was retaliation for the repair request | Notices | ADOPTED 4D.2 | 8·9 (1/2) | The manager's calendar |
+| T2 | The ledger was backdated | Repairs / Notices | REJECTED 1/3 | 5·5 (1/3) | — |
+| T3 | The pet clause was invented later | All | SUPERSEDED by T1 | 3·3 (1/4) | The original lease |
+| T4 | The building had a pattern | Neighbours | HELD | 6·4 (1/5) | — |
+"""
+
+LANES_PART_5 = """## PART 5 — HELD vs NOT-HELD LEDGER
+| L | Item | Proof | Route |
+|---|---|---|---|
+| L1 | The lease | ROA | HELD — in the project |
+| L2 | The plumber's invoice | C1 | NOT HELD — ask the plumber |
+| L3 | ~~The repair photos not held~~ — LOCATED: in the mailbox | C2 | Download → project |
+| L4–L5 | Two notices | ROA | Copies |
+| L6 | The calendar | Their production | NOT HELD; the summary HELD |
+
+Work product held (registered, not transcribed): a case brief.
+"""
+
+
+@pytest.fixture
+def lanes_db(tmp_path, legacy_dir):
+    """The made-up case with a Part 4 holding fronts and a theory bank, and a Part 5 ledger."""
+    import shutil
+    from arepo.importers.legacy_spine import import_legacy_spine
+    d = tmp_path / "lanes"
+    shutil.copytree(legacy_dir, d)
+    tl = d / "SAMPLE_MASTER_TIMELINE_BUILD7.md"
+    text = tl.read_text(encoding="utf-8")
+    start, end = text.index("## PART 4"), text.index("## PART 6")
+    tl.write_text(text[:start] + LANES_PART_4 + "\n" + LANES_PART_5 + "\n" + text[end:], encoding="utf-8")
+    db = str(tmp_path / "case" / "lanes.db")
+    (tmp_path / "case").mkdir()
+    import_legacy_spine(db, str(d), tag="SAMPLE", case_id="sample", title="Sample v. Example", stamp_prefix="SMP",
+                        zones=["America/Los_Angeles"], actor="test", settings={"correspondence_section": "6.3"})
+    return db

@@ -1,0 +1,258 @@
+"""Evidence wanted: the live list of evidence still to come into the record (the old held vs not-held ledger, made live).
+
+Each item is held, not held or asked for, says where it's coming from, and names the document, page or banked entry that
+settles it once that arrives. Items carried over from the old ledger keep their old numbers (L1, L2, ...); when the old row's
+own words don't say plainly whether it's held, it's marked 'not sorted' rather than guessed. Every version is kept.
+An item is a wish list entry, never evidence itself."""
+from __future__ import annotations
+
+import re
+import sqlite3
+
+from . import lanes
+from .db import ArepoError, audit, begin_write, get_meta, next_id
+from .lanes import EVIDENCE, clean
+
+STATES = ("held", "not held", "asked for", "not sorted")
+LIVE = ("not held", "asked for", "not sorted")
+NOT_EVIDENCE = "Evidence wanted: an item on the list of evidence still to come in. Not evidence itself, and never a source."
+LOOKS_LIKE = "Items look like L22; 'arepo evidence' lists them."
+SETTLES = ("document", "page", "banked entry", "fact", "letter", "statement")
+_STRUCK = re.compile(r"~~.*?~~", re.S)
+_NOT_HELD = re.compile(r"\bNOT (?:HELD|FOUND|LOCATED|IN (?:THE )?PROJECT)\b|\bGONE\b")
+_HELD = re.compile(r"\b(?:HELD|LOCATED|FILLED|PROCESSED|CLOSED|IN THE PROJECT)\b")
+
+
+def legacy_state(text: str):
+    """(state, the words that decided it) from an old ledger row. Only plain capitalised status words count, and struck-through
+    words never do: NOT HELD, NOT FOUND, NOT LOCATED, NOT IN PROJECT or GONE mean not held; HELD, LOCATED, FILLED, PROCESSED,
+    CLOSED or IN THE PROJECT mean held. Both, or neither, means 'not sorted'."""
+    t = _STRUCK.sub(" ", text or "")
+    nots = _NOT_HELD.findall(t)
+    held = _HELD.findall(_NOT_HELD.sub(" ", t))
+    if nots and held:
+        return "not sorted", f"says both {nots[0]} and {held[0]}"
+    if nots:
+        return "not held", nots[0]
+    if held:
+        return "held", held[0]
+    return "not sorted", None
+
+
+def _index(con, row) -> None:
+    lanes.index(con, "evidence", row["item_id"], row["title"], "\n".join(x for x in (row["body"], row["coming_from"]) if x))
+
+
+def _check_state(state):
+    if state is not None and state not in STATES:
+        raise ArepoError(f"An evidence-wanted item is one of: {', '.join(STATES)}.")
+
+
+def _check_settles(con, settled_by):
+    from .notes import what_is
+    if settled_by:
+        kind = what_is(con, settled_by)
+        if kind not in SETTLES:
+            raise ArepoError(f"{settled_by} {'is a ' + kind if kind else 'is not in the record'}. What settles an item is a document, page stamp, "
+                             "banked entry, fact, letter or settled statement in the record.")
+
+
+def add_evidence(con: sqlite3.Connection, *, title: str, who: str, body=None, state: str = "not held", coming_from=None,
+                 settled_by=None, links=(), came_from=None, why: str = "filed", commit: bool = True) -> str:
+    """Put an item on the evidence-wanted list. Returns its id (the next free L number)."""
+    state = (state or "not held").strip().lower()
+    _check_state(state)
+    title, who = (title or "").strip(), (who or "").strip()
+    if not title:
+        raise ArepoError("Say what the evidence is, in a line.")
+    if not who:
+        raise ArepoError("Say who is adding the item: a person's name, or the AI's.")
+    begin_write(con)
+    try:
+        _check_settles(con, clean(settled_by))
+        iid = next_id(con, "evidence_wanted", "item_id", "L")
+        place = 1 + (con.execute("SELECT max(place) FROM evidence_wanted").fetchone()[0] or 0)
+        lanes.insert(con, EVIDENCE, iid, {"kind": "item", "title": title, "body": clean(body) or title, "state": state,
+                                          "coming_from": clean(coming_from), "settled_by": clean(settled_by), "came_from": clean(came_from)},
+                     who=who, why=(why or "").strip() or "filed", extra={"place": place})
+        _link(con, iid, links, who)
+        _index(con, lanes.get(con, EVIDENCE, iid))
+        if commit:
+            con.commit()
+        return iid
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
+def _link(con, item_id, links, who) -> list:
+    """Hang an item on fronts (or note what it relates to). Fronts are the usual target."""
+    from .notes import what_is
+    targets = [t.strip() for t in links or [] if t and t.strip()]
+    bad = [t for t in targets if what_is(con, t) in (None, "evidence wanted")]
+    if bad:
+        raise ArepoError(f"Can't link {', '.join(bad)}: not in the record or workbench, or another evidence item.")
+    added = lanes.link(con, item_id, targets, who)
+    if added:
+        audit(con, who, "evidence-link", item_id, {"targets": added})
+    return added
+
+
+def update_evidence(con: sqlite3.Connection, item_id: str, *, who: str, why: str, title=None, body=None, state=None,
+                    coming_from=None, settled_by=None, add_links=(), commit: bool = True) -> dict:
+    """Change an item by adding a version: its state, where it's coming from, or what settles it. Every version is kept."""
+    who, why = lanes.who_why(who, why, "changing the item")
+    state = state.strip().lower() if state else None
+    _check_state(state)
+    begin_write(con)
+    try:
+        e = lanes.must_get(con, EVIDENCE, item_id, LOOKS_LIKE)
+        if state and e["kind"] != "item":
+            raise ArepoError(f"{item_id} is a note at the top of the list, not an item; it has no state.")
+        _check_settles(con, clean(settled_by))
+        changes = {"title": clean(title), "body": clean(body), "state": state, "coming_from": clean(coming_from), "settled_by": clean(settled_by)}
+        version = lanes.update(con, EVIDENCE, item_id, changes, who=who, why=why)
+        if version:
+            _index(con, lanes.get(con, EVIDENCE, item_id))
+        added = _link(con, item_id, add_links, who) if add_links else []
+        if not version and not added:
+            raise ArepoError(f"Nothing to change in {item_id}: give a new state, where it's coming from, what settles it, or a link.")
+        if commit:
+            con.commit()
+        row = lanes.get(con, EVIDENCE, item_id)
+        msg = f"{item_id} is now {row['state']}" + (f", settled by {row['settled_by']}" if row["settled_by"] else "")
+        if row["state"] == "held" and not row["settled_by"]:
+            msg += " (which document settles it isn't recorded yet)"
+        return {"item_id": item_id, "version": row["version"], "state": row["state"], "links_added": added,
+                "message": msg + ". Every earlier version is kept."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
+def open_evidence(con: sqlite3.Connection, item_id: str, history: bool = False) -> dict:
+    from .notes import what_is
+    e = lanes.must_get(con, EVIDENCE, item_id, LOOKS_LIKE)
+    out = {k: e[k] for k in e.keys()}
+    out["what_this_is"] = NOT_EVIDENCE
+    out["links"] = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
+                    for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ? ORDER BY added_at, target_id", (item_id,))]
+    out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
+    out["notes_linking_here"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (item_id,))]
+    out["versions"] = lanes.versions(con, EVIDENCE, item_id, history)
+    return out
+
+
+def list_evidence(con: sqlite3.Connection, state: str = "live") -> dict:
+    """state: 'live' (not held, asked for or not sorted; the default), 'all', or one state."""
+    state = (state or "live").strip().lower()
+    if state not in ("live", "all"):
+        _check_state(state)
+    sql = "SELECT item_id, kind, state, title, coming_from, settled_by, version, changed_at FROM evidence_wanted WHERE 1=1"
+    args = []
+    if state == "live":
+        sql += " AND state IN ('not held','asked for','not sorted')"
+    elif state != "all":
+        sql += " AND state = ?"; args.append(state)
+    rows = [dict(r) for r in con.execute(sql + " ORDER BY kind = 'item', place", args)]
+    for r in rows:
+        r["on_fronts"] = [x[0] for x in con.execute("SELECT l.target_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id "
+                                                    "WHERE l.from_id = ?", (r["item_id"],))]
+    counts = {s: c for s, c in con.execute("SELECT state, count(*) FROM evidence_wanted WHERE kind = 'item' GROUP BY state")}
+    return {"shown": state, "counts": counts, "items": rows,
+            "note": "Evidence still to come into the record. 'live' means not held, asked for, or not sorted yet. Open an item to read it."}
+
+
+# --------------------------------------------------------------------------- moving the old held vs not-held ledger in
+LEDGER_HEADING = re.compile(r"HELD\s+VS\.?\s+NOT[- ]HELD", re.I)
+LEGACY_ID = re.compile(r"^L\d+(?:\s*[–-]\s*L?\d+)?$")
+
+
+def evidence_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = False, commit: bool = True) -> dict:
+    """Move the old timeline's held vs not-held ledger into evidence wanted, word for word: one item per row, keeping the row's
+    own number as its id, every cell in its words, and the Route column as where it's coming from. The state is read only from
+    plain status words in the row; anything less plain is 'not sorted', for a person to sort. Text outside the table goes to the
+    top of the list. Before writing, it proves every line arrived."""
+    from .notes import _covers_everything, _short, column, split_section
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is moving the ledger in.")
+    build = get_meta(con, "legacy_build") or "?"
+    rows = [r for r in con.execute("SELECT section_id, heading, text, line_start, source_file, converted_to FROM legacy_sections ORDER BY line_start")
+            if LEDGER_HEADING.search(r["heading"])]
+    pending = [r for r in rows if not r["converted_to"]]
+    if not pending:
+        raise ArepoError("There's no held vs not-held section left to move in." if not rows else
+                         f"The held vs not-held section ({rows[0]['section_id']}) has already been moved. Nothing was changed.")
+    r = pending[0]
+    parts = split_section(r["text"])
+    problems = _covers_everything(r["text"], parts)
+    if problems:
+        raise ArepoError(f"Splitting {r['section_id']} would drop words ({'; '.join(problems[:5])}). Nothing was changed.")
+    taken = {x[0] for x in con.execute("SELECT item_id FROM evidence_wanted")}
+    plan, counts = [], {}
+    for p in parts:
+        if p.get("header"):
+            continue
+        line = (r["line_start"] or 1) + p["first_line"]
+        if "cells" in p:
+            label = (p["cells"][0] if p["cells"] else "").strip()
+            iid = label if LEGACY_ID.match(label) and label not in taken else None
+            if iid:
+                taken.add(iid)
+            state, word = legacy_state(" | ".join(p["cells"]))
+            item = column(p, "item", "what")
+            plan.append({"id": iid, "kind": "item", "title": _short(item or label or p["title"], 140), "body": p["body"], "state": state,
+                         "word": word, "coming_from": column(p, "route", "where", "how"), "line": line})
+            counts[state] = counts.get(state, 0) + 1
+        else:
+            plan.append({"id": None, "kind": "top of lane", "title": "Held vs not held: " + _short(p["body"], 80), "body": p["body"],
+                         "state": "standing", "word": None, "coming_from": None, "line": line})
+    head = r["text"].split("\n", 1)[0].strip()
+    first_note = next((p for p in plan if p["kind"] == "top of lane"), None)
+    if first_note and head.startswith("#"):
+        first_note["body"] = head + "\n" + first_note["body"]      # the section's own heading travels with the list, as with the fronts
+    report = {"build": build, "section": r["section_id"], "items": sum(1 for p in plan if p["kind"] == "item"),
+              "top_of_list": sum(1 for p in plan if p["kind"] == "top of lane"), "states": counts, "dry_run": dry_run}
+    if dry_run:
+        return report
+    # Rows without a usable number of their own take the next one after every number the ledger uses; notes at the top of
+    # the list take LN1, LN2, ... so they never look like items.
+    top = max([int(m.group(1)) for t in taken for m in [re.match(r"^L(\d+)$", t)] if m] or [0])
+    n_item, n_note = top, 0
+    for p in plan:
+        if p["id"] is None and p["kind"] == "item":
+            n_item += 1
+            p["id"] = f"L{n_item}"
+        elif p["id"] is None:
+            n_note += 1
+            while f"LN{n_note}" in taken:
+                n_note += 1
+            p["id"] = f"LN{n_note}"
+    begin_write(con)
+    try:
+        hashes = {}
+        for k, p in enumerate(plan, start=1):
+            iid = p["id"]
+            why = "moved in word for word from the old held vs not-held ledger"
+            if p["kind"] == "item":
+                why += f"; marked {p['state']} because the row says {p['word']}" if p["word"] else "; its words don't say plainly whether it's held, so it waits to be sorted"
+            lanes.insert(con, EVIDENCE, iid, {"kind": p["kind"], "title": p["title"], "body": p["body"], "state": p["state"],
+                                              "coming_from": p["coming_from"], "settled_by": None,
+                                              "came_from": f"the old timeline, BUILD{build}: held vs not held, line {p['line']}"},
+                         who=who, why=why, extra={"place": k, "legacy_ref": f"{r['source_file']} line {p['line']}"}, log=False)
+            row = lanes.get(con, EVIDENCE, iid)
+            _index(con, row)
+            hashes[iid] = lanes.version_sha(EVIDENCE, row)
+        con.execute("UPDATE legacy_sections SET converted_to = 'evidence wanted' WHERE section_id = ?", (r["section_id"],))
+        con.execute("DELETE FROM search_index WHERE kind = 'legacy' AND object_id = ?", (r["section_id"],))
+        audit(con, who, "evidence-from-legacy", None, {"build": build, "section": r["section_id"], "states": counts, "sha256": hashes})
+        if commit:
+            con.commit()
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+    return report
