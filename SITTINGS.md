@@ -72,3 +72,21 @@ Andy uses it through Hermes and says what's missing. The photos bank and the pho
 **Andy to decide** (answer by number)
 1. Keep the old Hermes profile 'hillside', or retire it?
 2. Is the BUILD40 ledger in the archive the current one? If it is, the record is rebuilt from it.
+
+## Review round 1 — 9 November 2026
+
+An independent reviewer (a different AI company's model, given the code only) looked for blind spots. Every finding was reproduced with a test before anything was decided.
+
+**What it found, and what was done**
+1. The checker said clean too easily (critical). Fixed: it now goes red when any reference a fact makes doesn't land, when a fact ticked in Arepo has no real source, and when any file the record holds is missing or has changed. Facts carried over from the old record that cite nothing stay listed, not red: they're the old record's known gap.
+2. Matching by file name, and half-finished copies (critical). Fixed: a document found only by name is marked "not yet confirmed" with an open item (64 in the Hillside record), and copies go to a holding folder that only takes its real name once the record is written.
+3. Two programs writing at once (serious). Partly right: nothing could be lost (Python already waited 5 seconds), but two ticks at the same instant could collide on a fact number. Fixed by taking the lock first and waiting up to 15 seconds. The reviewer's suggested database setting (WAL) wasn't used, because it would stop read-only checks and make plain file copies miss recent changes; `arepo backup` makes a safe copy instead.
+4. Proposals with made-up sources (serious). Fixed: every source must exist, and it's checked again at the tick. Checking a fact's wording against its page stays the person's job at the tick.
+5. What a small firm needs (serious). Deferred to firm mode, the last phase. It doesn't affect a single user.
+6. Tests that proved less than they claimed (minor). Fixed: 11 new tests. Ten failed on the old code and pass now; the eleventh passes on both, which showed finding 3 was overstated.
+
+**On Sonic**
+The program was updated (33 tests pass), the record was backed up to the case folder's Temp folder, then brought up to schema 3 in place. The check now fingerprints all 105 held files and runs clean. Open item OI9 asks Andy to confirm the 64 documents found by name.
+
+**Next**
+Review round 2: the reviewer checks each fix and hunts again. Tests 1 and 3 still to run.

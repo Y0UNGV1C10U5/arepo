@@ -1,6 +1,6 @@
 # AREPO — THE BUILD SPEC
 
-Version 0.2 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
+Version 0.3 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
 
 Part A is for Andy and is written in plain English. Part B is for whoever builds (a person or a coding agent) and is exact. If the two ever disagree, Part A wins and Part B is fixed.
 
@@ -94,7 +94,7 @@ The code goes on GitHub (private). The case never does. The database with the re
 All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text is kept verbatim.
 
 - `cases(case_id, title, stamp_prefix, zones, settings_json, created_at)` — one row; `zones` lists the time zones the case runs in; `settings_json` holds case settings (for example `correspondence_section`, the appendix section that banks the letters).
-- `documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref, status, held_at)` — one row per source file. `status` ∈ in record, received (arrived, not yet looked at); `held_at` is where the file sits on disk now, when known.
+- `documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref, status, held_at, held_sha256, held_how)` — one row per source file. `status` ∈ in record, received (arrived, not yet looked at); `held_at` is where the file sits on disk now, when known; `held_sha256` is that file's own fingerprint when it was located (the old ledger's `sha256` is often of a converted copy, so it can't be used to check the file); `held_how` ∈ fingerprint, name, not yet confirmed, copied in, confirmed by a person.
 - `pages(page_id, doc_id, page_num, stamp, bank_id, legacy_ref)` — one row per page of a document (unique on document and page number); `stamp` is the permanent page stamp (`<PREFIX><000001>`), issued once and never reused; `bank_id` is where the page's words are banked, when known.
 - `page_reviews(review_id, page_id, page_type_seen, render_status, render_dpi, eyes_on_date, eyes_on_note, marks_present, contested_flag, mark_read_primary, mark_read_independent, mark_status, extract_methods, text_bytes_layout, text_bytes_tess, disagreement_note, flag, tool_limitation, bank_ref, bank_ref_kind, bank_id, reviewer, legacy_ref)` — one row per look at a page; a page can be looked at more than once. `bank_ref_kind` ∈ bank_section, bank_pinpoint, outside_ocr, none, unreadable.
 - `bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num)` — the banked text: sections of the old appendix (`kind='section'`, `label='6.13'`), blocks inside them (`kind='block'`), and pinpoints (`kind='pinpoint'`, `label='6.13.2'`), all word for word; and machine-read OCR text, one entry per file (`kind='ocr_file'`, id `O0012`) and one per page (`kind='ocr_page'`, id `O0012.3`), with `grade='machine-read'` because OCR is a finding aid and the page itself is the evidence.
@@ -109,7 +109,8 @@ All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text i
 - `received_files(file_id, batch, source_path, inside_zip, file_name, bytes, sha256, received_at, outcome, kept_at, matched, doc_id, note)` — every file seen in a backup or delivery (and every file inside its zips), with what was done with it, in plain English. This is the manifest.
 - `open_items(item_id, raised_at, raised_by, area, text, status, closed_at, closed_by, note)` — things that need a person, raised by the importers, the intake or a person (`OI1`, `OI2`, ...).
 - `audit(seq, at, actor, action, object_id, detail_json, prev_hash, hash)` — append-only; `hash = sha256(prev_hash + canonical JSON of the row)`. The checker verifies the chain.
-- `meta(key, value)` — schema version (now 2), import provenance (source file names, sizes and sha256), and one entry per OCR bank loaded. A database from an older schema is refused with a plain message; while the old files are the master, it is rebuilt rather than migrated. Migrations come when Arepo becomes the master.
+- `meta(key, value)` — schema version (now 3), import provenance (source file names, sizes and sha256), and one entry per OCR bank loaded. A schema 2 database is brought up to date in place with `arepo migrate` (it adds the held-file columns and fingerprints every held file as it is now, and records the step in the audit log); anything older is refused with a plain message and rebuilt.
+- Writing: every write takes the database's write lock before reading anything it depends on (the last audit entry, the next free id), and a second writer waits up to 15 seconds instead of failing. The journal stays in SQLite's default mode rather than WAL, so read-only opens work and a plain file copy holds every committed change; `arepo backup` makes a whole, consistent copy while the record is in use.
 - Full-text search: one FTS5 index (`search_index`, porter stemming, so "evict" finds "eviction") over facts that aren't retired, bank blocks and pinpoints in full, bank sections by their opening text only (their blocks carry the rest), correspondence, contradictions, and legacy sections not yet converted.
 
 ### B3. What the checker enforces
@@ -117,23 +118,25 @@ All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text i
 The checker (`arepo check`) uses no model. It prints a plain-English report and a one-line summary, and exits non-zero when a blocking check fails.
 
 Blocking:
-1. Every fact reference that names the bank (a section, a pinpoint) resolves to a real bank entry.
-2. Every page-look's bank reference in the internal form resolves to a real bank entry.
-3. The audit chain is unbroken.
-4. No page stamp is used twice; no document has two rows for the same page.
-5. Every correspondence row that names the bank resolves to real bank entries. A row whose reference names no appendix label, or says register-only or ledger-only, counts as register-only, the way the old verifier counted it.
-6. When the case settings name a correspondence section, every pinpoint in that section is cited by at least one correspondence row (no orphan letters).
+1. Every reference a fact makes, of any kind (banked text, page, letter, contradiction), lands on something real.
+2. Every fact ticked in Arepo stands on at least one real source.
+3. Every page-look's bank reference in the internal form resolves to a real bank entry.
+4. The audit chain is unbroken.
+5. No page stamp is used twice; no document has two rows for the same page.
+6. Every correspondence row that names the bank resolves to real bank entries. A row whose reference names no appendix label, or says register-only or ledger-only, counts as register-only, the way the old verifier counted it.
+7. When the case settings name a correspondence section, every pinpoint in that section is cited by at least one correspondence row (no orphan letters).
+8. Every file the record holds is where it says and unchanged: each is fingerprinted again and compared with the fingerprint taken when it was located (`--no-files` skips this for a quick check).
 
 Reported, not blocking:
-7. Facts with no reference at all.
-8. Fact references to letters and contradictions that don't exist.
-9. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
-10. Documents whose pages don't cover 1 to the page total.
-11. Pages looked at more than once.
-12. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
-13. Imported facts not yet re-ticked (the record's provisional share).
-14. Facts by tier, open contradictions, proposals waiting for a tick.
-15. Documents received and not yet looked at; open items.
+9. Facts carried over from the old record with no reference at all (the old record's own gap; a fact ticked in Arepo can't be in this state, see 2).
+10. Documents located by name only, waiting for a person to confirm them; held files with no fingerprint yet.
+11. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
+12. Documents whose pages don't cover 1 to the page total.
+13. Pages looked at more than once.
+14. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
+15. Imported facts not yet re-ticked (the record's provisional share).
+16. Facts by tier, open contradictions, proposals waiting for a tick.
+17. Documents received and not yet looked at; open items.
 
 The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> documents · <bank> bank entries | <CLEAN or n blocking> | <the reported counts>`.
 
@@ -141,7 +144,7 @@ The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> d
 
 Rules, enforced by the code and stated in the server's instructions:
 - A search result is never a read. Search returns ids, titles and a short snippet marked "not a read — open it". Only `open_*` returns full text.
-- The plug never writes to the record. `propose_fact` writes to `proposals` only.
+- The plug never writes to the record. `propose_fact` writes to `proposals` only, and every source it cites must exist in the record; the sources are checked again when a person ticks the proposal.
 - Every response names the case and the database's schema version.
 - Ticks happen outside the plug: `arepo accept` and `arepo reject` on the command line now, on screen from phase 4.
 
@@ -173,7 +176,7 @@ On Hillside (sitting 2): `OCR_TEXT_BANK_2026-08-31.md` (md5 matches the record's
 
 ### B5b. Taking in a backup or delivery
 
-`arepo receive` reads a delivery folder without changing it, fingerprints every file and every file inside its zips (a `.docx` is a file, not a zip to open), and compares each with the case folder and the record. The old ledger's fingerprints are mostly of the converted copies the old project held, so a record document also matches by file name with case and punctuation flattened. What the case folder lacks is copied into one new folder (a zip is copied whole when anything inside it is new); nothing in the case folder is touched or overwritten; every copy is checked against its fingerprint. Each file gets a plain-English outcome in `received_files`, and `MANIFEST.md` and `MANIFEST.csv` are written beside the copies. Files matching a pattern Andy names (another matter) are left where they are. Open items are raised for what needs a person.
+`arepo receive` reads a delivery folder without changing it, fingerprints every file and every file inside its zips (a `.docx` is a file, not a zip to open), and compares each with the case folder and the record. The old ledger's fingerprints are mostly of the converted copies the old project held, so a record document also matches by file name with case and punctuation flattened. What the case folder lacks is copied into one new folder (a zip is copied whole when anything inside it is new); nothing in the case folder is touched or overwritten; every copy is checked against its fingerprint. Copies go first into a holding folder (`<folder>.incoming`, marked as Arepo's) and the folder takes its real name only after the record is written; if anything fails, the holding folder is removed and the intake can simply be run again. A record document found only by name is marked "name, not yet confirmed" and an open item asks a person to confirm it. Each file gets a plain-English outcome in `received_files`, and `MANIFEST.md` and `MANIFEST.csv` are written beside the copies. Files matching a pattern Andy names (another matter) are left where they are. Open items are raised for what needs a person.
 
 On Hillside (sitting 2): the backup at `~/Desktop/HILLSIDE BACKUP.` held 169 files; 93 were already in the case folder, 32 were repeats inside the backup, 4 zips were fully covered, 3 belonged to another matter and were left, and 37 (429 MB) were copied into `Inbox/HILLSIDE BACKUP 2026-11-09`, one of them a record document the case folder lacked. Of the record's 378 documents, 69 are now located; the other 309 are the photos and videos the record says came from `D:\Hillside Selects` on the Windows PC.
 

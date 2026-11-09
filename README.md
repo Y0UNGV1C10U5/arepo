@@ -33,7 +33,9 @@ arepo import-legacy --src FOLDER --db CASE.db --tag TAG --case ID --title "TITLE
 arepo import-ocr --db CASE.db --bank OCR_TEXT_BANK.md
 arepo receive --db CASE.db --from DELIVERY --case-folder CASE_FOLDER --batch "NAME" --keep-in "Inbox/NAME" [--leave 'OTHER_*'] [--dry-run]
 arepo items --db CASE.db                      # open items; also item-add and item-close
-arepo check --db CASE.db                      # the record check, no AI
+arepo check --db CASE.db [--no-files]        # the record check, no AI; also re-fingerprints every held file
+arepo backup --db CASE.db --to COPY.db       # a whole, safe copy, even while it's in use
+arepo migrate --db CASE.db                   # bring a database from the previous version up to date, in place
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, or a page stamp
 arepo proposals --db CASE.db                  # what's waiting for a tick
