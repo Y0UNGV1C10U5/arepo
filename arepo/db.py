@@ -165,8 +165,15 @@ def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
         con.execute(stmt)
 
 
+def _broken_links(con: sqlite3.Connection) -> str:
+    rows = con.execute("PRAGMA foreign_key_check").fetchall()
+    shown = "; ".join(f"a row of {r[0]} points at a missing row of {r[2]}" for r in rows[:5])
+    return f"{len(rows)} broken link{'' if len(rows) == 1 else 's'} between tables ({shown}{'; and more' if len(rows) > 5 else ''})" if rows else ""
+
+
 def migrate(path: str, who: str = "arepo") -> str:
-    """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost.
+    """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost. All or nothing: if anything
+    goes wrong, the database is exactly as it was.
     2 to 3 records a fingerprint for every file the record knows the location of.
     3 to 4 adds the workbench (working notes) and settled statements.
     4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes."""
@@ -178,17 +185,21 @@ def migrate(path: str, who: str = "arepo") -> str:
             return f"{path} is already at version {SCHEMA_VERSION}. Nothing to do."
         if v not in MIGRATES_FROM:
             raise ArepoError(f"{path} is at schema {v}, which can't be brought up to date in place. Rebuild it with 'arepo import-legacy'.")
-        # Adds any table, trigger or index that's missing. Everything already there is left exactly as it is.
-        con.executescript(resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
+        before = _broken_links(con)
+        if before:
+            raise ArepoError(f"{path} already has {before}, from before this update. Nothing was changed. "
+                             "Restore it from a backup, or rebuild it from the old files.")
         con.execute("PRAGMA foreign_keys = OFF")   # only possible outside a transaction; the check below proves nothing broke
-        begin_write(con)
+        # Adds any table, trigger or index that's missing, inside the same transaction as everything below, so a refusal
+        # leaves nothing behind. Everything already there is left exactly as it is.
+        con.executescript("BEGIN IMMEDIATE;\n" + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         if v == "2":
             counts = _fingerprint_held(con)
         _allow_statement_sources(con)
         _lanes_and_next_moves(con)
-        broken = con.execute("PRAGMA foreign_key_check").fetchall()
-        if broken:
-            raise ArepoError(f"Bringing {path} up to date would leave {len(broken)} broken links between tables. Nothing was changed.")
+        after = _broken_links(con)
+        if after:
+            raise ArepoError(f"Bringing {path} up to date would leave {after}. Nothing was changed.")
         set_meta(con, "schema_version", SCHEMA_VERSION)
         audit(con, who, "migrate", None, {"from": v, "to": SCHEMA_VERSION, **counts})
         con.commit()
@@ -242,6 +253,13 @@ def set_meta(con: sqlite3.Connection, key: str, value: str) -> None:
 
 def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def stamp_sha(*parts) -> str:
+    """The fingerprint of who changed something, when and why (and, for a settled statement or a recorded file, the rest of
+    what was written down about it). It goes in the log beside the fingerprint of the words, so the checker can prove that
+    neither was altered afterwards."""
+    return hashlib.sha256(canonical(["who, when, why"] + list(parts)).encode("utf-8")).hexdigest()
 
 
 def _row_hash(prev_hash: str, at: str, actor: str, action: str, object_id, detail_json: str) -> str:

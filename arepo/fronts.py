@@ -46,6 +46,8 @@ def add_front(con: sqlite3.Connection, *, title: str, position: str, who: str, a
         raise ArepoError("A front needs a title and where it stands now (its position).")
     if not who:
         raise ArepoError("Say who is opening the front: a person's name, or the AI's.")
+    if kind == "top of lane" and [t for t in links or [] if t and t.strip()]:
+        raise ArepoError("Nothing hangs on an entry at the top of the lane: it applies to every front. Hang things on a front instead.")
     begin_write(con)
     try:
         links = _clean_links(con, links)
@@ -76,6 +78,8 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
         f = lanes.must_get(con, FRONT, front_id, LOOKS_LIKE)
         if state and f["kind"] == "top of lane":
             raise ArepoError(f"{front_id} sits at the top of the lane; it has no state. Change its words instead.")
+        if f["kind"] == "top of lane" and [t for t in add_links or [] if t and t.strip()]:
+            raise ArepoError(f"{front_id} sits at the top of the lane, not a front. Things hang on fronts.")
         _check(None, state)
         changes = {"title": clean(title), "position": clean(position), "state": state}
         for k, v in (("aim", aim), ("win_if", win_if), ("lose_if", lose_if)):
@@ -230,7 +234,11 @@ def front_name(heading: str) -> str:
 
 
 def is_front(heading: str) -> bool:
-    return bool(re.search(r"\bFRONT\b", heading or "", re.I))
+    """A block is a front when its heading, after any section number, starts 'FRONT:' or 'Front 1': '4D.1 — FRONT: SAC' is a
+    front; '4D.3 — DOCTRINES FOR EVERY FRONT' is not."""
+    h = re.sub(r"[*_`]+", "", heading or "").strip()
+    h = re.sub(r"^\d+[A-Z]?(?:\.\d+)*\s*[—–-]\s*", "", h)
+    return bool(re.match(r"FRONT\b\s*(?::|\d)", h, re.I))
 
 
 def fronts_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = False, commit: bool = True) -> dict:
@@ -278,7 +286,7 @@ def fronts_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = Fal
         return report
     begin_write(con)
     try:
-        hashes = {}
+        hashes, stamps = {}, {}
         base = con.execute("SELECT coalesce(max(place), 0) FROM fronts").fetchone()[0]
         for k, p in enumerate(plan, start=1):
             p["place"] = base + k            # the lane keeps the old order; the fronts take the first ids
@@ -288,10 +296,11 @@ def fronts_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = Fal
             fid = add_front(con, title=p["title"], position=p["position"], who=who, kind=p["kind"], state="active",
                             came_from=f"the old timeline, BUILD{build}: strategy by front, line {p['line']}", why=why,
                             legacy_ref=f"{r['source_file']} line {p['line']}", place=p["place"], commit=False, log=False)
-            hashes[fid] = lanes.version_sha(FRONT, lanes.get(con, FRONT, fid))
+            row = lanes.get(con, FRONT, fid)
+            hashes[fid], stamps[fid] = lanes.version_sha(FRONT, row), lanes.row_stamp(row)
         con.execute("UPDATE legacy_sections SET converted_to = 'fronts' WHERE section_id = ?", (r["section_id"],))
         con.execute("DELETE FROM search_index WHERE kind = 'legacy' AND object_id = ?", (r["section_id"],))
-        audit(con, who, "fronts-from-legacy", None, {"build": build, "section": r["section_id"], "sha256": hashes})
+        audit(con, who, "fronts-from-legacy", None, {"build": build, "section": r["section_id"], "sha256": hashes, "stamps": stamps})
         report["theories_hung_on_fronts"] = hang_theories_by_front_column(con, who=who)
         if commit:
             con.commit()

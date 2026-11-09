@@ -265,9 +265,12 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
     if re.match(r"^DR\d+$", i):
         from .drafts import open_draft
         return open_draft(con, i, history=history)
-    if re.match(r"^L(N?)\d+", i) and con.execute("SELECT 1 FROM evidence_wanted WHERE item_id = ?", (i,)).fetchone():
-        from .evidence import open_evidence
-        return open_evidence(con, i, history=history)
+    if re.match(r"^LN?\d+(?:\s*[–-]\s*L?\d+)?$", i):
+        from .evidence import LOOKS_LIKE, open_evidence
+        if con.execute("SELECT 1 FROM evidence_wanted WHERE item_id = ?", (i,)).fetchone():
+            return open_evidence(con, i, history=history)
+        if not con.execute("SELECT 1 FROM pages WHERE stamp = ?", (i,)).fetchone():
+            raise ArepoError(f"There's no evidence-wanted item {i}. {LOOKS_LIKE}")
     if re.match(r"^N\d+$", i):
         return open_note(con, i, history=history)
     if re.match(r"^ST\d+$", i):

@@ -1,8 +1,32 @@
 """A small made-up legacy record in the same shape as a real one. No real case data is ever used in these tests."""
 import csv
 import os
+import sqlite3
 
 import pytest
+
+FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+
+
+def make_old_db(src_db: str, dst_db: str, version: str) -> str:
+    """A database exactly as an earlier Arepo made it: that version's own schema (frozen in tests/fixtures from the commit
+    that shipped it), filled with the rows of a record this Arepo imported, in the columns the old schema has."""
+    con = sqlite3.connect(dst_db)
+    with open(os.path.join(FIXTURES, f"schema_v{version}.sql"), encoding="utf-8") as f:
+        con.executescript(f.read())
+    con.execute("ATTACH DATABASE ? AS src", (src_db,))
+    tables = [r[0] for r in con.execute("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                        "AND name NOT LIKE 'search_index%'")]
+    for t in tables:
+        have = {r[1] for r in con.execute(f"PRAGMA src.table_info({t})")}
+        cols = [r[1] for r in con.execute(f"PRAGMA main.table_info({t})") if r[1] in have]
+        con.execute(f"INSERT INTO main.{t}({', '.join(cols)}) SELECT {', '.join(cols)} FROM src.{t}")
+    con.execute("INSERT INTO main.search_index(kind, object_id, title, text) SELECT kind, object_id, title, text FROM src.search_index")
+    con.execute("UPDATE main.meta SET value = ? WHERE key = 'schema_version'", (version,))
+    con.commit()
+    con.execute("DETACH DATABASE src")
+    con.close()
+    return dst_db
 
 TIMELINE = """# MASTER TIMELINE — SAMPLE v. EXAMPLE (TEST)
 Banner line one.
@@ -174,7 +198,7 @@ LANES_PART_5 = """## PART 5 — HELD vs NOT-HELD LEDGER
 |---|---|---|---|
 | L1 | The lease | ROA | HELD — in the project |
 | L2 | The plumber's invoice | C1 | NOT HELD — ask the plumber |
-| L3 | ~~The repair photos not held~~ — LOCATED: in the mailbox | C2 | Download → project |
+| L3 | The repair photos | C2 | ~~NOT HELD~~ LOCATED: in the mailbox; download → project |
 | L4–L5 | Two notices | ROA | Copies |
 | L6 | The calendar | Their production | NOT HELD; the summary HELD |
 

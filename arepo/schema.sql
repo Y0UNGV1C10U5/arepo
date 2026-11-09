@@ -290,9 +290,15 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS notes_no_delete BEFORE DELETE ON notes
 BEGIN SELECT RAISE(ABORT, 'Working notes are kept. Mark one parked or a dead end instead.'); END;
+-- 'INSERT OR REPLACE' would delete a row and write another in its place without firing a delete trigger; these stop it.
+CREATE TRIGGER IF NOT EXISTS notes_no_replace BEFORE INSERT ON notes WHEN EXISTS (SELECT 1 FROM notes WHERE note_id = NEW.note_id)
+BEGIN SELECT RAISE(ABORT, 'Working notes are kept: one can''t be written over. A note changes only by adding a version.'); END;
 CREATE TRIGGER IF NOT EXISTS note_versions_no_update BEFORE UPDATE ON note_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS note_versions_no_delete BEFORE DELETE ON note_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS note_versions_no_replace BEFORE INSERT ON note_versions
+WHEN EXISTS (SELECT 1 FROM note_versions WHERE note_id = NEW.note_id AND version = NEW.version)
 BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
 
 -- What a note points at: a page stamp, fact, banked entry, letter, contradiction, clock, document, statement or another note.
@@ -304,6 +310,14 @@ CREATE TABLE IF NOT EXISTS note_links (
   PRIMARY KEY (note_id, target_id)
 );
 CREATE INDEX IF NOT EXISTS note_links_target ON note_links(target_id);
+-- A link is kept as it was made: never changed or removed. Making one that's already there changes nothing.
+CREATE TRIGGER IF NOT EXISTS note_links_keep BEFORE INSERT ON note_links
+WHEN EXISTS (SELECT 1 FROM note_links WHERE note_id = NEW.note_id AND target_id = NEW.target_id)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER IF NOT EXISTS note_links_no_update BEFORE UPDATE ON note_links
+BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
+CREATE TRIGGER IF NOT EXISTS note_links_no_delete BEFORE DELETE ON note_links
+BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 
 -- Settled statements: what a person has decided to stand behind, in their own words as of the day they settled it.
 -- Part of the record, and only ever made by a person. A fact tagged testimony can cite one.
@@ -322,6 +336,9 @@ CREATE TABLE IF NOT EXISTS statements (
 CREATE TRIGGER IF NOT EXISTS statements_no_update BEFORE UPDATE ON statements
 BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
 CREATE TRIGGER IF NOT EXISTS statements_no_delete BEFORE DELETE ON statements
+BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
+CREATE TRIGGER IF NOT EXISTS statements_no_replace BEFORE INSERT ON statements
+WHEN EXISTS (SELECT 1 FROM statements WHERE statement_id = NEW.statement_id)
 BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
 
 -- The lanes beside the workbench (schema 5). Like working notes, none of them is part of the record: nothing in the record
@@ -384,6 +401,11 @@ CREATE TRIGGER IF NOT EXISTS front_versions_no_update BEFORE UPDATE ON front_ver
 BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS front_versions_no_delete BEFORE DELETE ON front_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS fronts_no_replace BEFORE INSERT ON fronts WHEN EXISTS (SELECT 1 FROM fronts WHERE front_id = NEW.front_id)
+BEGIN SELECT RAISE(ABORT, 'Fronts are kept: one can''t be written over. A front changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS front_versions_no_replace BEFORE INSERT ON front_versions
+WHEN EXISTS (SELECT 1 FROM front_versions WHERE front_id = NEW.front_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
 
 -- Evidence wanted: the live list of evidence still to come into the record (the old held vs not-held ledger).
 -- Ids carry over the old ledger's numbers (L1, L2, ...); new items take the next free number.
@@ -440,6 +462,11 @@ CREATE TRIGGER IF NOT EXISTS evidence_versions_no_update BEFORE UPDATE ON eviden
 BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS evidence_versions_no_delete BEFORE DELETE ON evidence_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_no_replace BEFORE INSERT ON evidence_wanted WHEN EXISTS (SELECT 1 FROM evidence_wanted WHERE item_id = NEW.item_id)
+BEGIN SELECT RAISE(ABORT, 'Evidence-wanted items are kept: one can''t be written over. An item changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_versions_no_replace BEFORE INSERT ON evidence_versions
+WHEN EXISTS (SELECT 1 FROM evidence_versions WHERE item_id = NEW.item_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
 
 -- Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its status and its front.
 -- Each version is a file in the case folder, fingerprinted when it was recorded; files are never changed or removed.
@@ -492,12 +519,17 @@ CREATE TRIGGER IF NOT EXISTS draft_versions_no_update BEFORE UPDATE ON draft_ver
 BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS draft_versions_no_delete BEFORE DELETE ON draft_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS drafts_no_replace BEFORE INSERT ON drafts WHEN EXISTS (SELECT 1 FROM drafts WHERE draft_id = NEW.draft_id)
+BEGIN SELECT RAISE(ABORT, 'Drafts are kept: one can''t be written over. A draft changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS draft_versions_no_replace BEFORE INSERT ON draft_versions
+WHEN EXISTS (SELECT 1 FROM draft_versions WHERE draft_id = NEW.draft_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
 
 CREATE TABLE IF NOT EXISTS draft_files (
   draft_id  TEXT NOT NULL REFERENCES drafts(draft_id),
   file_no   INTEGER NOT NULL,                 -- 1, 2, ... in the order they were recorded
   label     TEXT,                             -- e.g. 'v27A'
-  file_path TEXT NOT NULL,                    -- where the file sits in the case folder
+  file_path TEXT NOT NULL,                    -- where the file sits, inside the case folder (so the folder can move)
   sha256    TEXT NOT NULL,                    -- its fingerprint when recorded; the checker compares
   bytes     INTEGER NOT NULL,
   added_at  TEXT NOT NULL,
@@ -508,6 +540,9 @@ CREATE TABLE IF NOT EXISTS draft_files (
 CREATE TRIGGER IF NOT EXISTS draft_files_no_update BEFORE UPDATE ON draft_files
 BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
 CREATE TRIGGER IF NOT EXISTS draft_files_no_delete BEFORE DELETE ON draft_files
+BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
+CREATE TRIGGER IF NOT EXISTS draft_files_no_replace BEFORE INSERT ON draft_files
+WHEN EXISTS (SELECT 1 FROM draft_files WHERE draft_id = NEW.draft_id AND file_no = NEW.file_no)
 BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
 
 -- What hangs off what in the lanes: an evidence-wanted item or a draft hung on a front, or what a front rests on
@@ -520,6 +555,13 @@ CREATE TABLE IF NOT EXISTS lane_links (
   PRIMARY KEY (from_id, target_id)
 );
 CREATE INDEX IF NOT EXISTS lane_links_target ON lane_links(target_id);
+CREATE TRIGGER IF NOT EXISTS lane_links_keep BEFORE INSERT ON lane_links
+WHEN EXISTS (SELECT 1 FROM lane_links WHERE from_id = NEW.from_id AND target_id = NEW.target_id)
+BEGIN SELECT RAISE(IGNORE); END;
+CREATE TRIGGER IF NOT EXISTS lane_links_no_update BEFORE UPDATE ON lane_links
+BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
+CREATE TRIGGER IF NOT EXISTS lane_links_no_delete BEFORE DELETE ON lane_links
+BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
@@ -536,6 +578,8 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
+BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_replace BEFORE INSERT ON audit WHEN EXISTS (SELECT 1 FROM audit WHERE seq = NEW.seq)
 BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.'); END;
 
 -- Full-text search. These are filled by arepo.search.rebuild().

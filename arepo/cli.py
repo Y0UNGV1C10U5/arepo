@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import __version__
@@ -344,7 +345,8 @@ def cmd_evidence(a):
     for e in res["items"]:
         fronts = f"  on {', '.join(e['on_fronts'])}" if e["on_fronts"] else ""
         print(f"{e['item_id']:>7}  [{e['state']}]  {e['title'][:90]}{fronts}")
-    print("(" + ", ".join(f"{v} {k}" for k, v in sorted(res["counts"].items())) + ". Evidence still to come in; not evidence itself. "
+    counts = ", ".join(f"{v} {k}" for k, v in sorted(res["counts"].items()))
+    print(f"({counts + '. ' if counts else 'Nothing on the evidence-wanted list yet. '}Evidence still to come in; not evidence itself. "
           "'arepo open L22' reads one; --state all shows every item.)")
     return 0
 
@@ -383,16 +385,16 @@ def cmd_drafts(a):
 def cmd_draft_add(a):
     from .drafts import add_draft
     con = connect(a.db)
-    print(add_draft(con, title=a.title, who=a.who, kind=a.kind, status=a.status, front_id=a.front, file_path=a.file, label=a.label,
-                    note=a.note, allow_outside=True)["message"])
+    print(add_draft(con, title=a.title, who=a.who, kind=a.kind, status=a.status, front_id=a.front, label=a.label, note=a.note,
+                    file_path=os.path.abspath(os.path.expanduser(a.file)) if a.file else None, allow_outside=True)["message"])
     return 0
 
 
 def cmd_draft_file(a):
     from .drafts import add_draft_file
     con = connect(a.db)
-    print(add_draft_file(con, a.draft_id, file_path=a.file, who=a.who, why=a.why, label=a.label, status=a.status, note=a.note,
-                         allow_outside=True)["message"])
+    print(add_draft_file(con, a.draft_id, file_path=os.path.abspath(os.path.expanduser(a.file)), who=a.who, why=a.why, label=a.label,
+                         status=a.status, note=a.note, allow_outside=True)["message"])
     return 0
 
 
@@ -740,7 +742,7 @@ def main(argv=None):
     s = sub.add_parser("notes-from-legacy", help="Move the old timeline's next actions, standing items and theory bank onto the workbench, word for word (move-in does this and the lanes).")
     s.add_argument("--db", required=True)
     s.add_argument("--who", required=True)
-    s.add_argument("--section", action="append", help="Only this kept section (e.g. part-4-4d). Repeat as needed. Default: every next-actions, standing, strategy and theory section.")
+    s.add_argument("--section", action="append", help="Only this kept section (e.g. part-4-4e). Repeat as needed. Default: every next-actions, standing and theory section. Strategy by front and the held vs not-held ledger move into their lanes with move-in.")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_notes_from_legacy)
 

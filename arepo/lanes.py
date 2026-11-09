@@ -8,7 +8,7 @@ import hashlib
 import sqlite3
 from dataclasses import dataclass
 
-from .db import ArepoError, audit, canonical, now
+from .db import ArepoError, audit, canonical, now, stamp_sha
 
 
 @dataclass(frozen=True)
@@ -42,10 +42,20 @@ def version_sha(lane: Lane, row) -> str:
     return hashlib.sha256(canonical([lane.name] + [row[f] for f in lane.fields]).encode("utf-8")).hexdigest()
 
 
+def row_stamp(row) -> str:
+    """Who wrote this version of a note or lane row, when, and why, as a fingerprint for the log."""
+    return stamp_sha(row["changed_at"], row["changed_by"], row["why"])
+
+
 def file_sha(row) -> str:
     """The fingerprint of a recorded draft file's row: what it is, where it sits, and the file's own fingerprint."""
     return hashlib.sha256(canonical(["draft file", row["draft_id"], row["file_no"], row["label"], row["file_path"],
                                      row["sha256"], row["bytes"]]).encode("utf-8")).hexdigest()
+
+
+def file_stamp(row) -> str:
+    """Who recorded a draft file, when, and the note they left with it."""
+    return stamp_sha(row["added_at"], row["added_by"], row["note"])
 
 
 def get(con: sqlite3.Connection, lane: Lane, row_id: str):
@@ -67,7 +77,7 @@ def insert(con: sqlite3.Connection, lane: Lane, row_id: str, values: dict, *, wh
     con.execute(f"INSERT INTO {lane.table}({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", list(cols.values()))
     row = get(con, lane, row_id)
     if log:
-        audit(con, who, f"{lane.name}-add", row_id, {"version": 1, "sha256": version_sha(lane, row)})
+        audit(con, who, f"{lane.name}-add", row_id, {"version": 1, "why": why, "sha256": version_sha(lane, row), "stamp": row_stamp(row)})
     return row_id
 
 
@@ -89,7 +99,8 @@ def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, w
     sets = ", ".join(f"{f} = ?" for f in lane.fields)
     con.execute(f"UPDATE {lane.table} SET {sets}, version = ?, changed_at = ?, changed_by = ?, why = ? WHERE {lane.id_col} = ?",
                 [new[f] for f in lane.fields] + [version, now(), who, why, row_id])
-    audit(con, who, f"{lane.name}-edit", row_id, {"version": version, "why": why, "sha256": version_sha(lane, get(con, lane, row_id))})
+    row = get(con, lane, row_id)
+    audit(con, who, f"{lane.name}-edit", row_id, {"version": version, "why": why, "sha256": version_sha(lane, row), "stamp": row_stamp(row)})
     return version
 
 

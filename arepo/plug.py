@@ -288,22 +288,19 @@ def build_server(db_path: str) -> MCPServer:
     def open_draft(draft_id: str, history: bool = False) -> dict:
         return run(lambda con: dr.open_draft(con, draft_id, history))
 
-    @server.tool(description="Record a new draft or filing. kind: motion, letter, stipulation, pleading, discovery set, proposed order, brief, other or not sorted. status: draft (default), sent, served, filed. front_id: the front it belongs to. file_path: its first version, a file already saved in the case folder. label: the version's name (e.g. 'v1'). filed_by: your name.")
+    @server.tool(description="Record a new draft or filing. kind: motion, letter, stipulation, pleading, discovery set, proposed order, brief, other or not sorted. status: draft (default), sent, served, filed. front_id: the front it belongs to. file_path: its first version, a file already saved in the case folder (a path inside the case folder, such as 'Drafts and filings/letter v1.docx', is read from the case folder). label: the version's name (e.g. 'v1'). filed_by: your name.")
     def add_draft(title: str, kind: str, filed_by: str, status: str = "draft", front_id: Optional[str] = None,
                   file_path: Optional[str] = None, label: Optional[str] = None) -> dict:
         return run(lambda con: dr.add_draft(con, title=title, kind=kind, who=filed_by, status=status, front_id=front_id,
                                             file_path=file_path, label=label))
 
-    @server.tool(description="Change a draft by adding a version: a new file version (file_path, a file saved in the case folder; label e.g. 'v2'), its status (sent, served or filed: put the date in why), kind, front or title. Every earlier version and every recorded file is kept. filed_by: your name.")
+    @server.tool(description="Change a draft by adding a version: a new file version (file_path, a file saved in the case folder under a new name; label e.g. 'v2'), its status (sent, served or filed: put the date in why), kind, front or title. Every earlier version and every recorded file is kept. filed_by: your name.")
     def update_draft(draft_id: str, why: str, filed_by: str, file_path: Optional[str] = None, label: Optional[str] = None,
                      status: Optional[str] = None, kind: Optional[str] = None, front_id: Optional[str] = None, title: Optional[str] = None) -> dict:
         def _u(con):
-            if file_path:
-                out = dr.add_draft_file(con, draft_id, file_path=file_path, who=filed_by, why=why, label=label, status=status, commit=False)
-                if kind or front_id or title:
-                    dr.update_draft(con, draft_id, who=filed_by, why=why, kind=kind, front_id=front_id, title=title, commit=False)
-                con.commit()
-                return out
+            if file_path:          # the new file and any other change go into one new version of the draft
+                return dr.add_draft_file(con, draft_id, file_path=file_path, who=filed_by, why=why, label=label, status=status,
+                                         kind=kind, front_id=front_id, title=title)
             return dr.update_draft(con, draft_id, who=filed_by, why=why, status=status, kind=kind, front_id=front_id, title=title)
         return run(_u)
 

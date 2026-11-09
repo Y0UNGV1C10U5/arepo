@@ -1,8 +1,9 @@
 """Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its status and its front.
 
-Each version is a file in the case folder, fingerprinted when it's recorded. A recorded file is never changed or removed:
-a new version is a new file. Status (draft, sent, served, filed) changes by adding a version of the draft, with the reason,
-so the history shows which file was sent, served or filed, and when. Drafts are work product beside the record, never facts."""
+Each version is a file in the case folder, fingerprinted when it's recorded and kept by its place in the case folder, so the
+whole folder can move. A recorded file is never changed or removed: a new version is a new file, under a new name. Status
+(draft, sent, served, filed) changes by adding a version of the draft, with the reason, so the history shows which file was
+sent, served or filed, and when. Drafts are work product beside the record, never facts."""
 from __future__ import annotations
 
 import csv
@@ -58,51 +59,134 @@ def _index(con, draft_id) -> None:
     lanes.index(con, "draft", draft_id, d["title"], f"{d['kind']} {d['status']} {files}")
 
 
-def _take_file(con, draft_id: str, title: str, src: str, allow_outside: bool):
-    """Where the file will be recorded: in place if it's already in the case folder; otherwise copied in (only when a person
-    asked from the command line). Returns (path, sha256, bytes, copied)."""
-    src = os.path.abspath(os.path.expanduser(src or ""))
-    if os.path.islink(src) or not os.path.isfile(src):
-        raise ArepoError(f"There's no file at {src}.")
+def _database_files(con) -> set:
+    """The case database and the files SQLite keeps beside it while it works."""
+    for r in con.execute("PRAGMA database_list"):
+        if r[1] == "main" and r[2]:
+            db = os.path.realpath(r[2])
+            return {db, db + "-wal", db + "-shm", db + "-journal"}
+    return set()
+
+
+def _as_kept(folder: str, real: str) -> str:
+    """How a file inside the case folder is recorded: its place in the folder, so the folder can move."""
+    return os.path.relpath(real, folder).replace(os.sep, "/")
+
+
+def on_disk(con, kept_path: str) -> str:
+    """Where a recorded draft file is now: its place in the case folder, wherever the folder is."""
+    return os.path.join(case_folder(con), *kept_path.split("/")) if not os.path.isabs(kept_path) else kept_path
+
+
+def kept_file_sha(con, kept_path: str):
+    """A recorded draft file's fingerprint as it is on disk now; None if it isn't there (a shortcut doesn't count)."""
+    full = on_disk(con, kept_path)
+    return sha256_file(full) if os.path.isfile(full) and not os.path.islink(full) else None
+
+
+def locate(con, src: str, allow_outside: bool):
+    """(the file's real place, its place in the case folder or None when it's outside). A relative path is read from the case
+    folder: the plug and Hermes can run from anywhere. (At the command line a person's relative path is made whole first, from
+    the folder they're in.) For the AI, a file outside the case folder is refused with the same words whether or not it exists,
+    so nothing about the rest of the machine is given away."""
     folder = case_folder(con)
-    real = os.path.realpath(src)
-    if real.startswith(folder + os.sep):
-        return real, sha256_file(real), os.path.getsize(real), False
-    if not allow_outside:
-        raise ArepoError(f"{src} isn't in the case folder ({folder}). Save it there first; a person can also copy it in with 'arepo draft-file'.")
+    given = os.path.expanduser((src or "").strip())
+    if not given:
+        raise ArepoError("Say which file.")
+    path = given if os.path.isabs(given) else os.path.join(folder, given)
+    real = os.path.realpath(path)
+    inside = real.startswith(folder + os.sep)
+    if not inside and not allow_outside:
+        raise ArepoError(f"{given} isn't in the case folder ({folder}). Save it there first; a person can also copy it in with 'arepo draft-file'.")
+    if real in _database_files(con):
+        raise ArepoError(f"{given} is the case database itself; it can't be recorded as a draft.")
+    if os.path.islink(path):
+        raise ArepoError(f"{given} is a shortcut (a link to another file). Record the real file instead.")
+    if not os.path.isfile(real):
+        raise ArepoError(f"There's no file at {given}.")
+    return real, (_as_kept(folder, real) if inside else None)
+
+
+def _recorded_at(con, kept_path: str):
+    return con.execute("SELECT draft_id, file_no FROM draft_files WHERE file_path = ?", (kept_path,)).fetchone()
+
+
+def _copy_in(con, draft_id: str, title: str, real: str, sha: str, copies: list) -> str:
+    """Copy a file from outside into the case folder's 'Drafts and filings', under a name nothing else has (never over anything,
+    and never where a recorded file once sat). Each copy, and each folder made for one, goes on copies, so a run that stops
+    can take back what it made and nothing else."""
+    folder = case_folder(con)
     dest_dir = os.path.join(folder, FOLDER, _safe(f"{draft_id} {title}"))
-    os.makedirs(dest_dir, exist_ok=True)
-    base, ext = os.path.splitext(os.path.basename(src))
-    dest, k = os.path.join(dest_dir, base + ext), 2
-    while os.path.exists(dest):
-        dest, k = os.path.join(dest_dir, f"{base} ({k}){ext}"), k + 1
-    shutil.copy2(src, dest)
-    sha = sha256_file(dest)
-    if sha != sha256_file(src):
-        os.remove(dest)
-        raise ArepoError(f"The copy of {src} doesn't match the original, so it wasn't kept. Check the disk and try again.")
-    return dest, sha, os.path.getsize(dest), True
+    for d in (os.path.dirname(dest_dir), dest_dir):
+        if not os.path.isdir(d):
+            os.mkdir(d)
+            copies.append((d, None))
+    base, ext = os.path.splitext(os.path.basename(real))
+    for k in range(1, 10000):
+        dest = os.path.join(dest_dir, base + ext if k == 1 else f"{base} ({k}){ext}")
+        if os.path.lexists(dest) or _recorded_at(con, _as_kept(folder, dest)):
+            continue
+        try:
+            out = open(dest, "xb")
+        except FileExistsError:
+            continue
+        try:
+            with out, open(real, "rb") as f:
+                shutil.copyfileobj(f, out)
+        except BaseException:
+            os.remove(dest)          # made by this call a moment ago, exclusively; half a copy is never left behind
+            raise
+        copied = sha256_file(dest)
+        copies.append((dest, copied))
+        shutil.copystat(real, dest)
+        if copied != sha:
+            raise ArepoError(f"The copy of {real} doesn't match the original, so it wasn't kept. Check the disk and try again.")
+        return _as_kept(folder, dest)
+    raise ArepoError(f"Too many files called {base}{ext} in {dest_dir}. Rename the file and try again.")
+
+
+def take_back(copies: list) -> None:
+    """Remove what a run that stopped had copied in: only files it made itself, each first checked to be byte for byte what
+    it wrote, then any folder it made, if that's now empty. Nothing that was there before is touched."""
+    for path, sha in reversed(copies):
+        try:
+            if sha is None:
+                os.rmdir(path)
+            elif os.path.isfile(path) and not os.path.islink(path) and sha256_file(path) == sha:
+                os.remove(path)
+        except OSError:
+            pass
+    copies.clear()
 
 
 def _record_file(con, draft_id, title, src, who, label, note, allow_outside, copies):
-    path, sha, size, copied = _take_file(con, draft_id, title, src, allow_outside)
-    if copied:
-        copies.append(path)
+    real, kept = locate(con, src, allow_outside)
+    sha = sha256_file(real)
     same = con.execute("SELECT file_no FROM draft_files WHERE draft_id = ? AND sha256 = ?", (draft_id, sha)).fetchone()
     if same:
         raise ArepoError(f"That exact file is already recorded as file {same[0]} of {draft_id}. Nothing was added.")
+    if kept is not None:
+        was = _recorded_at(con, kept)
+        if was:
+            raise ArepoError(f"{kept} is already recorded as {was[0]} file {was[1]}. A new version is a new file: save it under a new name "
+                             "(with v2 in it, say) and record that one. If the recorded one was saved over, put it back from a backup.")
+    copied = kept is None
+    if copied:
+        kept = _copy_in(con, draft_id, title, real, sha, copies)
     file_no = 1 + (con.execute("SELECT max(file_no) FROM draft_files WHERE draft_id = ?", (draft_id,)).fetchone()[0] or 0)
     con.execute("INSERT INTO draft_files(draft_id, file_no, label, file_path, sha256, bytes, added_at, added_by, note) VALUES (?,?,?,?,?,?,?,?,?)",
-                (draft_id, file_no, clean(label), path, sha, size, now(), who, clean(note)))
+                (draft_id, file_no, clean(label), kept, sha, os.path.getsize(real), now(), who, clean(note)))
     row = con.execute("SELECT * FROM draft_files WHERE draft_id = ? AND file_no = ?", (draft_id, file_no)).fetchone()
-    audit(con, who, "draft-file", draft_id, {"file_no": file_no, "file_sha256": sha, "sha256": lanes.file_sha(row), "copied_in": copied})
-    return file_no, path
+    audit(con, who, "draft-file", draft_id, {"file_no": file_no, "file_sha256": sha, "sha256": lanes.file_sha(row),
+                                             "stamp": lanes.file_stamp(row), "copied_in": copied})
+    return file_no, kept
 
 
 def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not sorted", status: str = "draft", front_id=None,
               file_path=None, label=None, came_from=None, why: str = "filed", note=None, allow_outside: bool = False,
-              commit: bool = True) -> dict:
-    """Start a draft (a motion, letter, stipulation, pleading, discovery set ...), optionally with its first file."""
+              commit: bool = True, _copies: list = None) -> dict:
+    """Start a draft (a motion, letter, stipulation, pleading, discovery set ...), optionally with its first file.
+    _copies: a list owned by a caller doing several at once, which then takes back the copies itself if it stops."""
     kind = (kind or "not sorted").strip().lower()
     status = (status or "draft").strip().lower()
     _check(kind, status)
@@ -111,7 +195,7 @@ def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not
         raise ArepoError("A draft needs a title, e.g. 'Motion for leave to file the SAC'.")
     if not who:
         raise ArepoError("Say who is recording the draft: a person's name, or the AI's.")
-    copies = []
+    copies = [] if _copies is None else _copies
     begin_write(con)
     try:
         fid = _front(con, clean(front_id))
@@ -125,40 +209,44 @@ def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not
         _index(con, did)
         if commit:
             con.commit()
-        return {"draft_id": did, "file": path, "message": f"Recorded {did} ({kind}, {status})" + (f" with its file at {path}" if path else "") + "."}
+        return {"draft_id": did, "file": path, "message": f"Recorded {did} ({kind}, {status})" + (f" with its file at {path} in the case folder" if path else "") + "."}
     except Exception:
         if commit:
             con.rollback()
-        for c in copies:
-            if os.path.exists(c):
-                os.remove(c)
+        if _copies is None:
+            take_back(copies)
         raise
 
 
 def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, who: str, why: str, label=None, status=None,
-                   note=None, allow_outside: bool = False, commit: bool = True) -> dict:
-    """Record a new version of a draft as a new file, and make it the one the draft's status is about."""
+                   kind=None, front_id=None, title=None, note=None, allow_outside: bool = False, commit: bool = True,
+                   _copies: list = None) -> dict:
+    """Record a new version of a draft as a new file and make it the one the draft's status is about, with any change of
+    status, kind, front or title in the same new version of the draft."""
     who, why = lanes.who_why(who, why, "recording the file")
     status = status.strip().lower() if status else None
-    _check(None, status)
-    copies = []
+    kind = kind.strip().lower() if kind else None
+    _check(kind, status)
+    copies = [] if _copies is None else _copies
     begin_write(con)
     try:
         d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+        fid = _front(con, clean(front_id))
         file_no, path = _record_file(con, draft_id, d["title"], file_path, who, label, note, allow_outside, copies)
-        lanes.update(con, DRAFT, draft_id, {"current_file": file_no, "status": status}, who=who, why=why)
+        lanes.update(con, DRAFT, draft_id, {"current_file": file_no, "status": status, "kind": kind, "front_id": fid,
+                                            "title": clean(title)}, who=who, why=why)
         _index(con, draft_id)
         if commit:
             con.commit()
         row = lanes.get(con, DRAFT, draft_id)
         return {"draft_id": draft_id, "file_no": file_no, "file": path, "status": row["status"],
-                "message": f"{draft_id} file {file_no}{' (' + label + ')' if label else ''} recorded at {path}; status {row['status']}."}
+                "message": f"{draft_id} file {file_no}{' (' + label + ')' if label else ''} recorded at {path} in the case folder; "
+                           f"status {row['status']}."}
     except Exception:
         if commit:
             con.rollback()
-        for c in copies:
-            if os.path.exists(c):
-                os.remove(c)
+        if _copies is None:
+            take_back(copies)
         raise
 
 
@@ -197,8 +285,8 @@ def open_draft(con: sqlite3.Connection, draft_id: str, history: bool = False) ->
     d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
     out = {k: d[k] for k in d.keys()}
     out["what_this_is"] = WHAT_THIS_IS
-    out["files"] = [dict(r) for r in con.execute("SELECT file_no, label, file_path, sha256, bytes, added_at, added_by, note "
-                                                 "FROM draft_files WHERE draft_id = ? ORDER BY file_no", (draft_id,))]
+    out["files"] = [{**dict(r), "on_disk": on_disk(con, r["file_path"])} for r in con.execute(
+        "SELECT file_no, label, file_path, sha256, bytes, added_at, added_by, note FROM draft_files WHERE draft_id = ? ORDER BY file_no", (draft_id,))]
     out["versions"] = lanes.versions(con, DRAFT, draft_id, history)
     if d["status"] == "not sorted" or d["kind"] == "not sorted":
         out["note"] = "Not sorted yet: say what kind of paper it is and what happened to it (draft, sent, served or filed)."
@@ -265,7 +353,9 @@ def plan_from_folder(folder: str, out_csv: str) -> dict:
 def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run: bool = False) -> dict:
     """Record drafts from a plan (see plan_from_folder): rows with the same 'draft' name become one draft, in the order given,
     each row a file (a version). Files outside the case folder are copied into its 'Drafts and filings' folder; nothing is
-    overwritten. A blank kind, status or front means 'not sorted' or none. All in one go: if any row is wrong, nothing is recorded."""
+    overwritten. A blank kind, status or front means 'not sorted' or none. All in one go: the dry run makes every check the
+    real run makes, and if any row is wrong nothing is recorded. If the run stops partway (a full disk, say), nothing is
+    recorded and only the copies this run made are taken back."""
     who = (who or "").strip()
     if not who:
         raise ArepoError("Say who is seeding the drafts.")
@@ -276,7 +366,7 @@ def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run:
         raise ArepoError("The plan needs at least the columns 'file' and 'draft' (make one with 'arepo drafts-plan').")
     fronts = {r["front_id"]: r["front_id"] for r in con.execute("SELECT front_id FROM fronts WHERE kind = 'front'")}
     fronts.update({r["title"].strip().lower(): r["front_id"] for r in con.execute("SELECT front_id, title FROM fronts WHERE kind = 'front'")})
-    groups, problems = {}, []
+    groups, problems, seen, shas = {}, [], {}, {}
     for i, r in enumerate(rows, start=2):
         name = (r.get("draft") or "").strip()
         path = os.path.abspath(os.path.expanduser((r.get("file") or "").strip()))
@@ -285,8 +375,22 @@ def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run:
         front = (r.get("front") or "").strip()
         if not name:
             problems.append(f"row {i}: no draft name")
-        if not os.path.isfile(path):
-            problems.append(f"row {i}: no file at {path}")
+        try:
+            real, kept = locate(con, path, allow_outside=True)
+        except ArepoError as e:
+            problems.append(f"row {i}: {e}")
+        else:
+            sha = sha256_file(real)
+            was = _recorded_at(con, kept) if kept else None
+            if was:
+                problems.append(f"row {i}: {kept} is already recorded as {was[0]} file {was[1]}")
+            if real in seen:
+                problems.append(f"row {i} lists the same file as row {seen[real]}")
+            elif (name, sha) in shas:
+                problems.append(f"rows {shas[(name, sha)]} and {i} are identical files (the same bytes), so they can't be two versions "
+                                "of one paper; drop one")
+            seen.setdefault(real, i)
+            shas.setdefault((name, sha), i)
         if kind not in KINDS:
             problems.append(f"row {i}: kind '{kind}' (use one of: {', '.join(KINDS)})")
         if status not in STATUSES:
@@ -308,18 +412,17 @@ def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run:
             first = files[0]
             res = add_draft(con, title=name, who=who, kind=first["kind"], status=first["status"], front_id=first["front"],
                             file_path=first["path"], label=first["label"], why=first["why"] or f"seeded from {os.path.basename(plan_csv)}",
-                            allow_outside=True, commit=False, came_from=f"seeded from {os.path.basename(plan_csv)}, row {first['row']}")
+                            allow_outside=True, commit=False, came_from=f"seeded from {os.path.basename(plan_csv)}, row {first['row']}",
+                            _copies=copies)
             made.append(res["draft_id"])
             for f in files[1:]:
                 add_draft_file(con, res["draft_id"], file_path=f["path"], who=who, label=f["label"], status=f["status"],
-                               why=f["why"] or f"seeded from {os.path.basename(plan_csv)}, row {f['row']}", allow_outside=True, commit=False)
+                               why=f["why"] or f"seeded from {os.path.basename(plan_csv)}, row {f['row']}", allow_outside=True, commit=False,
+                               _copies=copies)
         con.commit()
-    except Exception:
+    except BaseException:
         con.rollback()
-        folder = os.path.join(case_folder(con), FOLDER)
-        for did in made:
-            for p in [os.path.join(dp, fn) for dp, _, fns in os.walk(folder) for fn in fns if os.path.basename(dp).startswith(did + " ")]:
-                os.remove(p)
+        take_back(copies)       # only the copies this run made, each checked first; a person's own files are never touched
         raise
     report["made"] = made
     return report

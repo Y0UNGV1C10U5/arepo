@@ -13,6 +13,7 @@ import re
 import sqlite3
 from collections import Counter
 
+from .db import ArepoError
 from .notes import LIVE, NEEDS_NEXT_MOVE
 
 STALLED_DAYS = 21
@@ -192,11 +193,34 @@ def _rating(body: str):
     return int(m.group(1)) * int(m.group(2)) if m else None
 
 
+def _moved_on_front(con, fid: str) -> list:
+    """(when, what) for everything that hangs on a front and has changed or been hung there: its notes, its evidence-wanted
+    items, its drafts, and what it rests on."""
+    out = [(r[0], r[1]) for r in con.execute("SELECT n.changed_at, n.note_id FROM notes n JOIN note_links l ON l.note_id = n.note_id "
+                                             "WHERE l.target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT l.added_at, l.note_id FROM note_links l WHERE l.target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT e.changed_at, e.item_id FROM evidence_wanted e JOIN lane_links l ON l.from_id = e.item_id "
+                                              "WHERE l.target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT added_at, from_id FROM lane_links WHERE target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT changed_at, draft_id FROM drafts WHERE front_id = ?", (fid,))]
+    out += [(r[0], fid) for r in con.execute("SELECT added_at FROM lane_links WHERE from_id = ?", (fid,))]
+    return out
+
+
 def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: int = 10, include_memories: bool = False,
            as_of: str = None) -> dict:
+    try:
+        days, limit = int(stalled_days), int(limit)
+    except (TypeError, ValueError):
+        raise ArepoError("Stalled days and the list length are whole numbers.") from None
+    if not 1 <= days <= 3650:
+        raise ArepoError("Stalled means nothing has moved for a number of days: give a whole number of days from 1 to 3650.")
     now = _ts(as_of) if as_of else _dt.datetime.now(_dt.timezone.utc)
-    cutoff = (now - _dt.timedelta(days=int(stalled_days))).isoformat()
-    limit = max(1, min(int(limit), 100))
+    if now is None:
+        raise ArepoError(f"'{as_of}' isn't a date and time Arepo can read; use the form 2026-11-09T09:00:00+00:00.")
+    stalled_days = days
+    cutoff = (now - _dt.timedelta(days=days)).isoformat()
+    limit = max(1, min(limit, 100))
     out = {"as_of": now.replace(microsecond=0).isoformat(), "stalled_after_days": int(stalled_days)}
 
     # Front by front: what moved, what's stalled, what has no next step.
@@ -207,8 +231,9 @@ def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: 
                               "WHERE l.target_id = ?", (fid,)).fetchall()
         live = [h for h in hanging if h["status"] in LIVE]
         steps = [h for h in live if h["kind"] == "next step"]
-        last = max([f["changed_at"]] + [h["changed_at"] for h in hanging])
-        moved_recently = [h["note_id"] for h in hanging if h["changed_at"] > cutoff]
+        moves = _moved_on_front(con, fid)
+        last = max([f["changed_at"]] + [at for at, _ in moves])
+        moved_recently = list(dict.fromkeys(what for at, what in sorted(moves, reverse=True) if at > cutoff and what != fid))
         flags = []
         if f["state"] == "active" and not steps:
             flags.append("no live next step")

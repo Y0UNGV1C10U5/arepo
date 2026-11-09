@@ -189,3 +189,30 @@ Stage B, intake. Then the whole-kit review and the move into Hermes.
 1. Where is the BUILD41 appendix? The rebuild needs it beside the BUILD41 timeline and ledgers.
 2. Make the importer report a missing appendix section in the check, instead of stopping with a raw error? Small.
 3. A note counts as stalled after 21 days without a change. Keep that, or another number?
+
+## Review round 3 — 9 November 2026
+
+A separate reviewer that didn't build stage A went over the lanes and the review, with the code and a made-up case only. Every finding was reproduced with a test before anything was decided: 21 new tests, each of which failed on the old code and passes now.
+
+**What it found, and what was done**
+1. A seed of old drafts that stopped partway deleted files (critical). Right: its clean-up emptied every folder named like "DR1 …", your own files included. Fixed: a stopped seed takes back only the copies it made itself, each checked byte for byte first. The dry run now makes every check the real run makes, so two identical files no longer slip through it.
+2. "Insert or replace" got past every guard on what's kept, without removing one (critical). Right: it could rewrite a note, a settled statement, any version, and the log itself, and the check stayed clean. Fixed: every kept table and the log refuse it. Links are now kept the same way: never changed or removed.
+3. The check didn't prove that nothing was missing (serious). Right. Fixed: it now proves that everything the log has seen is still there, that each note's and lane row's current words are its latest version, that who changed each thing, when and why still reads as written, and that every link the log made is there and no other.
+4. False red alarms that could never be cleared (serious). Right: a file name with an arrow in it was read as a file inside a zip, moving the case folder broke every draft's path, and one path could be recorded twice after being saved over. Fixed: a draft file is recorded by its place in the case folder and read directly, and a path already recorded is refused (a new version is a new file, under a new name).
+5. The plug could record the case database itself as a draft, and its error messages showed whether any file on the computer existed (serious). Right. Fixed: the database and shortcuts are refused, a relative path means the case folder, and a file outside the folder gets the same answer whether it exists or not.
+6. How the ledger's rows are read (serious). Right in kind, overstated for BUILD41. NOT-HELD, NOT YET HELD and NO LONGER HELD read as held, and words in the Item column decided too. Fixed: only a row's status cells count, and those forms read as not held. In BUILD41's rows the hyphen forms never occur (only the heading has one), but the Item column did decide four rows. Those four now wait for you to sort: 31 held, 32 not held, 51 not sorted (was 35, 32 and 47).
+7. A theory's Status cell was read anywhere in the cell (serious). Right. Fixed: only the word the cell starts with counts. BUILD41's theories come out exactly as before: 61 open, 24 dead ends, 8 parked.
+8. New evidence numbers (serious). Right: they ignored the far end of a range like L5–L8, and an item added before the move-in could take L1 and push the ledger's own L1 aside. Fixed: a new number comes after every number in use, the waiting ledger's included, and a ledger number is never moved.
+9. The converter (minor). Right: an escaped pipe shifted a row's columns, a heading like "DOCTRINES FOR EVERY FRONT" became a front, and the help text's own example moved strategy in as notes. All fixed, and a row with more cells than its table now stops the move instead of guessing. None of these occur in BUILD41.
+10. The review (minor). Right: a front's "last moved" ignored its evidence and drafts, and a huge day count crashed it. Fixed.
+11. Small gaps (minor). Right: links could hang things on the top of the lane, and a new draft file sent with an unchanged kind wasn't recorded. Fixed.
+12. Plain English (minor). Fixed: "a evidence wanted", "can't find the page L99", the empty evidence list, a shortcut called "no file", and a refused update that said nothing had changed when tables had been made. Bringing a database up to date is now all or nothing, and a link that was broken beforehand is named as such.
+13. Tests that proved less than they said (minor). Right. The version 4 test now builds a genuine version 4 database from the schema that version shipped, and a new test does the same for version 3, the version Sonic runs.
+
+**What works**
+- 88 tests pass (22 new: the 21 above and the version 3 test).
+- On the BUILD41 scratch copy, moved in again: the same 154 notes, 5 fronts with 4 entries at the top of the lane, and 93 theories hung on their fronts; evidence wanted as in point 6. The check finds nothing kept beside the record altered, and the same is true of the copy the old code moved in. (The record's own lines on that copy stay red only because of the stand-in appendix.)
+
+**Andy to decide** (continuing the list above)
+4. A recorded draft file that gets saved over keeps the check red until it's put back from a backup. Keep a copy of each recorded version in Drafts and filings instead, so editing the working file can never lose one? It uses a little more disk. My pick: yes.
+5. Show the log's last fingerprint at the end of every check, so you can keep a copy somewhere else? Anyone with full access to the database file could rebuild the whole log to match their changes; a copy kept outside it would show that. Small.

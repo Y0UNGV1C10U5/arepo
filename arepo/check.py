@@ -30,6 +30,125 @@ def _corr_resolution(con: sqlite3.Connection):
     return resolved, register_only, unresolved
 
 
+def _logged(con: sqlite3.Connection) -> dict:
+    """What the log says was written: the fingerprint of every version, statement and draft file (and, where it was logged,
+    of who wrote it, when and why), and every link made."""
+    from . import lanes
+    out = {"versions": {}, "stamps": {}, "statements": {}, "statement_stamps": {}, "files": {}, "file_stamps": {},
+           "note_links": set(), "lane_links": set(), "hung": []}
+    lane_actions = {f"{ln.name}-{x}": ln.name for ln in lanes.LANES for x in ("add", "edit")}
+    bulk = {"notes-from-legacy": "note", **{a: ln.name for a, ln in lanes.BULK_ACTIONS.items()}}
+    for action, obj, detail in con.execute("SELECT action, object_id, detail_json FROM audit ORDER BY seq"):
+        if action in ("note-add", "note-edit") or action in lane_actions:
+            d = json.loads(detail)
+            key = (lane_actions.get(action, "note"), obj, d.get("version"))
+            out["versions"][key], out["stamps"][key] = d.get("sha256"), d.get("stamp")
+            out["note_links"] |= {(obj, t) for t in d.get("links") or []}
+        elif action in bulk:
+            d = json.loads(detail)
+            for rid, sha in (d.get("sha256") or {}).items():
+                key = (bulk[action], rid, 1)
+                out["versions"][key], out["stamps"][key] = sha, (d.get("stamps") or {}).get(rid)
+        elif action == "settle":
+            d = json.loads(detail)
+            out["statements"][obj], out["statement_stamps"][obj] = d.get("sha256"), d.get("stamp")
+        elif action == "draft-file":
+            d = json.loads(detail)
+            out["files"][(obj, d.get("file_no"))], out["file_stamps"][(obj, d.get("file_no"))] = d.get("sha256"), d.get("stamp")
+        elif action == "note-link":
+            out["note_links"] |= {(obj, t) for t in json.loads(detail).get("targets") or []}
+        elif action == "hang-theories":
+            for nid, targets in (json.loads(detail).get("by_front_column") or {}).items():
+                out["note_links"] |= {(nid, t) for t in targets}
+        elif action == "evidence-link":
+            out["lane_links"] |= {(obj, t) for t in json.loads(detail).get("targets") or []}
+        elif action == "front-link":
+            d = json.loads(detail)
+            out["hung"] += [(obj, t) for t in d.get("hung") or []]
+            out["lane_links"] |= {(obj, t) for t in d.get("rests_on") or []}
+    # Something hung on a front is a link from it: a note's in note_links, an evidence item's in lane_links (a draft's is its front).
+    notes = {r[0] for r in con.execute("SELECT note_id FROM notes")}
+    items = {r[0] for r in con.execute("SELECT item_id FROM evidence_wanted")}
+    for front, t in out["hung"]:
+        if t in notes or (t not in items and re.match(r"^N\d+$", t)):
+            out["note_links"].add((t, front))
+        elif t in items or re.match(r"^L", t):
+            out["lane_links"].add((t, front))
+    return out
+
+
+def _kept_beside_the_record(con: sqlite3.Connection, files: bool):
+    """(what doesn't match the log, counts, the recorded draft files, draft files missing or changed on disk)."""
+    from . import lanes
+    from .notes import row_sha, row_stamp, statement_sha, statement_stamp
+    log = _logged(con)
+    altered, counts = [], {"note_versions": 0, "lane_versions": 0}
+    kinds = [("note", "notes", "note_versions", "note_id", row_sha, row_stamp)] + [
+        (ln.name, ln.table, ln.versions, ln.id_col, (lambda ln: lambda r: lanes.version_sha(ln, r))(ln), lanes.row_stamp) for ln in lanes.LANES]
+    for name, table, vtable, idcol, sha_of, stamp_of in kinds:
+        versions, latest = {}, {}
+        for r in con.execute(f"SELECT * FROM {vtable} ORDER BY {idcol}, version"):
+            rid, v = r[idcol], r["version"]
+            versions[(rid, v)] = r
+            latest[rid] = max(latest.get(rid, 0), v)
+            counts["note_versions" if name == "note" else "lane_versions"] += 1
+            key = (name, rid, v)
+            if key not in log["versions"]:
+                altered.append(f"{rid} version {v} (not in the log)")
+            elif log["versions"][key] != sha_of(r):
+                altered.append(f"{rid} version {v}")
+            elif log["stamps"].get(key) and log["stamps"][key] != stamp_of(r):
+                altered.append(f"{rid} version {v} (who, when or why changed)")
+        altered += [f"{rid} version {v} (gone)" for (n, rid, v) in log["versions"] if n == name and (rid, v) not in versions]
+        common = [c[1] for c in con.execute(f"PRAGMA table_info({table})") if c[1] != idcol and
+                  c[1] in {x[1] for x in con.execute(f"PRAGMA table_info({vtable})")}]
+        current = set()
+        for c in con.execute(f"SELECT * FROM {table}"):
+            rid = c[idcol]
+            current.add(rid)
+            mine = versions.get((rid, c["version"]))
+            if mine is None:
+                altered.append(f"{rid} (no version of it is kept)")
+            elif latest[rid] != c["version"] or any(c[k] != mine[k] for k in common):
+                altered.append(f"{rid} (current row isn't its latest version)")
+        ever = {rid for (n, rid, _) in log["versions"] if n == name} | {rid for (rid, _) in versions}
+        altered += [f"{rid} (gone, though its history is kept)" for rid in sorted(ever - current)]
+    statements = con.execute("SELECT * FROM statements").fetchall()
+    for r in statements:
+        sid = r["statement_id"]
+        if sid not in log["statements"]:
+            altered.append(f"{sid} (not in the log)")
+        elif log["statements"][sid] != statement_sha(r["text"], r["given_by"]):
+            altered.append(sid)
+        elif log["statement_stamps"].get(sid) and log["statement_stamps"][sid] != statement_stamp(r):
+            altered.append(f"{sid} (who, when or why changed)")
+    altered += [f"{sid} (gone)" for sid in log["statements"] if sid not in {r["statement_id"] for r in statements}]
+    for table, cols, made in (("note_links", "note_id, target_id", log["note_links"]), ("lane_links", "from_id, target_id", log["lane_links"])):
+        have = {(a, b) for a, b in con.execute(f"SELECT {cols} FROM {table}")}
+        altered += [f"link {a} → {b} (gone)" for a, b in sorted(made - have)]
+        altered += [f"link {a} → {b} (not in the log)" for a, b in sorted(have - made)]
+        counts["links"] = counts.get("links", 0) + len(have)
+    draft_files = con.execute("SELECT * FROM draft_files ORDER BY draft_id, file_no").fetchall()
+    gone_or_changed = []
+    for r in draft_files:
+        key = (r["draft_id"], r["file_no"])
+        if key not in log["files"]:
+            altered.append(f"{r['draft_id']} file {r['file_no']} (not in the log)")
+        elif log["files"][key] != lanes.file_sha(r):
+            altered.append(f"{r['draft_id']} file {r['file_no']}")
+        elif log["file_stamps"].get(key) and log["file_stamps"][key] != lanes.file_stamp(r):
+            altered.append(f"{r['draft_id']} file {r['file_no']} (who, when or why changed)")
+    altered += [f"{d} file {n} (gone)" for d, n in log["files"] if not any((r["draft_id"], r["file_no"]) == (d, n) for r in draft_files)]
+    if files and draft_files:
+        from .drafts import kept_file_sha, on_disk
+        for r in draft_files:
+            sha = kept_file_sha(con, r["file_path"])
+            if sha != r["sha256"]:
+                gone_or_changed.append(f"{r['draft_id']} file {r['file_no']} ({'missing' if sha is None else 'changed'} at {on_disk(con, r['file_path'])})")
+    counts["statements"] = len(statements)
+    return altered, counts, draft_files, gone_or_changed
+
+
 def run_check(con: sqlite3.Connection, files: bool = True):
     """Returns (report_text, blocking_count, summary_dict). With files=True every file the record holds is fingerprinted again."""
     q = lambda sql, *a: con.execute(sql, a).fetchone()[0]
@@ -163,87 +282,32 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say("  ✓ Every intake finished: its files are where the record says.")
 
-    # 10. every settled statement, and every version of every working note, front, evidence-wanted item and draft, is exactly
-    #     as it was written; every recorded draft file is too, and (when files are checked) still where it was, unchanged
-    from . import lanes as _lanes
-    from .notes import row_sha, statement_sha
-    logged, st_logged, lane_logged, file_logged = {}, {}, {}, {}
-    lane_actions = {f"{ln.name}-{x}": ln for ln in _lanes.LANES for x in ("add", "edit")}
-    for action, obj, detail in con.execute("SELECT action, object_id, detail_json FROM audit ORDER BY seq"):
-        if action not in ("note-add", "note-edit", "notes-from-legacy", "settle", "draft-file") and action not in lane_actions \
-                and action not in _lanes.BULK_ACTIONS:
-            continue
-        d = json.loads(detail)
-        if action == "notes-from-legacy":
-            for nid, sha in (d.get("sha256") or {}).items():
-                logged[(nid, 1)] = sha
-        elif action == "settle":
-            st_logged[obj] = d.get("sha256")
-        elif action == "draft-file":
-            file_logged[(obj, d.get("file_no"))] = d.get("sha256")
-        elif action in _lanes.BULK_ACTIONS:
-            for rid, sha in (d.get("sha256") or {}).items():
-                lane_logged[(_lanes.BULK_ACTIONS[action].name, rid, 1)] = sha
-        elif action in lane_actions:
-            lane_logged[(lane_actions[action].name, obj, d.get("version"))] = d.get("sha256")
-        else:
-            logged[(obj, d.get("version"))] = d.get("sha256")
-    present, altered = set(), []
-    for r in con.execute("SELECT * FROM note_versions ORDER BY note_id, version"):
-        present.add((r["note_id"], r["version"]))
-        if logged.get((r["note_id"], r["version"])) != row_sha(r):
-            altered.append(f"{r['note_id']} version {r['version']}")
-    altered += [f"{nid} version {v} (gone)" for nid, v in logged if (nid, v) not in present]
-    altered += [r["note_id"] for r in con.execute("SELECT n.note_id FROM notes n WHERE n.version != (SELECT max(version) FROM note_versions v WHERE v.note_id = n.note_id)")]
-    present_st = set()
-    for r in con.execute("SELECT statement_id, text, given_by FROM statements"):
-        present_st.add(r["statement_id"])
-        if st_logged.get(r["statement_id"]) != statement_sha(r["text"], r["given_by"]):
-            altered.append(r["statement_id"])
-    altered += [f"{sid} (gone)" for sid in st_logged if sid not in present_st]
-    lane_versions = 0
-    for ln in _lanes.LANES:
-        seen = set()
-        for r in con.execute(f"SELECT * FROM {ln.versions} ORDER BY {ln.id_col}, version"):
-            lane_versions += 1
-            key = (ln.name, r[ln.id_col], r["version"])
-            seen.add(key)
-            if lane_logged.get(key) != _lanes.version_sha(ln, r):
-                altered.append(f"{r[ln.id_col]} version {r['version']}")
-            # the current row must be its latest version, word for word
-        for r in con.execute(f"SELECT t.* FROM {ln.table} t WHERE t.version != (SELECT max(version) FROM {ln.versions} v WHERE v.{ln.id_col} = t.{ln.id_col})"):
-            altered.append(r[ln.id_col])
-        for r in con.execute(f"SELECT * FROM {ln.table}"):
-            if lane_logged.get((ln.name, r[ln.id_col], r["version"])) != _lanes.version_sha(ln, r):
-                altered.append(f"{r[ln.id_col]} (current)")
-        altered += [f"{rid} version {v} (gone)" for name, rid, v in lane_logged if name == ln.name and (name, rid, v) not in seen]
-    draft_files = con.execute("SELECT * FROM draft_files ORDER BY draft_id, file_no").fetchall()
-    gone_or_changed = []
-    for r in draft_files:
-        if file_logged.get((r["draft_id"], r["file_no"])) != _lanes.file_sha(r):
-            altered.append(f"{r['draft_id']} file {r['file_no']}")
-        if files:
-            sha = held_file_sha(r["file_path"])
-            if sha != r["sha256"]:
-                gone_or_changed.append(f"{r['draft_id']} file {r['file_no']} ({'missing' if sha is None else 'changed'} at {r['file_path']})")
-    altered += [f"{d} file {n} (gone)" for d, n in file_logged if not any(r["draft_id"] == d and r["file_no"] == n for r in draft_files)]
-    n_versions, n_st = q("SELECT count(*) FROM note_versions"), q("SELECT count(*) FROM statements")
+    # 10. everything kept beside the record is exactly as written and nothing is missing: every settled statement, and every
+    #     version of every working note, front, evidence-wanted item and draft, with who wrote it, when and why; each one's
+    #     current row is its latest version; every link the log says was made is there, and no other; every recorded draft
+    #     file's details; and (when files are checked) the files themselves, still where they were and unchanged.
+    altered, kept, draft_files, gone_or_changed = _kept_beside_the_record(con, files)
     reported["workbench_or_statements_altered"] = len(altered)
     if altered:
         blocking += len(altered)
-        say(f"  ✗ {len(altered)} settled statements or versions of working notes, fronts, evidence items, drafts or draft files don't match "
-            f"what the log recorded when they were written: {', '.join(altered[:10])}. The database has been changed outside Arepo.")
+        say(f"  ✗ {len(altered)} {'thing' if len(altered) == 1 else 'things'} kept beside the record "
+            f"{'doesn' if len(altered) == 1 else 'don'}'t match what the log recorded when written (statements; "
+            f"versions of notes, fronts, evidence items and drafts, with who wrote them, when and why; links; draft files): "
+            f"{', '.join(altered[:20])}{' …' if len(altered) > 20 else ''}. The database has been changed outside Arepo.")
     else:
-        say(f"  ✓ Every settled statement ({n_st}), every version of every working note ({n_versions}), and every version of every front, "
-            f"evidence-wanted item and draft ({lane_versions}) is exactly as written.")
+        say(f"  ✓ Every settled statement ({kept['statements']}), every version of every working note ({kept['note_versions']}), and every "
+            f"version of every front, evidence-wanted item and draft ({kept['lane_versions']}) is exactly as written, with who wrote it, "
+            f"when and why; each one's current row is its latest version; and all {kept['links']} links are as the log made them.")
     reported["draft_files_missing_or_changed"] = len(gone_or_changed)
     if files and draft_files:
         if gone_or_changed:
             blocking += len(gone_or_changed)
             say(f"  ✗ {len(gone_or_changed)} recorded draft files are missing or have changed: {'; '.join(gone_or_changed[:6])}. "
-                "A new version is a new file: put the recorded one back (from a backup), and record the new one with 'arepo draft-file'.")
+                "A new version is a new file: put the recorded one back (from a backup), and save the new one under a new name and "
+                "record it with 'arepo draft-file'.")
         else:
             say(f"  ✓ All {len(draft_files)} recorded draft files are where they were, and unchanged.")
+    n_st = kept["statements"]
 
     say("")
     say("Things to know (they don't turn the strip red):")

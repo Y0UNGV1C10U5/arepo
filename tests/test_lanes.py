@@ -14,9 +14,11 @@ from arepo import fronts as fr
 from arepo import notes as wb
 from arepo import record
 from arepo.check import run_check
-from arepo.db import ArepoError, connect, migrate, set_meta
+from arepo.db import ArepoError, audit, connect, migrate
 from arepo.movein import move_in
 from arepo.search import search
+
+from conftest import make_old_db
 
 
 def _call(server, tool, **args):
@@ -68,7 +70,7 @@ def test_move_in_brings_every_section_across_word_for_word(lanes_db):
     items = {r["item_id"]: r for r in con.execute("SELECT * FROM evidence_wanted")}
     assert {k: v["state"] for k, v in items.items()} == {"L1": "held", "L2": "not held", "L3": "held", "L4–L5": "not sorted",
                                                          "L6": "not sorted", "LN1": "standing"}
-    assert items["L3"]["why"].endswith("because the row says LOCATED")            # the struck-through 'not held' doesn't count
+    assert items["L3"]["why"].endswith("because the row says LOCATED")            # the struck-through NOT HELD doesn't count
     assert "says both NOT HELD and HELD" in items["L6"]["why"]
     assert items["L2"]["coming_from"] == "NOT HELD — ask the plumber" and items["L2"]["body"].startswith("L: L2\nItem: The plumber's invoice")
     assert items["LN1"]["body"] == "## PART 5 — HELD vs NOT-HELD LEDGER\nWork product held (registered, not transcribed): a case brief."
@@ -148,7 +150,7 @@ def test_evidence_items_track_their_state_and_what_settles_them(lanes_db):
     move_in(con, who="Andy")
     iid = ev.add_evidence(con, title="The manager's phone records", who="Andy", state="asked for", coming_from="Set Three, request 4", links=["FR1"])
     assert iid == "L7"                                   # after every number the old ledger used; 'L4–L5' doesn't confuse it
-    with pytest.raises(ArepoError, match="not in the record|is a note"):
+    with pytest.raises(ArepoError, match="not in the record|is a working note"):
         ev.update_evidence(con, "L2", who="Andy", why="arrived", state="held", settled_by="N1")
     res = ev.update_evidence(con, "L2", who="Andy", why="the plumber emailed it", state="held", settled_by="SMP000004")
     assert res["state"] == "held" and "settled by SMP000004" in res["message"]
@@ -174,17 +176,17 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
     open(v1, "w").write("Dear manager, version one.")
     res = dr.add_draft(con, title="Letter to the manager", kind="letter", who="Andy", file_path=v1, label="v1")
     did = res["draft_id"]
-    assert res["file"] == os.path.realpath(v1)                      # already in the case folder: recorded where it is
+    assert res["file"] == "Drafts/letter v1.txt"                     # already in the case folder: recorded where it is, by its place there
     outside = tmp_path / "elsewhere" / "letter v1.txt"
     outside.parent.mkdir()
     outside.write_text("Dear manager, version two.")
     with pytest.raises(ArepoError, match="isn't in the case folder"):
         dr.add_draft_file(con, did, file_path=str(outside), who="Hermes", why="v2")
     out = dr.add_draft_file(con, did, file_path=str(outside), who="Andy", why="tightened", label="v2", allow_outside=True)
-    assert out["file"].startswith(os.path.join(folder, dr.FOLDER, f"{did} Letter to the manager")) and out["file_no"] == 2
+    assert out["file"].startswith(f"{dr.FOLDER}/{did} Letter to the manager/") and out["file_no"] == 2
     outside.write_text("Dear manager, version three.")               # same name again: copied beside it, never over it
     third = dr.add_draft_file(con, did, file_path=str(outside), who="Andy", why="final", label="v3", allow_outside=True)
-    assert third["file"].endswith("letter v1 (2).txt") and open(out["file"]).read() == "Dear manager, version two."
+    assert third["file"].endswith("letter v1 (2).txt") and open(dr.on_disk(con, out["file"])).read() == "Dear manager, version two."
     with pytest.raises(ArepoError, match="already recorded"):
         dr.add_draft_file(con, did, file_path=third["file"], who="Andy", why="again")
     with pytest.raises(ArepoError, match="isn't a front"):
@@ -198,10 +200,10 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
             con.execute(sql)
     con.rollback()
     assert _blocking(con) == 0
-    open(out["file"], "w").write("overwritten in place")
+    open(dr.on_disk(con, out["file"]), "w").write("overwritten in place")
     text, blocking, _ = run_check(con)
     assert blocking == 1 and f"{did} file 2 (changed" in text and "A new version is a new file" in text
-    os.remove(out["file"])
+    os.remove(dr.on_disk(con, out["file"]))
     assert "missing" in run_check(con)[0] and run_check(con, files=False)[1] == 0
 
 
@@ -239,7 +241,7 @@ def test_drafts_are_seeded_from_a_plan_a_person_fills_in(lanes_db, tmp_path):
     letter, stip = dr.open_draft(con, "DR1"), dr.open_draft(con, "DR2")
     assert (letter["kind"], letter["status"], letter["front_id"]) == ("letter", "sent", "FR1")
     assert stip["kind"] == "not sorted" and [f["label"] for f in stip["files"]] == ["v6A 2026-09-25", "v6B 2026-09-27"] and stip["status"] == "sent"
-    assert all(f["file_path"].startswith(os.path.join(dr.case_folder(con), dr.FOLDER)) for f in stip["files"])
+    assert all(f["file_path"].startswith(dr.FOLDER + "/") for f in stip["files"])
     assert _blocking(con) == 0
     with pytest.raises(ArepoError, match="already exists"):
         dr.plan_from_folder(str(src), str(plan))
@@ -309,44 +311,76 @@ def test_the_plug_keeps_the_lanes(lanes_db):
 
 
 # ------------------------------------------------------------------------------------------------------- bringing up to date
-def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sample_db):
+# The old databases are built from the schemas those versions shipped (frozen in tests/fixtures), not imitated.
+def _v4_note(con, nid, kind, title, body, at, status="open"):
+    """A working note filed the way Arepo did at schema 4: the row (its triggers keep version 1) and its log entry."""
+    con.execute("INSERT INTO notes(note_id, kind, title, body, status, version, changed_at, changed_by, why) VALUES (?,?,?,?,?,1,?,'Andy','filed')",
+                (nid, kind, title, body, status, at))
+    audit(con, "Andy", "note-add", nid, {"version": 1, "kind": kind, "status": status, "links": [],
+                                         "sha256": wb.version_sha(kind, title, body, status, None, None)})
+
+
+def _v4_edit(con, nid, version, why, **new):
+    sets = ", ".join(f"{k} = ?" for k in new)
+    con.execute(f"UPDATE notes SET {sets}, version = ?, changed_at = '2026-10-02T00:00:00+00:00', changed_by = 'Andy', why = ? WHERE note_id = ?",
+                [*new.values(), version, why, nid])
+    n = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
+    audit(con, "Andy", "note-edit", nid, {"version": version, "status": n["status"], "why": why,
+                                          "sha256": wb.version_sha(n["kind"], n["title"], n["body"], n["status"], None, None)})
+
+
+def _same_as_fresh(path, tmp_path):
+    """A migrated database ends up with exactly the tables, triggers and indexes a new one has."""
+    fresh = connect(str(tmp_path / "fresh.db"), create=True)
+    names = lambda c: {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
+    return names(connect(path)) == names(fresh)
+
+
+def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sample_db, tmp_path):
     db, _ = sample_db
-    con = connect(db)
-    wb.add_note(con, kind="lead", title="A lead", body="First words.", who="Andy")
-    wb.update_note(con, "N1", who="Andy", why="more came back", body="More words.", status="working")
-    wb.add_note(con, kind="memory", title="m", body="I saw the leak.", who="Andy")
-    wb.settle(con, "N2", who="Andy")
-    con.commit()
-    # Turn it back into a version 4 database: no lanes, notes without next moves or a merged state.
-    for t in ("lane_links", "draft_files", "draft_versions", "drafts", "evidence_versions", "evidence_wanted", "front_versions", "fronts"):
-        con.execute(f"DROP TABLE {t}")
-    con.execute("PRAGMA foreign_keys = OFF")
-    con.executescript("""
-CREATE TABLE notes_v4 (note_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('strategy','theory','idea','lead','memory','observation',
-  'decision','next step','standing','summary','general')), title TEXT NOT NULL, body TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('open','working','parked','dead end','done','in record')), came_from TEXT, jogged_by TEXT,
-  version INTEGER NOT NULL, changed_at TEXT NOT NULL, changed_by TEXT NOT NULL, why TEXT, legacy_ref TEXT);
-INSERT INTO notes_v4 SELECT note_id, kind, title, body, status, came_from, jogged_by, version, changed_at, changed_by, why, legacy_ref FROM notes;
-DROP TABLE notes; ALTER TABLE notes_v4 RENAME TO notes;
-CREATE TRIGGER notes_one_version_at_a_time BEFORE UPDATE ON notes WHEN NEW.version != OLD.version + 1
-BEGIN SELECT RAISE(ABORT, 'v4'); END;
-ALTER TABLE note_versions DROP COLUMN next_move; ALTER TABLE note_versions DROP COLUMN merged_into; ALTER TABLE bank DROP COLUMN added_at;""")
-    set_meta(con, "schema_version", "4")
+    old = make_old_db(db, str(tmp_path / "v4.db"), "4")
+    con = sqlite3.connect(old)
+    con.row_factory = sqlite3.Row
+    _v4_note(con, "N1", "lead", "A lead", "First words.", "2026-10-01T00:00:00+00:00")
+    _v4_edit(con, "N1", 2, "more came back", body="More words.", status="working")
+    _v4_note(con, "N2", "memory", "m", "I saw the leak.", "2026-10-01T00:00:00+00:00")
+    con.execute("INSERT INTO statements(statement_id, text, given_by, settled_at, settled_by, from_note, from_version) "
+                "VALUES ('ST1', 'I saw the leak.', 'Andy', '2026-10-02T00:00:00+00:00', 'Andy', 'N2', 1)")
+    audit(con, "Andy", "settle", "ST1", {"from_note": "N2", "from_version": 1, "given_by": "Andy", "replaces": None,
+                                         "sha256": wb.statement_sha("I saw the leak.", "Andy")})
+    _v4_edit(con, "N2", 2, "settled as ST1", status="in record")
+    con.execute("INSERT INTO note_links(note_id, target_id, added_at, added_by) VALUES ('N2', 'ST1', '2026-10-02T00:00:00+00:00', 'Andy')")
+    audit(con, "Andy", "note-link", "N2", {"targets": ["ST1"]})
     con.commit()
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
-        connect(db)
-    assert "version 5" in migrate(db, who="test")
-    con = connect(db)
+        connect(old)
+    assert "version 5" in migrate(old, who="test")
+    assert _same_as_fresh(old, tmp_path)
+    con = connect(old)
+    assert _blocking(con) == 0
     assert [tuple(r) for r in con.execute("SELECT note_id, version, status FROM notes ORDER BY note_id")] == [("N1", 2, "working"), ("N2", 2, "in record")]
     assert con.execute("SELECT count(*) FROM note_versions").fetchone()[0] == 4
     assert "'merged'" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'notes'").fetchone()[0]
-    with pytest.raises(sqlite3.DatabaseError):
-        con.execute("DELETE FROM notes WHERE note_id = 'N1'")      # the triggers are back, with the new columns
+    for sql in ("DELETE FROM notes WHERE note_id = 'N1'", "INSERT OR REPLACE INTO notes(note_id, kind, title, body, status, version, changed_at, "
+                "changed_by) VALUES ('N1','lead','A lead','Other words.','open',1,'x','y')", "DELETE FROM note_links"):
+        with pytest.raises(sqlite3.DatabaseError):
+            con.execute(sql)      # the guards are there, the notes table's with its new columns
     con.rollback()
     wb.update_note(con, "N1", who="Andy", why="a next move", next_move="Ask the plumber")
     wb.add_note(con, kind="lead", title="Spare", body="Words.", who="Andy")
     wb.merge_notes(con, "N3", "N1", who="Andy", why="duplicate")
     fr.add_front(con, title="Repairs", position="Starting.", who="Andy")
     assert _blocking(con) == 0
-    assert "Nothing to do" in migrate(db)
+    assert "Nothing to do" in migrate(old)
+
+
+def test_a_version_3_database_like_sonics_is_brought_up_to_5_and_moved_in(lanes_db, tmp_path):
+    old = make_old_db(lanes_db, str(tmp_path / "v3.db"), "3")
+    assert "version 5" in migrate(old, who="test")
+    assert _same_as_fresh(old, tmp_path)
+    con = connect(old)
+    assert _blocking(con) == 0
+    rep = move_in(con, who="Andy")
+    assert rep["fronts"]["fronts"] == ["REPAIRS", "NOTICES"] and rep["evidence_wanted"]["items"] == 5
+    assert _blocking(con) == 0

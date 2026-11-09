@@ -12,7 +12,7 @@ import hashlib
 import re
 import sqlite3
 
-from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now
+from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now, stamp_sha
 
 KINDS = ("strategy", "theory", "idea", "lead", "memory", "observation", "decision", "next step", "standing", "summary", "general")
 STATUSES = ("open", "working", "parked", "dead end", "done", "in record", "merged")
@@ -43,6 +43,27 @@ def row_sha(n) -> str:
 
 def statement_sha(text, given_by) -> str:
     return hashlib.sha256(canonical([text, given_by]).encode("utf-8")).hexdigest()
+
+
+def row_stamp(n) -> str:
+    """Who wrote this version of a note, when, and why, as a fingerprint for the log."""
+    return stamp_sha(n["changed_at"], n["changed_by"], n["why"])
+
+
+def statement_stamp(s) -> str:
+    """Who settled a statement, when, from which note and version, what it replaces, and the note left with it."""
+    return stamp_sha(s["settled_at"], s["settled_by"], s["from_note"], s["from_version"], s["replaces"], s["note"])
+
+
+KIND_NAMES = {"note": "a working note", "statement": "a settled statement", "fact": "a fact", "page": "a page",
+              "banked entry": "a banked entry", "letter": "a letter", "contradiction": "a contradiction", "clock": "a clock",
+              "document": "a document", "open item": "an open item", "proposal": "a proposal", "front": "a front",
+              "evidence wanted": "an evidence-wanted item", "draft": "a draft"}
+
+
+def described(kind: str) -> str:
+    """'an evidence-wanted item', 'a front': what what_is() found, as a person would say it."""
+    return KIND_NAMES.get(kind, f"a {kind}")
 
 
 def what_is(con: sqlite3.Connection, ident: str):
@@ -125,14 +146,17 @@ def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: 
     try:
         links = _clean_links(con, links)
         nid = next_id(con, "notes", "note_id", "N")
+        why = (why or "").strip() or "filed"
         con.execute("INSERT INTO notes(note_id, kind, title, body, status, came_from, jogged_by, next_move, version, changed_at, changed_by, why, legacy_ref) "
                     "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?)",
-                    (nid, kind, title, body, status, came_from, jogged_by, next_move, now(), who, (why or "").strip() or "filed", legacy_ref))
+                    (nid, kind, title, body, status, came_from, jogged_by, next_move, now(), who, why, legacy_ref))
         _add_links(con, nid, links, who)
         _index_note(con, nid, title, body)
         if log:
-            audit(con, who, "note-add", nid, {"version": 1, "kind": kind, "status": status, "links": links,
-                                              "sha256": version_sha(kind, title, body, status, came_from, jogged_by, next_move)})
+            row = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
+            audit(con, who, "note-add", nid, {"version": 1, "kind": kind, "status": status, "links": links, "why": why,
+                                              "sha256": version_sha(kind, title, body, status, came_from, jogged_by, next_move),
+                                              "stamp": row_stamp(row)})
         if commit:
             con.commit()
         return nid
@@ -182,9 +206,11 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
                         (new["kind"], new["title"], new["body"], new["status"], new["came_from"], new["jogged_by"], new["next_move"],
                          new["merged_into"], version, now(), who, why, note_id))
             _index_note(con, note_id, new["title"], new["body"])
+            row = con.execute("SELECT * FROM notes WHERE note_id = ?", (note_id,)).fetchone()
             audit(con, who, "note-edit", note_id, {"version": version, "status": new["status"], "why": why,
                                                     "sha256": version_sha(new["kind"], new["title"], new["body"], new["status"], new["came_from"],
-                                                                          new["jogged_by"], new["next_move"], new["merged_into"])})
+                                                                          new["jogged_by"], new["next_move"], new["merged_into"]),
+                                                    "stamp": row_stamp(row)})
         added = _add_links(con, note_id, links, who)
         if added:
             audit(con, who, "note-link", note_id, {"targets": added})
@@ -304,8 +330,9 @@ def settle(con: sqlite3.Connection, note_id: str, *, who: str, given_by=None, te
     con.execute("INSERT INTO statements(statement_id, text, given_by, settled_at, settled_by, from_note, from_version, replaces, note) VALUES (?,?,?,?,?,?,?,?,?)",
                 (sid, words, gb, now(), who, note_id, n["version"], replaces or None, note or None))
     con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('statement', ?, ?, ?)", (sid, f"Statement of {gb}", words))
+    row = con.execute("SELECT * FROM statements WHERE statement_id = ?", (sid,)).fetchone()
     audit(con, who, "settle", sid, {"from_note": note_id, "from_version": n["version"], "given_by": gb, "replaces": replaces,
-                                    "sha256": statement_sha(words, gb)})
+                                    "sha256": statement_sha(words, gb), "stamp": statement_stamp(row)})
     update_note(con, note_id, who=who, why=f"settled as {sid}", status="in record", add_links=[sid], commit=False)
     return sid
 
@@ -351,7 +378,11 @@ def _short(s: str, n: int = 110) -> str:
 
 
 def _cells(line: str) -> list:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    """A table row's cells. A pipe written '\\|' is part of a cell's words, not a column break, and stays as written."""
+    s = line.strip()
+    s = s[1:] if s.startswith("|") else s
+    s = s[:-1] if s.endswith("|") and not s.endswith("\\|") else s
+    return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
 
 
 def split_section(text: str) -> list:
@@ -398,13 +429,17 @@ def split_section(text: str) -> list:
                     parts.append({"header": True, "lines": [i]})
                 else:
                     cells = _cells(l)
-                    if headers and len(cells) > len(headers):
-                        cells = cells[:len(headers) - 1] + [" | ".join(cells[len(headers) - 1:])]
-                    labels = headers or [""] * len(cells)
+                    # More cells than columns: if the extra ones hold words, there's no telling which column they belong to.
+                    ragged = bool(headers) and any(cells[len(headers):])
+                    if headers and not ragged:
+                        cells = cells[:len(headers)]
+                    labels = headers if headers and not ragged else [""] * len(cells)
                     body = "\n".join(f"{h}: {c}" if h else c for h, c in zip(labels, cells) if c)
                     parts.append({"title": _short(" — ".join(c for c in cells[:2] if c)) or "Row", "body": body,
                                   "first_line": i, "lines": [i], "cells": [c for c in cells if c],
                                   "by_column": {h: c for h, c in zip(labels, cells) if h}})
+                    if ragged:
+                        parts[-1]["ragged"] = (len(cells), len(headers))
             elif l.strip():
                 loose.append(i)
             elif loose:
@@ -432,6 +467,9 @@ def _covers_everything(text: str, parts: list) -> list:
         for c in p.get("cells", []):
             if c not in p["body"]:
                 problems.append(f"row at line {p['first_line'] + 1} lost '{c[:40]}'")
+        if p.get("ragged"):
+            problems.append(f"the row at line {p['first_line'] + 1} has {p['ragged'][0]} cells but the table has {p['ragged'][1]} columns, "
+                            "so its words can't be put under the right headings")
     problems += [f"line {i + 1} not carried" for i in range(start, len(lines)) if lines[i].strip() and i not in held]
     return problems
 
@@ -446,10 +484,13 @@ def column(part: dict, *names):
 
 
 def theory_status(part: dict):
-    """(note status, the word that decided it) from a theory row's Status cell; struck-through words don't count."""
-    cell = _STRUCK.sub("", column(part, "status") or "").upper()
+    """(note status, the word that decided it) from a theory row's Status cell. Only the capitalised word the cell starts
+    with counts (after any struck-through words, which never count): 'REJECTED 1/3' is a dead end, but 'ADOPTED (the other
+    theory was rejected)' stays open."""
+    cell = re.sub(r"[*_`]+", "", _STRUCK.sub(" ", column(part, "status") or "")).strip()
+    lead = re.match(r"[A-Z][A-Z-]*\b", cell)
     for word, status in THEORY_STATUS_WORDS:
-        if re.search(rf"\b{word}\b", cell):
+        if lead and lead.group(0) == word:
             return status, word
     return "open", None
 
@@ -486,6 +527,12 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
         raise ArepoError("Say who is moving the sections in.")
     build = get_meta(con, "legacy_build") or "?"
     chosen = legacy_sections_to_move(con, [w for w, _ in SECTION_KINDS], sections)
+    from .evidence import LEDGER_HEADING
+    for r in chosen:
+        lane = ("strategy by front: it moves into the fronts lane" if "STRATEGY BY FRONT" in heading_key(r["heading"]) else
+                "the held vs not-held ledger: it moves into evidence wanted" if LEDGER_HEADING.search(r["heading"]) else None)
+        if lane:
+            raise ArepoError(f"{r['section_id']} is {lane}, with 'arepo move-in'. Nothing was changed.")
     plan, report = [], {"build": build, "sections": {}, "notes": 0, "dry_run": dry_run}
     for r in chosen:
         kind = next((k for w, k in SECTION_KINDS if w in heading_key(r["heading"])), "general")
@@ -509,7 +556,7 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
         return report
     begin_write(con)
     try:
-        hashes = {}
+        hashes, stamps = {}, {}
         for r, kind, parts in plan:
             label = _short(r["heading"], 60)
             for p in parts:
@@ -525,10 +572,11 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
                                came_from=f"the old timeline, BUILD{build}: {label}, line {line_no}",
                                why=why, legacy_ref=f"{r['source_file']} line {line_no}",
                                next_move=column(p, "what changes"), commit=False, log=False)
-                hashes[nid] = row_sha(con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone())
+                row = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
+                hashes[nid], stamps[nid] = row_sha(row), row_stamp(row)
             con.execute("UPDATE legacy_sections SET converted_to = 'notes' WHERE section_id = ?", (r["section_id"],))
             con.execute("DELETE FROM search_index WHERE kind = 'legacy' AND object_id = ?", (r["section_id"],))
-        audit(con, who, "notes-from-legacy", None, {"build": build, "sections": report["sections"], "sha256": hashes})
+        audit(con, who, "notes-from-legacy", None, {"build": build, "sections": report["sections"], "sha256": hashes, "stamps": stamps})
         from .fronts import hang_theories_by_front_column
         report["theories_hung_on_fronts"] = hang_theories_by_front_column(con, who=who)
         if commit:
