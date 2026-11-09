@@ -601,7 +601,11 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         else:
             scope = tool + "\0" + json.dumps(args, sort_keys=True, default=str)
         digest = hashlib.sha256(scope.encode()).hexdigest()[:20]
-        return {"action": "approve", "message": "Record guard: this " + "; and ".join(seen) + ".",
+        # The approval card shows this message, so it carries the call itself: the person sees which tick it is.
+        what = str(args.get("command") or args.get("code") or args.get("path") or args.get("data") or args.get("action") or "")
+        what = " ".join(what.split())
+        shown = f" The call: {what[:300]}{'…' if len(what) > 300 else ''}" if what else ""
+        return {"action": "approve", "message": "Record guard: this " + "; and ".join(seen) + "." + shown,
                 "rule_key": f"record-guard-{digest}"}, new_cwd
     return None, new_cwd
 

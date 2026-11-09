@@ -75,6 +75,8 @@ def test_a_tick_asks_first_one_exact_command_at_a_time(world):
         a = ask("terminal", {"command": cmd})
         assert action(a) == "approve", cmd
         assert "case record" in a["message"] and a["rule_key"].startswith("record-guard-")
+    shown = ask("terminal", {"command": "arepo accept P12 --by Andy"})
+    assert shown["message"].endswith("The call: arepo accept P12 --by Andy")    # the card shows which tick it is
     one = ask("terminal", {"command": "arepo accept P12"})["rule_key"]
     assert ask("terminal", {"command": "arepo accept P13"})["rule_key"] != one     # "always" can't cover the next tick
     a = ask("execute_code", {"code": "from arepo import record\nrecord.decide_proposal(con, 'P1', True, who='Andy')"})
