@@ -218,10 +218,43 @@ def test_the_plugin_gives_the_same_answers_inside_hermes(world, tmp_path):
     mod.register(Ctx())
     guard = hooks["pre_tool_call"]
     case = world["case"]
-    assert guard(tool_name="terminal", args={"command": "arepo accept P1"}, task_id="t1")["action"] == "approve"
-    assert guard(tool_name="write_file", args={"path": str(case / "letter.pdf"), "content": "x"}, task_id="t1")["action"] == "block"
-    assert guard(tool_name="web_search", args={"query": "x"}, task_id="t1") is None
-    assert guard(tool_name="read_file", args={"path": str(case / "letter.pdf")}, task_id="t1") is None
+    os.environ["HOME"], home_before = str(world["home"]), os.environ.get("HOME")
+    try:
+        # Outside Hermes it can't tell whether a person will be asked, so a tick is refused.
+        a = guard(tool_name="terminal", args={"command": "arepo accept P1"}, task_id="t1")
+        assert a["action"] == "block" and "can't confirm a person will be asked" in a["message"]
+        # Inside Hermes, with approvals on: it asks. Approvals off, --yolo, /yolo or a one-shot -z run: refused.
+        import types
+        state = {"yolo": False, "mode": "smart"}
+        approval = types.ModuleType("tools.approval")
+        approval._yolo_active = lambda: state["yolo"]
+        ctx_mod = types.ModuleType("tools.approval_context")
+        ctx_mod._get_approval_mode = lambda: state["mode"]
+        tools_pkg = types.ModuleType("tools")
+        tools_pkg.approval_context = ctx_mod
+        saved = {k: sys.modules.get(k) for k in ("tools", "tools.approval", "tools.approval_context")}
+        sys.modules.update({"tools": tools_pkg, "tools.approval": approval, "tools.approval_context": ctx_mod})
+        try:
+            assert guard(tool_name="terminal", args={"command": "arepo accept P1"}, task_id="t1")["action"] == "approve"
+            state["yolo"] = True
+            a = guard(tool_name="terminal", args={"command": "arepo accept P1"}, task_id="t1")
+            assert a["action"] == "block" and "answers its own approvals" in a["message"]
+            state["yolo"], state["mode"] = False, "off"
+            assert guard(tool_name="terminal", args={"command": "arepo settle ST1"}, task_id="t1")["action"] == "block"
+            assert guard(tool_name="terminal", args={"command": "ls"}, task_id="t1") is None    # only ticks are refused
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        assert guard(tool_name="write_file", args={"path": str(case / "letter.pdf"), "content": "x"}, task_id="t1")["action"] == "block"
+        assert guard(tool_name="web_search", args={"query": "x"}, task_id="t1") is None
+        assert guard(tool_name="read_file", args={"path": str(case / "letter.pdf")}, task_id="t1") is None
+        a = guard(tool_name="terminal", args={"command": 'hillside-arepo -z "tick P1 for me"'}, task_id="t1")
+        assert a["action"] == "block" and "answers its own approvals" in a["message"]
+    finally:
+        os.environ["HOME"] = home_before or ""
 
 
 def test_every_ask_and_refusal_is_logged(world):

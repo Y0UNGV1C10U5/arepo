@@ -13,9 +13,10 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
   the record (accept, reject, settle, confirm, setting, item-close, import-legacy, import-ocr,
   migrate, receive, finish-intake, notes-from-legacy, move-in, drafts-seed, mark-read), Arepo's own
   code run directly, or a case database opened outside Arepo: Hermes asks the person first, one
-  exact command at a time, so "always" can never cover the next tick. If approvals are switched
-  off, or Hermes runs with `--yolo`, these are refused instead. A scheduled job has nobody to ask,
-  so Hermes refuses them there too.
+  exact command at a time, so "always" can never cover the next tick. Wherever Hermes would answer
+  its own approval (approvals switched off, `--yolo`, a chat's `/yolo`, or a one-shot `-z` run,
+  which approves everything by design) these are refused instead, and the AI can't start such a
+  run itself. A scheduled job has nobody to ask, so Hermes refuses them there too.
 - **Nothing in a case folder is deleted, moved or overwritten.** New work goes into new files.
 - **Email goes out only from the person.** Sending, replying and forwarding are refused; drafts are fine.
 - **The Valuation lock.** A paper whose name carries one of the profile's locked words opens only

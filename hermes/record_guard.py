@@ -69,6 +69,8 @@ MAIL_SHELL = re.compile(r"\bgmail\s+(send|reply|forward)\b|\bdrafts?\s+send\b|\b
                         r"\bmail\s+-s\b|\bhimalaya\b[^\n;|&]*\b(send|reply|forward)\b")
 MAIL_PY = re.compile(r"\bsmtplib\b|\.(messages|drafts)\(\)\s*\.\s*send\s*\(")
 PANERELAY = re.compile(r"\bpanerelay\b|--provider[ =]['\"]?panerelay", re.I)
+# A Hermes run that answers its own approvals: `-z` (one-shot, auto-approves) or `--yolo`.
+HERMES_UNGUARDED = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\s(-z|--yolo|--oneshot)(?=\s|$|['\"])")
 HERMES_SETTINGS = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\b(config\s+(set|edit|reset|unset|migrate)|hooks\s+revoke|"
                              r"curator\s+(unlock|unpin)|skills\s+(install|uninstall|reset|remove)|profile\s+(delete|remove|rename))\b|"
                              r"\b(hermes|hillside-arepo)(\s+-p\s+\S+)?\s+update\b")
@@ -221,6 +223,8 @@ class Shell:
             self.blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
         if HERMES_SETTINGS.search(flat):
             self.blocks.append("The AI can't change Hermes's own settings, hooks or skills. Andy does that in a build session.")
+        if HERMES_UNGUARDED.search(flat):
+            self.blocks.append("The AI can't start a Hermes run that answers its own approvals (-z or --yolo).")
         if PANERELAY.search(flat):
             self.asks.append("uses your logged-in Chrome through PaneRelay")
         word = self.s.locked_word(flat)
@@ -576,9 +580,16 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         return {"action": "block", "message": "Record guard: " + blocks[0]}, None
     if asks:
         record = [a for a in asks if "case record" in a or "case database" in a or "Arepo's own code" in a]
-        if record and _approvals_off(s):
-            return {"action": "block", "message": "Record guard: approvals are switched off (or Hermes runs with --yolo), "
-                    "so nothing that changes the record goes through. Ask Andy to switch approvals back on."}, None
+        # Hermes answers its own approvals with approvals off, under --yolo or /yolo, and in a one-shot (-z) run.
+        # The plugin reads that from Hermes itself ("approvals_bypassed"); if it can't tell, it says so (None).
+        bypassed = payload.get("approvals_bypassed")
+        off = bool(bypassed) or (bool(record) and _approvals_off(s))
+        unknown = bypassed is None and "approvals_bypassed" in payload
+        if record and (off or unknown):
+            why = ("approvals are switched off, or this run answers its own approvals (--yolo, /yolo or -z)"
+                   if off else "it can't confirm a person will be asked")
+            return {"action": "block", "message": f"Record guard: {why}, so nothing that changes the record goes "
+                    "through. Ask Andy to do it in a WebUI chat with approvals on."}, None
         seen: list[str] = []
         for a in asks:
             if a not in seen:
