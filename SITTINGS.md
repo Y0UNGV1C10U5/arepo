@@ -281,3 +281,14 @@ Stage C, the whole-kit review.
 
 **Next**
 Stage D, the move into Hermes, once question 2 (the off-the-record wall) is answered.
+
+**Andy's answers (10 November)**
+- 2: the narrow loader exception. A new point, 4a, lets an off-the-record build chat change the Arepo install, the case's Hermes profile, Hermes WebUI's settings and upgrades, and add to the setup log, each after a backup, and build a new case database beside the old one by machine import. Nothing is deleted and nothing about the case is answered, analysed or drafted. Andy pastes it; it applies from the next chat. Hermes's own rules leave 4a out: building stays in claude.ai.
+- 9, 10, 11, 14, 15 and 16: yes.
+- 12 and 21: the consistency sheet becomes its own paper in the drafts lane, every change a new version with its reason, and the Filing skill checks each paper against it before anything is signed.
+- 13: warn before any turn that would cost over $15; otherwise show the last turn's cost and the month's total in the panel's summary.
+- 17 and 22: Hermes's own memory holds 2,200 characters of notes and 1,375 about the user, so it gets a short core written to fit, and the full notes become reference files the SOUL points to.
+- 19: everything Hermes sees arrive goes into the intake tray, and a "record behind:" line plus a progress update replace "timeline behind". Arepo's review needs a "since last time" bookmark.
+- 20: the text-message search method stays in the tooling notes.
+- 23: a new Handoff skill for every Hermes profile: one self-contained Markdown file, picked up by the next chat without copying or pasting; record numbers for anything already in Arepo, word for word for the rest.
+- 15, checked: the Distill return Andy pointed to in Downloads is byte for byte the copy already in the case folder. The missing triage file isn't in Downloads either.
