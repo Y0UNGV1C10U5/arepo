@@ -109,6 +109,18 @@ def cmd_backup(a):
 
 def cmd_confirm(a):
     from .record import confirm_held, to_confirm
+    if a.by_content:
+        from .confirm import confirm_by_content
+        results = confirm_by_content(a.db, who=a.who, apply=not a.dry_run)
+        ok = [r for r in results if r["matches"]]
+        print(("Dry run, nothing changed. " if a.dry_run else "") + f"{len(ok)} of {len(results)} documents match the record's own text"
+              + ("." if a.dry_run else " and are now confirmed by content."))
+        for r in results:
+            print(f"  {'match ' if r['matches'] else 'CHECK '} {r['doc_id']}  {r['file_name'][:60]}  ({r['reason']})")
+        left = len(results) - len(ok)
+        if left:
+            print(f"{left} left for you to look at: 'arepo confirm --list' shows them, 'arepo confirm DOC0001 --who NAME' signs one off.")
+        return 0
     con = connect(a.db)
     todo = to_confirm(con)
     if a.list or not (a.doc_ids or a.all):
@@ -259,6 +271,8 @@ def main(argv=None):
     s.add_argument("doc_ids", nargs="*", help="Document ids, e.g. DOC0024.")
     s.add_argument("--list", action="store_true", help="List the documents waiting to be confirmed.")
     s.add_argument("--all", action="store_true", help="Confirm every document on the list (only after checking them).")
+    s.add_argument("--by-content", action="store_true", help="Compare each file's words with the record's own text and confirm the clear matches.")
+    s.add_argument("--dry-run", action="store_true", help="With --by-content: show what would be confirmed, change nothing.")
     s.add_argument("--who", default="", help="The person confirming. Required to confirm.")
     s.add_argument("--note", default="")
     s.set_defaults(fn=cmd_confirm)
