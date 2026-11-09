@@ -44,8 +44,14 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Close-up**: an enlarged picture of one mark (a signature, a tick, a stamp, a handwritten date), read before the machine text. A mark that decides something important is read a second time by someone else.
 - **Machine-read text**: words a program read off a page. A finding aid for searching; the page itself is the evidence.
 - **Flag**: a plain noun for something on a page, from a fixed list, like "signature line empty". Never a judgment about what it means.
-- **Contradiction**: two things in the record that don't agree, kept side by side until resolved.
-- **Clock**: a live date: something due, by whom, under which rule.
+- **Contradiction** (also a divergence, or a D-item): two things in the record that don't agree, kept side by side until resolved. A new one is proposed resting on both sides, and ticked in like a fact.
+- **Clock**: a live date: something due, by whom, under which rule. Its words are kept as written; the day it falls due is worked out from them only when they name one day plainly, and it's always shown in both time zones.
+- **Ticked in**: a clock, letter or contradiction that came from a proposal a person ticked. Kept as written, with who ticked it, when, and what it rests on.
+- **Record behind**: the line that says what's waiting to get into the record: documents in the tray, and proposals waiting for your tick. Nothing waiting, no line.
+- **Progress update**: what's moved since the last one: what entered the record, what's waiting, which fronts moved, what's new or stalled, and the clocks coming up. Giving it moves a bookmark, so the next one starts there.
+- **The open register**: what's open right now, in five parts: arrivals not taken in, papers drafted and not sent, live defects, clocks inside two weeks, and what's with you. Its one-line summary is the footer ("open: none" when it's all clear).
+- **Arrival**: anything that reaches the case: an email, an attachment, an upload, a web page, a recording. It goes in the tray as a PDF, made offline, with the original kept beside it.
+- **Third source**: when two readings of a mark that matters disagree, another instance of the same mark elsewhere in the record, measured against it (sizes, shapes, ink, how well the two overlap). A measurement, not an opinion: you decide which reading stands.
 - **Red**: the mode that attacks your own case from the other side's seat.
 - **Blue**: the mode that shows where every fact came from.
 - **Pincer**: the view that runs the case forwards and backwards at once.

@@ -1,0 +1,349 @@
+"""Everything that arrives goes into the intake tray as a PDF (stage D, call 19).
+
+Intake reads PDFs and pictures, page by page, eyes first. Anything else that arrives is made into a PDF first, kept beside
+its original, and both are fingerprinted:
+- an email (.eml) becomes a PDF of its headers and its words; each attachment is saved beside it and goes in the tray on
+  its own (a PDF or picture as it is, a text file or web page made into a PDF);
+- a saved web page (.html), a text file (.txt, .md) or a data file (.json, such as a read of the court's portal) becomes a
+  PDF of itself;
+- a recording goes in as its transcript, made into a PDF that names the recording and its fingerprint (a transcript is
+  machine-made: a finding aid; the recording is the evidence).
+A Word or other office file is refused with the plain message to save it as a PDF (whether intake should convert those
+itself is Andy's question 7). Pages are made offline: anything an email or a web page would fetch from the internet (a
+tracking picture, a remote image, a script) is left out and named, so nothing is fetched and nobody learns it was opened.
+The PDF is made by a program beside Arepo: LibreOffice, Chrome or Chromium printing headless, or wkhtmltopdf, whichever this
+computer has and works. Nothing already in the case folder is changed or written over."""
+from __future__ import annotations
+
+import email
+import email.policy
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+from .db import ArepoError, audit, begin_write, now, sha256_file
+
+IMAGE_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".gif", ".bmp", ".webp")
+AS_IS = (".pdf",) + IMAGE_EXT
+TEXT_EXT = (".txt", ".text", ".md", ".markdown", ".log")
+DATA_EXT = (".json",)
+WEB_EXT = (".html", ".htm", ".xhtml")
+MAIL_EXT = (".eml",)
+SOUND_EXT = (".mp3", ".m4a", ".wav", ".aac", ".ogg", ".oga", ".opus", ".flac", ".amr", ".3gp", ".mp4", ".mov", ".webm", ".m4v", ".wma", ".caf")
+OFFICE_EXT = (".doc", ".docx", ".odt", ".rtf", ".pages", ".xls", ".xlsx", ".ods", ".csv", ".ppt", ".pptx", ".odp", ".key", ".numbers")
+ARRIVALS = ("Inbox",)
+TIMEOUT = 180
+STYLE = ("body{font-family:'DejaVu Sans','Liberation Sans',Arial,sans-serif;font-size:11pt;line-height:1.35;margin:0}"
+         ".made{border:1px solid #888;padding:6pt 8pt;margin:0 0 12pt 0;font-size:9pt;color:#222}"
+         "table.h{border-collapse:collapse;margin:0 0 12pt 0}table.h td{padding:2pt 8pt 2pt 0;vertical-align:top}"
+         "table.h td.k{font-weight:bold;white-space:nowrap}pre{white-space:pre-wrap;word-wrap:break-word;font-family:'DejaVu Sans Mono',"
+         "'Liberation Mono',monospace;font-size:9.5pt}")
+
+
+# ------------------------------------------------------------------------------------------------ making the PDF
+def _page(title: str, made: str, body: str) -> str:
+    return (f'<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title><style>{STYLE}</style></head>'
+            f'<body><div class="made">{made}</div>{body}</body></html>')
+
+
+def _made(kind: str, name: str, sha: str, extra: str = "") -> str:
+    return (f"Made into a PDF for intake by Arepo on {now()[:10]} from {html.escape(kind)} <b>{html.escape(name)}</b> "
+            f"(fingerprint sha256 {sha}). The original is kept beside this file.{extra}")
+
+
+REMOTE = re.compile(r"""(?is)<(script|iframe|object|embed|link|base|meta\s+http-equiv)\b[^>]*>(?:.*?</\1\s*>)?""")
+REMOTE_IMG = re.compile(r"""(?is)<img\b[^>]*?\bsrc\s*=\s*["']?((?:https?:)?//[^"'\s>]+)[^>]*>""")
+REMOTE_URL = re.compile(r"""(?i)url\(\s*["']?(?:https?:)?//[^)]*\)""")
+ON_ATTR = re.compile(r"""(?i)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
+
+
+def offline(markup: str) -> tuple:
+    """(the page with everything it would fetch from the internet left out, the addresses left out)."""
+    left = [m.group(1) for m in REMOTE_IMG.finditer(markup)]
+    markup = REMOTE_IMG.sub(lambda m: f"<span>[picture from the internet not loaded: {html.escape(m.group(1))[:200]}]</span>", markup)
+    markup = REMOTE.sub("", markup)
+    markup = REMOTE_URL.sub("none", markup)
+    markup = ON_ATTR.sub("", markup)
+    return markup, left
+
+
+def _ok(pdf: str) -> bool:
+    if not os.path.isfile(pdf) or os.path.getsize(pdf) < 200:
+        return False
+    try:
+        out = subprocess.run(["pdfinfo", pdf], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return True
+    m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+    return bool(m and int(m.group(1)) >= 1)
+
+
+def _with_libreoffice(src: str, work: str) -> str:
+    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    if not exe:
+        return ""
+    profile = os.path.join(work, "lo-profile")
+    subprocess.run([exe, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf",
+                    "--outdir", work, src], capture_output=True, timeout=TIMEOUT)
+    out = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+    return out if _ok(out) else ""
+
+
+def _with_chrome(src: str, work: str) -> str:
+    exe = next((shutil.which(n) for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(n)), None)
+    if not exe:
+        return ""
+    out = os.path.join(work, "chrome.pdf")
+    args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--disable-component-update",
+            "--disable-sync", "--no-pdf-header-footer", "--blink-settings=scriptEnabled=false", f"--user-data-dir={os.path.join(work, 'chrome-profile')}",
+            f"--print-to-pdf={out}", "file://" + os.path.abspath(src)]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        args.insert(1, "--no-sandbox")          # Chrome won't start as the administrator without it
+    try:
+        subprocess.run(args, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ""
+    return out if _ok(out) else ""
+
+
+def _with_wkhtmltopdf(src: str, work: str) -> str:
+    exe = shutil.which("wkhtmltopdf")
+    if not exe:
+        return ""
+    out = os.path.join(work, "wk.pdf")
+    subprocess.run([exe, "--quiet", "--disable-javascript", "--enable-local-file-access", "--encoding", "utf-8", src, out],
+                   capture_output=True, timeout=TIMEOUT)
+    return out if _ok(out) else ""
+
+
+MAKERS = (("LibreOffice", _with_libreoffice), ("Chrome", _with_chrome), ("wkhtmltopdf", _with_wkhtmltopdf))
+
+
+def page_to_pdf(markup: str, name: str) -> tuple:
+    """(the PDF's bytes, the program that made it) from a page of HTML, made offline. Tries each program this computer has."""
+    with tempfile.TemporaryDirectory() as work:
+        src = os.path.join(work, re.sub(r"[^\w.-]+", "_", os.path.splitext(name)[0])[:60] + ".html")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(markup)
+        tried = []
+        for maker, fn in MAKERS:
+            try:
+                out = fn(src, work)
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            if out:
+                with open(out, "rb") as f:
+                    return f.read(), maker
+            tried.append(maker)
+    raise ArepoError("None of the programs that make PDFs worked on this computer (tried LibreOffice, Chrome and wkhtmltopdf). "
+                     "Install LibreOffice (on Ubuntu: sudo apt install libreoffice-writer), then try again. Nothing was added.")
+
+
+# ------------------------------------------------------------------------------------------------ each kind of arrival
+def _decode(data: bytes) -> str:
+    for enc in ("utf-8", "utf-16"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1")
+
+
+def _offline_note(left: list) -> str:
+    if not left:
+        return " Made offline: nothing was fetched from the internet."
+    return (f" Made offline: {len(left)} {'picture' if len(left) == 1 else 'pictures'} it would have fetched from the internet "
+            f"{'was' if len(left) == 1 else 'were'} left out, each named where it stood.")
+
+
+def text_page(data: bytes, name: str, sha: str, kind: str = "the text file") -> str:
+    text = _decode(data)
+    if name.lower().endswith(DATA_EXT):
+        try:
+            text = json.dumps(json.loads(text), indent=2, ensure_ascii=False)
+            kind = "the data file"
+        except ValueError:
+            pass
+    return _page(name, _made(kind, name, sha), f"<pre>{html.escape(text)}</pre>")
+
+
+def web_page(data: bytes, name: str, sha: str) -> str:
+    markup, left = offline(_decode(data))
+    extra = _offline_note(left)
+    m = re.search(r"(?is)<body\b[^>]*>(.*)</body>", markup)
+    head = re.search(r"(?is)<style\b[^>]*>.*?</style>", markup)
+    inner = (head.group(0) if head else "") + (m.group(1) if m else markup)
+    return _page(name, _made("the saved web page", name, sha, extra), inner)
+
+
+def mail_page(msg, name: str, sha: str, attachments: list) -> str:
+    rows = []
+    for k in ("From", "To", "Cc", "Bcc", "Reply-To", "Date", "Subject", "Message-ID"):
+        v = msg.get(k)
+        if v:
+            rows.append(f'<tr><td class="k">{k}</td><td>{html.escape(str(v))}</td></tr>')
+    if attachments:
+        listed = "<br>".join(f"{html.escape(a['name'])} ({a['bytes']:,} bytes, sha256 {a['sha256'][:16]}…)" for a in attachments)
+        rows.append(f'<tr><td class="k">Attachments</td><td>{listed}</td></tr>')
+    body = msg.get_body(preferencelist=("plain", "html"))
+    left = []
+    if body is None:
+        words = "<p>[This email has no words of its own.]</p>"
+    elif body.get_content_type() == "text/plain":
+        words = f"<pre>{html.escape(_content(body))}</pre>"
+    else:
+        markup, left = offline(_content(body))
+        m = re.search(r"(?is)<body\b[^>]*>(.*)</body>", markup)
+        words = m.group(1) if m else markup
+    extra = _offline_note(left) if left else ""
+    return _page(msg.get("Subject") or name, _made("the email", name, sha, extra), f'<table class="h">{"".join(rows)}</table>{words}')
+
+
+def _content(part) -> str:
+    """A part's words, even when it names a character set Python doesn't know."""
+    try:
+        return part.get_content()
+    except (LookupError, UnicodeDecodeError):
+        return _decode(part.get_payload(decode=True) or b"")
+
+
+def transcript_page(recording: str, rec_sha: str, transcript: str, by: str) -> str:
+    with open(transcript, "rb") as f:
+        text = _decode(f.read())
+    name = os.path.basename(recording)
+    made = (f"Transcript of the recording <b>{html.escape(name)}</b> ({os.path.getsize(recording):,} bytes, fingerprint sha256 {rec_sha}), "
+            f"made by {html.escape(by)} and made into a PDF for intake by Arepo on {now()[:10]}. A transcript is machine-made: a finding aid. "
+            "The recording is the evidence, and it is kept beside this file.")
+    return _page(f"Transcript of {name}", made, f"<pre>{html.escape(text)}</pre>")
+
+
+def _new_file(path: str, data: bytes) -> str:
+    from .intake import _new_file as nf
+    return nf(path, data)
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w .,()&'+-]+", "_", name).strip(" ._")[:120] or "arrival"
+
+
+# ------------------------------------------------------------------------------------------------ into the tray
+def arrive(con, path: str, *, who: str, source: str = None, transcript: str = None, transcribed_by: str = None,
+           allow_outside: bool = False) -> dict:
+    """Put an arrival in the intake tray as a PDF (or as the PDF or picture it already is). The original is kept: a file
+    from outside the case folder is copied into its Inbox; whatever is made from it is saved beside it under a new name.
+    Returns the documents now in the tray, what was made, and anything that couldn't go in, with why."""
+    from .drafts import case_folder, locate
+    from .intake import add_document
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is putting it in the tray: a person's name, or the AI's.")
+    real, kept = locate(con, path, allow_outside)
+    name = os.path.basename(real)
+    ext = os.path.splitext(name)[1].lower()
+    if ext in OFFICE_EXT:
+        raise ArepoError(f"{name} is an office file ({ext}). Intake reads PDFs and pictures: save it as a PDF (in Word or LibreOffice: "
+                         "File, then Save As or Export as PDF) and put that in the tray. Nothing was added.")
+    if ext in SOUND_EXT and not transcript:
+        raise ArepoError(f"{name} is a recording. Intake reads PDFs and pictures, so a recording goes in as its transcript: transcribe it, "
+                         "save the words as a text file, and pass it as the transcript with who or what transcribed it. Nothing was added.")
+    if ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
+        raise ArepoError(f"{name} is a kind of file ({ext or 'no ending'}) intake can't read or make into a PDF here. Save it as a PDF and "
+                         "put that in the tray. Nothing was added.")
+    folder = os.path.join(case_folder(con), *ARRIVALS, f"{now()[:10]} arrivals")
+    sha = sha256_file(real)
+    original = real
+    if kept is None:                                   # from outside the case folder: the original is copied in first
+        os.makedirs(folder, exist_ok=True)
+        with open(real, "rb") as f:
+            original = _new_file(os.path.join(folder, _safe(name)), f.read())
+        if sha256_file(original) != sha:
+            raise ArepoError(f"The copy of {name} doesn't match the original. Check the disk; nothing was added.")
+    src = (source or "").strip()
+    made, in_tray, not_taken = [], [], []
+
+    def save_pdf(markup: str, stem: str, what: str) -> str:
+        data, maker = page_to_pdf(markup, stem)
+        os.makedirs(folder, exist_ok=True)
+        out = _new_file(os.path.join(folder, _safe(stem) + ".pdf"), data)
+        made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker})
+        return out
+
+    def tray(file_path: str, said: str):
+        try:
+            res = add_document(con, file_path, who=who, source=said)
+            in_tray.append({"doc_id": res["doc_id"], "file": res["file"]})
+        except ArepoError as e:
+            not_taken.append({"file": os.path.basename(file_path), "why": str(e)})
+
+    if ext in AS_IS:
+        tray(original, src or "arrived as it is")
+    elif ext in SOUND_EXT:
+        try:
+            transcript = locate(con, transcript, allow_outside)[0]
+        except ArepoError:
+            raise ArepoError(f"The transcript {transcript} isn't a file in the case folder. Save it there, then try again. Nothing was added.") from None
+        by = (transcribed_by or "").strip()
+        if not by:
+            raise ArepoError("Say who or what made the transcript (a person, or the program and its model). Nothing was added.")
+        pdf = save_pdf(transcript_page(original, sha, transcript, by), os.path.splitext(name)[0] + " transcript", f"the recording {name}")
+        tray(pdf, (src + "; " if src else "") + f"transcript of the recording {name} (sha256 {sha[:16]}…), made by {by}")
+    elif ext in MAIL_EXT:
+        with open(original, "rb") as f:
+            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
+        atts = []
+        for part in msg.iter_attachments():
+            data = part.get_payload(decode=True) or b""
+            aname = _safe(part.get_filename() or f"attachment {len(atts) + 1}{_ext_for(part.get_content_type())}")
+            atts.append({"name": aname, "data": data, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                         "type": part.get_content_type()})
+        subject = msg.get("Subject") or "email"
+        pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}")
+        said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"
+        tray(pdf, said)
+        for a in atts:
+            os.makedirs(folder, exist_ok=True)
+            saved = _new_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"])
+            aext = os.path.splitext(a["name"])[1].lower()
+            asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
+            if aext in AS_IS:
+                tray(saved, asaid)
+            elif aext in TEXT_EXT + DATA_EXT:
+                tray(save_pdf(text_page(a["data"], a["name"], a["sha256"], "the attachment"), os.path.splitext(saved)[0], a["name"]), asaid)
+            elif aext in WEB_EXT:
+                tray(save_pdf(web_page(a["data"], a["name"], a["sha256"]), os.path.splitext(saved)[0], a["name"]), asaid)
+            else:
+                not_taken.append({"file": os.path.basename(saved), "why": (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
+                                  if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email.")})
+    else:
+        with open(original, "rb") as f:
+            data = f.read()
+        markup = web_page(data, name, sha) if ext in WEB_EXT else text_page(data, name, sha)
+        pdf = save_pdf(markup, os.path.splitext(name)[0], f"the {'web page' if ext in WEB_EXT else 'file'} {name}")
+        tray(pdf, (src + "; " if src else "") + f"made from {name} (sha256 {sha[:16]}…)")
+    begin_write(con)
+    try:
+        audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None,
+              {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "sha256": sha,
+               "made": [{"file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"), "sha256": m["sha256"], "made_by": m["made_by"]}
+                        for m in made], "in_tray": [d["doc_id"] for d in in_tray], "not_taken": [n["file"] for n in not_taken]})
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    msg = (f"{len(in_tray)} {'document is' if len(in_tray) == 1 else 'documents are'} in the tray, unread until intake reads them"
+           + (f": {', '.join(d['doc_id'] for d in in_tray)}" if in_tray else "") + ".")
+    if not_taken:
+        msg += f" {len(not_taken)} couldn't go in: " + "; ".join(f"{n['file']}: {n['why']}" for n in not_taken)
+    return {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "original_sha256": sha,
+            "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/")} for m in made],
+            "in_tray": in_tray, "not_taken": not_taken, "message": msg}
+
+
+def _ext_for(content_type: str) -> str:
+    import mimetypes
+    return mimetypes.guess_extension(content_type or "") or ""

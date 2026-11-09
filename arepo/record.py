@@ -32,6 +32,7 @@ def case_info(con: sqlite3.Connection) -> dict:
             "bank_entries": q("SELECT count(*) FROM bank"), "correspondence": q("SELECT count(*) FROM correspondence"),
             "contradictions": q("SELECT count(*) FROM contradictions"), "clocks": q("SELECT count(*) FROM clocks"),
             "pending_proposals": q("SELECT count(*) FROM proposals WHERE status = 'pending'"),
+            "pending_proposals_by_kind": {r[0]: r[1] for r in con.execute("SELECT kind, count(*) FROM proposals WHERE status = 'pending' GROUP BY kind")},
             "ocr_pages_machine_read": q("SELECT count(*) FROM bank WHERE kind = 'ocr_page'"),
             "documents_received_not_yet_looked_at": q("SELECT count(*) FROM documents WHERE status = 'received'"),
             "open_items": q("SELECT count(*) FROM open_items WHERE status = 'open'"),
@@ -281,18 +282,15 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
         r = con.execute("SELECT * FROM open_items WHERE item_id = ?", (i,)).fetchone()
         if r:
             return _row(r)
-    if re.match(r"^C\d+$", i):
-        r = con.execute("SELECT * FROM correspondence WHERE corr_id = ?", (i,)).fetchone()
-        if r:
-            return _row(r)
-    if re.match(r"^D\d+$", i):
-        r = con.execute("SELECT * FROM contradictions WHERE d_id = ?", (i,)).fetchone()
-        if r:
-            return _row(r)
-    if re.match(r"^K\d+$", i):
-        r = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (i,)).fetchone()
-        if r:
-            return _row(r)
+    for pattern, table, idcol in ((r"^C\d+$", "correspondence", "corr_id"), (r"^D\d+$", "contradictions", "d_id"), (r"^K\d+$", "clocks", "clock_id")):
+        if re.match(pattern, i):
+            r = con.execute(f"SELECT * FROM {table} WHERE {idcol} = ?", (i,)).fetchone()
+            if r:
+                out = _row(r)
+                if r["from_proposal"]:
+                    from .proposals import rests_on
+                    out["rests_on"] = rests_on(con, i)
+                return out
     if re.match(r"^DOC\d+$", i):
         d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (i,)).fetchone()
         if d:
@@ -363,6 +361,19 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
     if p["status"] != "pending":
         con.rollback()
         raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
+    if accept and p["kind"] != "fact":
+        from .proposals import KINDS, accept as accept_row
+        if p["kind"] not in KINDS:
+            con.rollback()
+            raise ArepoError(f"Proposal {proposal_id} is a kind this Arepo can't tick in ({p['kind']}). Reject it, or update Arepo.")
+        t = now()
+        try:
+            msg = accept_row(con, p, who=who, note=note, at=t)
+            con.execute("UPDATE proposals SET status='accepted', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
+        except Exception:
+            con.rollback()
+            raise
+        return msg
     if accept:
         gone = [s for s in json.loads(p["payload_json"]).get("sources", []) if _source_kind(con, s) is None]
         if gone:

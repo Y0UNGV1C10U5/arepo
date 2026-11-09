@@ -8,11 +8,14 @@ from typing import Optional
 
 from mcp.server.mcpserver import Image, MCPServer
 
+from . import clocks as _clocks
 from . import drafts as dr
 from . import evidence as ev
 from . import fronts as fr
 from . import intake as ik
 from . import notes as wb
+from . import progress as _progress
+from . import proposals as _proposals
 from . import record
 from .review import review as _review
 from .check import run_check
@@ -23,7 +26,7 @@ RULES = """You are connected to an Arepo case record, its workbench and the lane
 1. A search result is never a read. It is a pointer. Before you say what a document, page, fact, note, front or statement says, open it.
 2. A banked entry can be long. open_bank returns it in parts; keep calling with start_char=next_start until next_start is empty. Only then has it been read in full.
 3. Facts marked 'imported' were carried over from the old record and haven't been re-ticked yet. Say so when you rely on one.
-4. You cannot change the record. To add a fact, use propose_fact with at least one source: a page stamp, a banked entry, a letter or a settled statement. A person ticks it in or out. The plug keeps track of what you've read: a proposal can only cite pages you've opened, banked entries you've read to the end, letters you've listed and statements you've opened.
+4. You cannot change the record. To add a fact, use propose_fact with at least one source: a page stamp, a banked entry, a letter or a settled statement. To add a clock (a live date), a letter to the register, or a contradiction (two things that don't agree), use propose_clock, propose_letter or propose_contradiction, resting each on what's in the record. A person ticks each one in or out. The plug keeps track of what you've read: a proposal can only cite pages you've opened, banked entries you've read to the end, letters you've listed, statements and facts you've opened, and clocks and contradictions you've listed.
 5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), machine-read OCR text (O0012.3), letter (C12), contradiction (D4), settled statement (ST3), working note (N12), front (FR2), evidence-wanted item (L22), draft (DR3).
 6. Banked text from the appendix is word for word. OCR text (ids starting with O) is machine-read: use it to find things, and say so when you quote it.
 7. Write to the person in plain English.
@@ -41,10 +44,15 @@ The workbench and its lanes (thinking, never facts and never evidence; nothing i
 17. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, mark the note 'in record' and link the fact. When a document arrives that settles an evidence-wanted item, mark it held and name the document or page that settles it.
 18. Each new version of a motion, letter, stipulation, pleading or discovery set is saved as a new file in the case folder and recorded with add_draft or update_draft; when it's sent, served or filed, update its status and put the date in the reason.
 
+Keeping the person up to date (the code counts; you say it in a few lines):
+24. Every result carries 'record_behind' when something is waiting to get into the record (documents in the tray, proposals waiting for a tick). Show that line at the end of your reply whenever it's there.
+25. At the start of every chat, and when the person says 'progress', call progress: what entered the record since last time, what's waiting, which fronts moved, what's new or stalled on the workbench, and the clocks coming up. It moves the bookmark, so call it once per chat unless asked again.
+26. The footer and the 'open' command come from open_register, computed, never remembered. Clocks are always given in both of the case's time zones, as the tools give them.
+
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
-19. A new file saved in the case folder goes in the tray with add_document; intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
+19. Everything that arrives goes in the tray as a PDF: an email, an attachment, an upload, a saved web page, a read of the court's portal, a recording's transcript. Save it in the case folder and use add_arrival (it makes the PDF and keeps the original; add_document takes a PDF or picture as it is); intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
 20. intake_start says what the file really is and stamps its pages. Then, for each page: render_page and look at the picture; record_look from the picture alone (the page type as seen, the marks, whether anything is contested, and one sentence that says what kind of page it is, never a transcription); only then extract_page for its machine text; then page_done with what the text says that the page doesn't, or the reverse ('none' is an answer), and any flags from the list. A look is kept as written: never revise it to fit the text.
-21. A mark that decides something (a signature, a tick, a stamp, handwriting, a handwritten date, a redaction box) is read from a close-up (render_page with a box) with read_mark, before the machine text, never from it. A load-bearing one (a service date or method, a signature in dispute, a redaction over a term that matters) needs a second reading by someone else: show the person the close-up, ask them what it reads, and record their answer with read_mark independent=true in their name. Below 300 dpi, clean edges or even stroke weight don't show a mark is a placed image.
+21. A mark that decides something (a signature, a tick, a stamp, handwriting, a handwritten date, a redaction box) is read from a close-up (render_page with a box) with read_mark, before the machine text, never from it. A load-bearing one (a service date or method, a signature in dispute, a redaction over a term that matters) needs a second reading by someone else: show the person the close-up, ask them what it reads, and record their answer with read_mark independent=true in their name. If the two readings differ, find another instance of the same mark elsewhere in the record (mark_candidates), measure the two (compare_marks), give the person the numbers, and record their decision with resolve_mark. Below 300 dpi, clean edges or even stroke weight don't show a mark is a placed image.
 22. Intake is silent: no comment on what a page means, no reaction and no comparison with the record, until intake_done prints INTAKE COMPLETE. Then, as analysis: open the pages, tell the person in a few lines what the document is and what intake_done says it may bear on, and propose facts it supports (propose_fact, citing its stamps) for their tick. Mark any evidence-wanted item it settles as held, settled by its stamp.
 23. Going back to a page that's already read means the bank is short: the tool says RE-SCAN TRIPPED. Read the banked words instead, and tell the person."""
 
@@ -64,10 +72,12 @@ INSTRUCTIONS = instructions({})
 
 class ReadLog:
     """What this plug session has actually read. A proposal may only cite what was read: a page opened, a banked entry
-    read from its first character to its last, a letter seen in the register, a settled statement opened."""
+    read from its first character to its last, a letter seen in the register, a settled statement opened, a fact opened,
+    a clock or contradiction listed."""
 
     def __init__(self):
         self.progress, self.full, self.pages, self.letters, self.statements = {}, set(), set(), set(), set()
+        self.facts, self.clocks, self.contradictions = set(), set(), set()
 
     def saw_bank(self, res: dict) -> None:
         bid = res["bank_id"]
@@ -87,6 +97,15 @@ class ReadLog:
     def saw_statement(self, res: dict) -> None:
         self.statements.add(res["statement_id"])
 
+    def saw_fact(self, res: dict) -> None:
+        self.facts.add(res["fact_id"])
+
+    def saw_clocks(self, rows) -> None:
+        self.clocks.update(r["clock_id"] for r in rows)
+
+    def saw_contradictions(self, rows) -> None:
+        self.contradictions.update(r["d_id"] for r in rows)
+
     def unread(self, con, sources) -> list:
         out = []
         for s in sources:
@@ -102,6 +121,15 @@ class ReadLog:
             elif con.execute("SELECT 1 FROM statements WHERE statement_id = ?", (s,)).fetchone():
                 if s not in self.statements:
                     out.append(f"{s} (open it with open_statement)")
+            elif con.execute("SELECT 1 FROM facts WHERE fact_id = ?", (s,)).fetchone():
+                if s not in self.facts:
+                    out.append(f"{s} (open it with open_fact)")
+            elif con.execute("SELECT 1 FROM clocks WHERE clock_id = ?", (s,)).fetchone():
+                if s not in self.clocks:
+                    out.append(f"{s} (see it with clocks)")
+            elif con.execute("SELECT 1 FROM contradictions WHERE d_id = ?", (s,)).fetchone():
+                if s not in self.contradictions:
+                    out.append(f"{s} (see it with contradictions)")
         return out
 
 
@@ -116,10 +144,17 @@ def build_server(db_path: str) -> MCPServer:
     def run(fn):
         con = connect(db_path)
         try:
-            result = fn(con)
-            return {"case": info["title"], "schema_version": get_meta(con, "schema_version"), "result": result}
-        except ArepoError as e:
-            return {"case": info["title"], "error": str(e)}
+            try:
+                result = fn(con)
+                out = {"case": info["title"], "schema_version": get_meta(con, "schema_version"), "result": result}
+            except ArepoError as e:
+                if con.in_transaction:
+                    con.rollback()
+                out = {"case": info["title"], "error": str(e)}
+            line = _progress.behind(con)["line"]
+            if line:
+                out["record_behind"] = line
+            return out
         finally:
             con.close()
 
@@ -133,7 +168,10 @@ def build_server(db_path: str) -> MCPServer:
 
     @server.tool(description="Read one fact in full, with every source it cites and whether each source exists in the record.")
     def open_fact(fact_id: str) -> dict:
-        return run(lambda con: record.open_fact(con, fact_id))
+        out = run(lambda con: record.open_fact(con, fact_id))
+        if "result" in out:
+            log.saw_fact(out["result"])
+        return out
 
     @server.tool(description="Read a banked entry: a section (S6.13), a block inside it (S6.13/B2), a pinpoint (P6.13.2), or machine-read OCR text for a whole file (O0012) or one page (O0012.3). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
     def open_bank(bank_id: str, start_char: int = 0, max_chars: int = 20000) -> dict:
@@ -154,13 +192,24 @@ def build_server(db_path: str) -> MCPServer:
                  tier: Optional[str] = None, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
         return run(lambda con: record.timeline(con, date_from, date_to, category, tier, status, limit, offset))
 
-    @server.tool(description="Every live date in the record, as carried, with its source.")
-    def clocks() -> dict:
-        return run(record.clocks)
+    @server.tool(description="The live dates. With no filter: every clock in the record, as written, with its source and the day it falls due where its words name one plainly. With within_days (0 for today, 7 for the next 7 days, 21 for the three-week check): only the clocks falling due from today to then, nearest first, each in both of the case's time zones with the days to go.")
+    def clocks(within_days: Optional[int] = None) -> dict:
+        if within_days is None:
+            out = run(record.clocks)
+            if "result" in out:
+                log.saw_clocks(out["result"])
+            return out
+        out = run(lambda con: _clocks.upcoming(con, within_days))
+        if "result" in out:
+            log.saw_clocks(out["result"]["clocks"])
+        return out
 
-    @server.tool(description="Things in the record that don't agree, with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
+    @server.tool(description="Things in the record that don't agree (contradictions, also called divergences or D-items), with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
     def contradictions(status: Optional[str] = None) -> dict:
-        return run(lambda con: record.contradictions(con, status))
+        out = run(lambda con: record.contradictions(con, status))
+        if "result" in out:
+            log.saw_contradictions(out["result"])
+        return out
 
     @server.tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD).")
     def correspondence(date_from: Optional[str] = None, date_to: Optional[str] = None) -> dict:
@@ -192,16 +241,50 @@ def build_server(db_path: str) -> MCPServer:
             return record.propose_fact(con, date_text=date_text, title=title, body=body, sources=sources, proposed_by=proposed_by, tier=tier)
         return run(_p)
 
+    def _proposal(fn, sources):
+        def _p(con):
+            unread = log.unread(con, sources or [])
+            if unread:
+                raise ArepoError("Read these in full before proposing from them: " + "; ".join(unread) + ". Nothing was proposed.")
+            return fn(con)
+        return run(_p)
+
+    @server.tool(description="Suggest a new clock: a live date such as a deadline, a hearing or a response due. It does not go into the record: a person ticks it in or out. label: what falls due, and for whom. due_date: YYYY-MM-DD, the day in the case's first time zone (Pacific for a California case). due_time: HH:MM on the 24-hour clock, if there is one. rule: how it's counted, if it's counted (e.g. '30 days after service by mail, plus 5'). due_text: the date as the source words it, if you want it kept (it must name the same day). sources: what it rests on in the record, read first: a page stamp, banked entry, letter, fact, settled statement, or another clock it's counted from.")
+    def propose_clock(label: str, due_date: str, sources: list[str], proposed_by: str, due_time: Optional[str] = None,
+                      rule: Optional[str] = None, due_text: Optional[str] = None) -> dict:
+        return _proposal(lambda con: _proposals.propose_clock(con, label=label, due_date=due_date, sources=sources, proposed_by=proposed_by,
+                                                              due_time=due_time, rule=rule, due_text=due_text), sources)
+
+    @server.tool(description="Suggest a new row in the register of letters, emails and messages in and out. It does not go into the record: a person ticks it in or out. date: YYYY-MM-DD. channel: email, letter, text, portal and so on. parties: who it was from and to ('Andy → opposing counsel'). content: what it is, in a line. status: sent, received, or as the case uses. sources: the letter itself in the record (its page stamps, once taken in), or what records it; read first.")
+    def propose_letter(date: str, channel: str, parties: str, content: str, status: str, sources: list[str], proposed_by: str) -> dict:
+        return _proposal(lambda con: _proposals.propose_letter(con, date=date, channel=channel, parties=parties, content=content, status=status,
+                                                               sources=sources, proposed_by=proposed_by), sources)
+
+    @server.tool(description="Suggest a new contradiction (a divergence: two things in the record that don't agree). It does not go into the record: a person ticks it in or out. title: what doesn't agree, in a line. evidence: the two sides, each with where it is. why: why it matters. sources: at least two things in the record, one for each side (page stamps, banked entries, letters, facts, statements), each read first. Say what's on the page; the analysis goes on the workbench.")
+    def propose_contradiction(title: str, evidence: str, why: str, sources: list[str], proposed_by: str) -> dict:
+        return _proposal(lambda con: _proposals.propose_contradiction(con, title=title, evidence=evidence, why=why, sources=sources,
+                                                                      proposed_by=proposed_by), sources)
+
     @server.tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
     def list_open_items(status: str = "open") -> dict:
         return run(lambda con: record.open_items(con, status))
 
-    @server.tool(description="List proposals and their status: pending, accepted or rejected.")
-    def list_proposals(status: str = "pending") -> dict:
+    @server.tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter or contradiction (all kinds if left out).")
+    def list_proposals(status: str = "pending", kind: Optional[str] = None) -> dict:
         def _l(con):
             return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
-                    for r in con.execute("SELECT * FROM proposals WHERE status = ? ORDER BY proposed_at", (status,))]
+                    for r in con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
+                                         (status, kind, kind))]
         return run(_l)
+
+    @server.tool(description="The progress update since last time: what entered the record, what's waiting (the tray and proposals for a tick), which fronts moved, which workbench items are new, changed or stalled, and the clocks coming up in both time zones. Call it at the start of every chat and when the person says 'progress'; it moves the bookmark to now, so the next one starts here (mark=False to look without moving it). given_to: the person it's for. Memories are counted, never listed unless include_memories=True.")
+    def progress(given_to: str, mark: bool = True, clock_days: int = 21, stalled_days: int = 21, include_memories: bool = False) -> dict:
+        return run(lambda con: _progress.progress(con, who=given_to, mark=mark, clock_days=clock_days, stalled_days=stalled_days,
+                                                  include_memories=include_memories))
+
+    @server.tool(description="The open register (the 'open' command) and its one-line footer, counted from the record now: arrivals not taken in, papers drafted and not sent (add the mailbox's own drafts, which live outside the record), live defects (open contradictions), the next clock in both time zones, clocks inside fourteen days, and what's with the person (open items, marks waiting for their reading). States the state; never an instruction.")
+    def open_register() -> dict:
+        return run(lambda con: _progress.open_register(con))
 
     # ---------------------------------------------------------------------------------------------- the workbench
     @server.tool(description="The workbench review: front by front (what moved, what's stalled, what has no next step), anything new in the record since a lead, theory, front or evidence item last changed, stalled notes, notes with no next move, anything not on a front, likely duplicates, the top theories to work, and what's waiting on evidence wanted and the drafts. Call it at the start of every session. Memories are only listed with include_memories=True.")
@@ -297,6 +380,12 @@ def build_server(db_path: str) -> MCPServer:
     def add_document(file_path: str, filed_by: str, source: Optional[str] = None) -> dict:
         return run(lambda con: ik.add_document(con, file_path, who=filed_by, source=source))
 
+    @server.tool(description="Put anything that has arrived into the tray, as a PDF: a PDF or picture goes in as it is; an email (.eml) becomes a PDF of its headers and words, and each attachment goes in on its own; a saved web page (.html), text file (.txt, .md) or data file (.json, such as a read of the court's portal) becomes a PDF of itself; a recording goes in as its transcript (save the words as a text file in the case folder and pass transcript and transcribed_by). Made offline: nothing is fetched from the internet. The original is kept beside what's made. An office file (Word and the like) is refused: save it as a PDF first. file_path: a file in the case folder (a relative path is read from it). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
+    def add_arrival(file_path: str, filed_by: str, source: Optional[str] = None, transcript: Optional[str] = None,
+                    transcribed_by: Optional[str] = None) -> dict:
+        from .arrivals import arrive
+        return run(lambda con: arrive(con, file_path, who=filed_by, source=source, transcript=transcript, transcribed_by=transcribed_by))
+
     @server.tool(description="Start taking in a document from the tray (DOC0412): says what the file really is (its type from its own bytes, its fingerprint, size and pages) and gives each page its permanent stamp. Then work page by page: render_page, record_look, extract_page, page_done. filed_by: your name.")
     def intake_start(doc_id: str, filed_by: str) -> dict:
         return run(lambda con: ik.start(con, doc_id, who=filed_by))
@@ -319,6 +408,32 @@ def build_server(db_path: str) -> MCPServer:
     @server.tool(description="When two readings of a load-bearing mark differ: after comparing it with another instance of the same mark elsewhere in the record (the third source), say which reading stands (keep: primary or independent) and how it was resolved. The other reading is marked withdrawn. filed_by: your name.")
     def resolve_mark(stamp: str, keep: str, how: str, filed_by: str) -> dict:
         return run(lambda con: ik.resolve_mark(con, stamp, who=filed_by, keep=keep, how=how))
+
+    @server.tool(description="The third source, step one: when two readings of a load-bearing mark differ, list pages elsewhere in the record whose looks record the same kind of mark (a signature, stamp, handwriting, tick, circled token or redaction), same document first, then pages whose file the record holds.")
+    def mark_candidates(stamp: str) -> dict:
+        from .marks import candidates
+        return run(lambda con: candidates(con, stamp))
+
+    @server.tool(description="The third source, step two: measure the contested mark on stamp (its latest close-up) against another instance of the same mark on other_stamp. With no other_box, the other page comes back small so you can find the mark; then call again with other_box=[left, top, right, bottom] (shares of the page). Returns the other close-up and the measurement: each mark's ink box, shape and ink count, and the best overlap of the two shapes scaled to one size (a reused image overlaps near 1.0 with ink counts alike; two executions by one hand overlap far less). A measurement, not a view: the person decides, then resolve_mark records it. filed_by: your name.")
+    def compare_marks(stamp: str, other_stamp: str, filed_by: str, other_box: Optional[list[float]] = None) -> list:
+        from .marks import compare
+        holder = {}
+
+        def _c(con):
+            res = compare(con, stamp, other_stamp, who=filed_by, other_box=other_box)
+            holder["image"] = res.pop("image")
+            return res
+        out = run(_c)
+        if "image" not in holder:
+            return [out]
+        import io as _io
+        buf = _io.BytesIO()
+        im = holder["image"].convert("RGB")
+        if max(im.size) > 2000:
+            k = 2000 / max(im.size)
+            im = im.resize((int(im.size[0] * k), int(im.size[1] * k)))
+        im.save(buf, "JPEG", quality=88)
+        return [out, Image(data=buf.getvalue(), format="jpeg")]
 
     @server.tool(description="Read a page's machine text, only after its look (and the reading of any contested mark): its text layer and Tesseract on the picture, banked as machine-read text (a finding aid; the page is the evidence). Returns the text. filed_by: your name.")
     def extract_page(stamp: str, filed_by: str) -> dict:

@@ -69,7 +69,8 @@ class Corpus:
 
 
 def _since_items(con, since: str) -> list:
-    """Things added to the record after a moment: facts ticked, statements settled, documents, banked words."""
+    """Things added to the record after a moment: facts ticked, statements settled, documents, letters, contradictions and
+    clocks ticked in, banked words."""
     out = []
     for f in con.execute("SELECT fact_id, title, body, created_at FROM facts WHERE status = 'approved' AND created_at > ?", (since,)):
         anchors = {f["fact_id"]} | {r[0] for r in con.execute("SELECT target_id FROM fact_sources WHERE fact_id = ? AND target_id IS NOT NULL", (f["fact_id"],))}
@@ -82,6 +83,13 @@ def _since_items(con, since: str) -> list:
         stamps = {r[0] for r in con.execute("SELECT stamp FROM pages WHERE doc_id = ?", (d["doc_id"],))}
         out.append({"id": d["doc_id"], "what": "document", "at": d["added_at"], "title": d["file_name"],
                     "text": f"{d['file_name']} {d['source_location'] or ''}", "anchors": {d["doc_id"]} | stamps})
+    for what, sql in (("letter", "SELECT corr_id AS id, added_at, parties AS title, coalesce(content, '') AS text FROM correspondence WHERE added_at > ?"),
+                      ("contradiction", "SELECT d_id AS id, added_at, title, coalesce(evidence, '') || ' ' || coalesce(why, '') AS text FROM contradictions WHERE added_at > ?"),
+                      ("clock", "SELECT clock_id AS id, added_at, label AS title, coalesce(due_text, '') AS text FROM clocks WHERE added_at > ?")):
+        for r in con.execute(sql, (since,)):
+            anchors = {r["id"]} | {t[0] for t in con.execute("SELECT target_id FROM row_sources WHERE row_id = ?", (r["id"],))}
+            anchors |= {t[0] for t in con.execute("SELECT p.doc_id FROM pages p JOIN row_sources s ON s.target_id = p.stamp WHERE s.row_id = ?", (r["id"],))}
+            out.append({"id": r["id"], "what": what, "at": r["added_at"], "title": r["title"], "text": f"{r['title']} {r['text']}", "anchors": anchors})
     for b in con.execute("SELECT bank_id, kind, title, text, parent_id, added_at FROM bank WHERE added_at > ? AND kind != 'section'", (since,)):
         pages = con.execute("SELECT stamp, doc_id FROM pages WHERE bank_id = ?", (b["bank_id"],)).fetchall()
         anchors = {b["bank_id"], b["parent_id"]} - {None}

@@ -8,8 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "5"
-MIGRATES_FROM = ("2", "3", "4")   # versions 'arepo migrate' brings up to date in place
+SCHEMA_VERSION = "6"
+MIGRATES_FROM = ("2", "3", "4", "5")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -142,9 +142,15 @@ def _add_column(con, table: str, column: str, decl: str = "TEXT") -> bool:
     return True
 
 
-# Columns a look at a page gained in schema 5 (intake). They're added before schema.sql runs, because its triggers name them.
-PAGE_REVIEW_COLUMNS = (("intake_doc", "TEXT REFERENCES documents(doc_id)"), ("mark_reader_primary", "TEXT"),
-                       ("mark_reader_independent", "TEXT"), ("mark_load_bearing", "TEXT"))
+# Columns added to existing tables in later versions. They're added before schema.sql runs, because its triggers name them:
+# a look at a page gained who read its mark and whether it bears weight in schema 5 (intake); clocks, letters and
+# contradictions gained who ticked each in, when and from which proposal in schema 6, and clocks the day they fall due.
+EARLY_COLUMNS = (("page_reviews", "intake_doc", "TEXT REFERENCES documents(doc_id)"), ("page_reviews", "mark_reader_primary", "TEXT"),
+                 ("page_reviews", "mark_reader_independent", "TEXT"), ("page_reviews", "mark_load_bearing", "TEXT"),
+                 ("clocks", "due_date", "TEXT"), ("clocks", "due_time", "TEXT"), ("clocks", "added_at", "TEXT"), ("clocks", "added_by", "TEXT"),
+                 ("clocks", "from_proposal", "TEXT"), ("correspondence", "added_at", "TEXT"), ("correspondence", "added_by", "TEXT"),
+                 ("correspondence", "from_proposal", "TEXT"), ("contradictions", "added_at", "TEXT"),
+                 ("contradictions", "added_by", "TEXT"), ("contradictions", "from_proposal", "TEXT"))
 
 
 def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
@@ -181,7 +187,8 @@ def migrate(path: str, who: str = "arepo") -> str:
     goes wrong, the database is exactly as it was.
     2 to 3 records a fingerprint for every file the record knows the location of.
     3 to 4 adds the workbench (working notes) and settled statements.
-    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake."""
+    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake.
+    5 to 6 lets new clocks, letters and contradictions be proposed and ticked in, and works out each clock's due day."""
     con = connect(path, check_version=False)
     counts = {}
     try:
@@ -197,13 +204,15 @@ def migrate(path: str, who: str = "arepo") -> str:
         con.execute("PRAGMA foreign_keys = OFF")   # only possible outside a transaction; the check below proves nothing broke
         # Adds any table, trigger or index that's missing, inside the same transaction as everything below, so a refusal
         # leaves nothing behind. Everything already there is left exactly as it is.
-        have = {r[1] for r in con.execute("PRAGMA table_info(page_reviews)")}
-        columns = "".join(f"ALTER TABLE page_reviews ADD COLUMN {c} {decl};\n" for c, decl in PAGE_REVIEW_COLUMNS if c not in have)
+        have = {t: {r[1] for r in con.execute(f"PRAGMA table_info({t})")} for t in {t for t, _, _ in EARLY_COLUMNS}}
+        columns = "".join(f"ALTER TABLE {t} ADD COLUMN {c} {decl};\n" for t, c, decl in EARLY_COLUMNS if c not in have[t])
         con.executescript("BEGIN IMMEDIATE;\n" + columns + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         if v == "2":
             counts = _fingerprint_held(con)
         _allow_statement_sources(con)
         _lanes_and_next_moves(con)
+        from .clocks import fill_due_dates
+        counts.update(fill_due_dates(con))
         after = _broken_links(con)
         if after:
             raise ArepoError(f"Bringing {path} up to date would leave {after}. Nothing was changed.")
@@ -217,9 +226,14 @@ def migrate(path: str, who: str = "arepo") -> str:
         con.execute("PRAGMA foreign_keys = ON")
         con.close()
     msg = f"Brought {path} up to version {SCHEMA_VERSION}."
-    if counts:
-        msg += " Files fingerprinted where they sit now: " + "; ".join(f"{n} {k}" for k, n in counts.items()) + "."
-    return msg + " The workbench, the fronts, evidence wanted, and drafts and filings are ready."
+    files = {k: n for k, n in counts.items() if not k.startswith("clocks")}
+    if files:
+        msg += " Files fingerprinted where they sit now: " + "; ".join(f"{n} {k}" for k, n in files.items()) + "."
+    dated = {k: n for k, n in counts.items() if k.startswith("clocks")}
+    if dated:
+        msg += " Due days: " + "; ".join(f"{n} {k}" for k, n in dated.items()) + " (their words are kept as written)."
+    return msg + (" The workbench, the fronts, evidence wanted, drafts and filings, and proposals for new clocks, letters and "
+                  "contradictions are ready.")
 
 
 def backup(src: str, dst: str) -> str:

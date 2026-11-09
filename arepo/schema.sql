@@ -1,4 +1,4 @@
--- Arepo case database, schema version 5. One database file holds one case.
+-- Arepo case database, schema version 6. One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
@@ -6,6 +6,8 @@
 -- Version 5 adds the lanes beside the workbench: fronts (strategy), evidence wanted, and drafts and filings, each with
 -- every version kept; a next move on every note and a 'merged' state for duplicates; when banked text was added; and
 -- intake: a new document taken in page by page, eyes first, with the order held by the database.
+-- Version 6 lets new clocks, letters and contradictions be proposed and ticked in like facts: who ticked each one in, when
+-- and from which proposal, what each rests on in the record, and the day a clock falls due, worked out from its words.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -206,34 +208,86 @@ CREATE TABLE IF NOT EXISTS fact_sources (
 );
 CREATE INDEX IF NOT EXISTS fact_sources_fact ON fact_sources(fact_id);
 
+-- Letters, contradictions and clocks come from the old record at import, or (schema 6) from a proposal a person ticked in.
+-- A row ticked in carries who ticked it, when and from which proposal; what it rests on is in row_sources; and it is kept
+-- as written (the triggers below).
 CREATE TABLE IF NOT EXISTS correspondence (
-  corr_id    TEXT PRIMARY KEY,             -- 'C1', 'C2', ...
-  date_text  TEXT,
-  channel    TEXT,
-  parties    TEXT,
-  content    TEXT,
-  status     TEXT,
-  bank_ref   TEXT,
-  legacy_ref TEXT
+  corr_id       TEXT PRIMARY KEY,          -- 'C1', 'C2', ...
+  date_text     TEXT,
+  channel       TEXT,
+  parties       TEXT,
+  content       TEXT,
+  status        TEXT,
+  bank_ref      TEXT,
+  legacy_ref    TEXT,
+  added_at      TEXT,                      -- when it was ticked in (NULL: carried over from the old record)
+  added_by      TEXT,                      -- who ticked it in
+  from_proposal TEXT                       -- the proposal it came from
 );
 
 CREATE TABLE IF NOT EXISTS contradictions (
-  d_id       TEXT PRIMARY KEY,             -- 'D1', 'D2', ...
-  title      TEXT NOT NULL,
-  evidence   TEXT,
-  why        TEXT,
-  status     TEXT,                         -- open | closed | resolved | reconciled | other words as written
-  legacy_ref TEXT
+  d_id          TEXT PRIMARY KEY,          -- 'D1', 'D2', ...
+  title         TEXT NOT NULL,
+  evidence      TEXT,
+  why           TEXT,
+  status        TEXT,                      -- open | closed | resolved | reconciled | other words as written
+  legacy_ref    TEXT,
+  added_at      TEXT,
+  added_by      TEXT,
+  from_proposal TEXT
 );
 
 CREATE TABLE IF NOT EXISTS clocks (
   clock_id        TEXT PRIMARY KEY,
   label           TEXT NOT NULL,
-  due_text        TEXT,
-  due_second_zone TEXT,
+  due_text        TEXT,                    -- the date as written (in the case's first time zone)
+  due_second_zone TEXT,                    -- the same moment in the case's second time zone, as written or worked out
   source_status   TEXT,
-  legacy_ref      TEXT
+  legacy_ref      TEXT,
+  due_date        TEXT,                    -- the day it falls due (YYYY-MM-DD), worked out from its words only when they're plain
+  due_time        TEXT,                    -- the time it falls due (HH:MM, 24-hour, first zone), when its words give one
+  added_at        TEXT,
+  added_by        TEXT,
+  from_proposal   TEXT
 );
+
+-- A clock, letter or contradiction ticked in from a proposal is kept as written: a change is a new proposal, and nothing is
+-- removed. Writing a row over another with the same number is refused for every row, old or new.
+CREATE TRIGGER IF NOT EXISTS clocks_ticked_kept BEFORE UPDATE ON clocks WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A clock ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS clocks_ticked_no_delete BEFORE DELETE ON clocks WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A clock ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS clocks_no_replace BEFORE INSERT ON clocks WHEN EXISTS (SELECT 1 FROM clocks WHERE clock_id = NEW.clock_id)
+BEGIN SELECT RAISE(ABORT, 'There is already a clock with that number; a new clock takes the next number.'); END;
+CREATE TRIGGER IF NOT EXISTS correspondence_ticked_kept BEFORE UPDATE ON correspondence WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A letter ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS correspondence_ticked_no_delete BEFORE DELETE ON correspondence WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A letter ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS correspondence_no_replace BEFORE INSERT ON correspondence WHEN EXISTS (SELECT 1 FROM correspondence WHERE corr_id = NEW.corr_id)
+BEGIN SELECT RAISE(ABORT, 'There is already a letter with that number; a new letter takes the next number.'); END;
+CREATE TRIGGER IF NOT EXISTS contradictions_ticked_kept BEFORE UPDATE ON contradictions WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A contradiction ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS contradictions_ticked_no_delete BEFORE DELETE ON contradictions WHEN OLD.from_proposal IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'A contradiction ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS contradictions_no_replace BEFORE INSERT ON contradictions WHEN EXISTS (SELECT 1 FROM contradictions WHERE d_id = NEW.d_id)
+BEGIN SELECT RAISE(ABORT, 'There is already a contradiction with that number; a new one takes the next number.'); END;
+
+-- What a clock, letter or contradiction ticked in from a proposal rests on: a page stamp, banked entry, letter, fact,
+-- settled statement, clock or contradiction in the record. Kept as made.
+CREATE TABLE IF NOT EXISTS row_sources (
+  row_id    TEXT NOT NULL,                  -- the clock (K20), letter (C102) or contradiction (D75)
+  target_id TEXT NOT NULL,                  -- what it rests on
+  ref_kind  TEXT NOT NULL,                  -- page | bank_section | bank_pinpoint | correspondence | fact | statement | clock | contradiction
+  PRIMARY KEY (row_id, target_id)
+);
+CREATE INDEX IF NOT EXISTS row_sources_target ON row_sources(target_id);
+CREATE TRIGGER IF NOT EXISTS row_sources_no_update BEFORE UPDATE ON row_sources
+BEGIN SELECT RAISE(ABORT, 'What a row ticked in rests on is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS row_sources_no_delete BEFORE DELETE ON row_sources
+BEGIN SELECT RAISE(ABORT, 'What a row ticked in rests on is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS row_sources_no_replace BEFORE INSERT ON row_sources
+WHEN EXISTS (SELECT 1 FROM row_sources WHERE row_id = NEW.row_id AND target_id = NEW.target_id)
+BEGIN SELECT RAISE(ABORT, 'What a row ticked in rests on is kept as made.'); END;
 
 -- Parts of the old timeline kept word for word. converted_to names the table its rows now live in, if any;
 -- converted sections stay for reference but are left out of search so results aren't doubled.
@@ -272,7 +326,7 @@ CREATE TABLE IF NOT EXISTS fact_issues (
 -- Everything a model or a person suggests. None of it is part of the record until ticked.
 CREATE TABLE IF NOT EXISTS proposals (
   proposal_id   TEXT PRIMARY KEY,
-  kind          TEXT NOT NULL,              -- 'fact' for now
+  kind          TEXT NOT NULL,              -- fact | clock | letter | contradiction
   payload_json  TEXT NOT NULL,
   proposed_by   TEXT NOT NULL,
   proposed_at   TEXT NOT NULL,

@@ -292,3 +292,39 @@ Stage D, the move into Hermes, once question 2 (the off-the-record wall) is answ
 - 20: the text-message search method stays in the tooling notes.
 - 23: a new Handoff skill for every Hermes profile: one self-contained Markdown file, picked up by the next chat without copying or pasting; record numbers for anything already in Arepo, word for word for the rest.
 - 15, checked: the Distill return Andy pointed to in Downloads is byte for byte the copy already in the case folder. The missing triage file isn't in Downloads either.
+
+## Sitting 7: stage D, the code — 10 November 2026
+
+**Andy's answer**
+- BUILD41 is final (asked again in this sitting, because nobody had recorded him saying it). The rebuild in stage E uses it.
+
+**What changed** (the code half of stage D: everything that changes the database goes in before the rebuild)
+- **New clocks, letters and contradictions come in like facts** (call 14). The AI proposes one; it must rest on something already in the record, read first (a contradiction on two things, one for each side; a working note or a lane is never a source). You tick it in or out from the command line, as with facts. Once ticked in it's kept as written: the database refuses any change or removal, and the check goes red if it's changed outside Arepo or if what it rests on goes missing. The database is now version 6; `arepo migrate` brings a version 5 one up to date in place.
+- **Every clock has a day, when its words name one plainly.** The words stay as written; the day (and time) is worked out from them only when they name one day (a weekday, if given, must agree), and left empty otherwise, never guessed. Every clock can be shown in both time zones: a time converts exactly; a date alone shows when that day ends in Brisbane. `clocks` with a number of days lists what's coming, nearest first, with the days to go.
+- **"record behind:"** (call 19): every answer the plug gives carries it whenever something is waiting: documents in the tray, and proposals waiting for your tick.
+- **The progress update** (call 19): what entered the record since last time, what's waiting, which fronts moved, what's new, changed or stalled on the workbench, and the clocks coming up. Giving it moves a bookmark. The log, not the clock, decides what's new, so nothing slips through when two things happen in the same second. Memories are counted, never listed unless asked.
+- **The open register and its footer**: the old "open" command, counted from the record: arrivals not taken in, papers drafted and not sent, live defects (open contradictions), the next clock in both zones, and what's with you. Empty parts drop out, so a clean record says "open: none". The mailbox's own drafts are added by Hermes, since they live outside the record.
+- **Arrivals that aren't PDFs** (stage D item 4): an email goes in the tray as a PDF of its headers and words, with each attachment on its own; a web page, text file or data file (a read of the court's portal) as a PDF of itself; a recording as its transcript, naming the recording and its fingerprint. Made offline: anything an email or page would fetch from the internet (a tracking picture, a script) is left out and named, so nobody learns it was opened. The original is kept beside what's made, and the log records both fingerprints. Word files are still refused (question 7).
+- **The third source** (stage D item 5): when two readings of a mark that matters disagree, Arepo lists other pages with the same kind of mark, makes a close-up of the one you pick, and measures the two the intake module's way: ink boxes, shapes, ink counts, and how well the two shapes overlap once scaled to one size. A measurement, not a view; you decide which reading stands.
+- **Pillow**, the picture library intake has always used, was only installed because a test tool brought it along. It's now listed as Arepo's own requirement.
+
+**Design choices made** (technical, recorded here as the handoff asks)
+- A ticked-in clock, letter or contradiction can't be changed, only added to; see question 24.
+- A contradiction needs two sources. One side not yet in the record is a lead for the workbench, not a contradiction.
+- Arrivals are made into PDFs by LibreOffice first, then Chrome, then wkhtmltopdf: headless Chrome wouldn't run in the build workspace, and LibreOffice is going on Sonic anyway for the pleading generator.
+- Every plug answer carries "record behind" rather than asking Hermes to call a tool every reply: a few small counts per answer instead of an extra turn.
+
+**What works**
+- 116 tests pass (22 new: proposals and clock dates 10, keeping up 4, arrivals 5, the third source 3).
+- A version 5 database built from the schema version 5 shipped comes up to version 6 with its clocks dated, and takes new proposals with the check clean.
+- Nothing was run on case data, and Sonic still runs the old code (version 3). It's updated by bundle in stage F.
+
+**Found along the way**
+- A fact ticked in has no fingerprint in the log, so the check can't prove a ticked fact was left unchanged (the new clocks, letters and contradictions have one). For review round 4.
+- Clocks, letters and contradictions carried over from the old record have no way to change through Arepo at all (a vacated hearing would stay on the list). Question 24.
+
+**Next**
+The Hermes half of stage D: the SOUL, the skills, memory, permissions, the WebUI, connectors, the changelog and cost tracking, each change on Sonic after a dated backup. It needs folder access on Sonic.
+
+**Andy to decide** (3 to 8 above are still open)
+24. Let Hermes propose changes to a clock, letter or contradiction already in the record (a hearing vacated or moved, a divergence resolved), for your tick, each change kept beside the original? Without it, a vacated hearing stays a live clock, and the footer's next clock can be wrong. It changes the database, so it goes in before the rebuild. My pick: yes.

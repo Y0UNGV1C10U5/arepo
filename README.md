@@ -18,6 +18,10 @@ A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English 
 - Moving the old timeline in: next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, the held vs not-held ledger into evidence wanted, all word for word.
 - Intake: a new document taken in page by page. Each page gets its stamp and is looked at as a picture before its words are read; the database refuses machine text before the look. A mark that decides something is read from a close-up first. The words are banked as machine-read text, and once every page is done the document joins the record with a list of the open work it may bear on, ready for facts to be proposed for your tick.
 - Settled statements: a person's own account, settled by them from a memory or observation note, in their words as of that day. Part of the record; a fact tagged testimony can stand on one.
+- New clocks, letters and contradictions proposed and ticked in like facts, each resting on what's in the record and kept as written once ticked in. Every clock's day is worked out from its words when they name one plainly, and shown in both of the case's time zones.
+- Keeping up: "record behind:" (what's waiting in the tray and for a tick, on every plug result), the progress update since last time (with a bookmark the log keeps), and the open register with its one-line footer.
+- Arrivals that aren't PDFs: an email and its attachments, a web page, a text or data file, or a recording's transcript, made into PDFs offline and put in the tray, with the originals kept.
+- The third source for a contested mark: another instance found elsewhere in the record and the two measured (ink boxes, shapes, ink counts, best overlap), for a person to decide.
 - The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts, keep the workbench and its lanes, and take in new documents page by page, eyes first. It can't make or change a fact.
 - Tick proposals in or out, and settle statements, from the command line.
 
@@ -31,7 +35,7 @@ pip install -e .
 
 To run the tests as well: `pip install -e ".[dev]"`, then `pytest`.
 
-Intake and confirming files by content also need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract installed on the computer; they run beside Arepo as separate programs. On Ubuntu: `sudo apt install poppler-utils tesseract-ocr`.
+Intake and confirming files by content also need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract installed on the computer; they run beside Arepo as separate programs. On Ubuntu: `sudo apt install poppler-utils tesseract-ocr`. Making arrivals that aren't PDFs into PDFs needs one of LibreOffice (`sudo apt install libreoffice-writer`), Chrome or Chromium, or wkhtmltopdf.
 
 ## Commands
 
@@ -77,9 +81,15 @@ arepo intake-done --db CASE.db DOC0412 --who "Hermes"              # finish: it 
 arepo drafts-seed --db CASE.db --plan plan.csv --who "Andy" [--dry-run]   # record the plan once a person has filled it in
 arepo settle --db CASE.db N12 --who "Andy" [--text "..."] [--replaces ST2]   # settle your own account into the record
 arepo setting --db CASE.db --name notes_filing --value "file and tell" --who "Andy"   # or "ask first"
-arepo proposals --db CASE.db                  # what's waiting for a tick
+arepo proposals --db CASE.db [--kind clock]   # what's waiting for a tick: facts, clocks, letters, contradictions
 arepo accept --db CASE.db PR-xxxxxxxxxx --who "Andy"
 arepo reject --db CASE.db PR-xxxxxxxxxx --who "Andy" --note "why"
+arepo clocks --db CASE.db [--within 21]       # the clocks as written, or those due in the next N days, in both time zones
+arepo progress --db CASE.db --who "Andy" [--no-mark]   # what's moved since the last update; moves the bookmark
+arepo register --db CASE.db                   # the open register and its footer
+arepo arrive --db CASE.db --file PATH --who "Andy" [--source "..."] [--transcript T --transcribed-by "..."]   # anything into the tray as a PDF
+arepo mark-candidates --db CASE.db HILL001010  # the third source: other pages with the same kind of mark
+arepo mark-compare --db CASE.db HILL001010 --with HILL000456 [--box 0.1,0.5,0.5,0.7] --who "Hermes"   # measure the two marks
 arepo plug --db CASE.db                       # start the plug for an AI agent
 ```
 

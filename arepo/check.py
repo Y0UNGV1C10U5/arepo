@@ -12,11 +12,12 @@ SECT = re.compile(r"(6\.\d+[A-Za-z]?(?:\.\d+)?)")
 
 
 def _corr_resolution(con: sqlite3.Connection):
-    """(resolved, register_only, unresolved_rows) for the correspondence register's bank references."""
+    """(resolved, register_only, unresolved_rows) for the bank references of the letters carried over from the old record.
+    A letter ticked in from a proposal is checked with what it rests on instead (the check after this one)."""
     bank = {r[0] for r in con.execute("SELECT bank_id FROM bank")}
     resolved = register_only = 0
     unresolved = []
-    for row in con.execute("SELECT corr_id, bank_ref FROM correspondence"):
+    for row in con.execute("SELECT corr_id, bank_ref FROM correspondence WHERE from_proposal IS NULL"):
         ref = (row["bank_ref"] or "").strip()
         labels = SECT.findall(ref)
         if not labels or "register-only" in ref or ref.startswith("ledger-only"):
@@ -263,14 +264,28 @@ def run_check(con: sqlite3.Connection, files: bool = True):
 
     # 5. correspondence references that name a banked entry which doesn't exist
     c_ok, c_reg, c_bad = _corr_resolution(con)
-    n_corr = q("SELECT count(*) FROM correspondence")
+    n_corr = q("SELECT count(*) FROM correspondence WHERE from_proposal IS NULL")
     if c_bad:
         blocking += len(c_bad)
         say(f"  ✗ {len(c_bad)} correspondence rows point at banked entries that don't exist. First ones:")
         for cid, ref, missing in c_bad[:8]:
             say(f"      {cid} says {ref} (missing: {', '.join(missing)})")
     else:
-        say(f"  ✓ Every correspondence row that points at banked text lands on a real entry ({c_ok} of {n_corr}; the other {c_reg} are in the register only).")
+        say(f"  ✓ Every correspondence row carried over that points at banked text lands on a real entry ({c_ok} of {n_corr}; the other {c_reg} are in the register only).")
+
+    # 5b. clocks, letters and contradictions ticked in from proposals: each as written, resting on what the log says, and each
+    #     of those still in the record.
+    from .proposals import ticked_rows
+    ticked_bad, ticked = ticked_rows(con)
+    reported["ticked_in"] = ticked
+    reported["ticked_in_altered"] = len(ticked_bad)
+    n_ticked = sum(ticked.values())
+    if ticked_bad:
+        blocking += len(ticked_bad)
+        say(f"  ✗ {len(ticked_bad)} clocks, letters or contradictions ticked in from proposals don't match what the log recorded, or rest on "
+            f"something that isn't in the record: {', '.join(ticked_bad[:12])}{' …' if len(ticked_bad) > 12 else ''}.")
+    else:
+        say(f"  ✓ Every clock, letter and contradiction ticked in from a proposal ({n_ticked}) is as written and rests on things in the record.")
 
     # 6. banked letters nobody lists in the register (the case names the banked section that holds its letters)
     settings = json.loads(con.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
@@ -431,7 +446,11 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     open_d = q("SELECT count(*) FROM contradictions WHERE status = 'open'")
     say(f"  • {open_d} contradictions are open.")
     pending = q("SELECT count(*) FROM proposals WHERE status = 'pending'")
-    say(f"  • {pending} proposals are waiting for a tick.")
+    by_kind = Counter(r[0] for r in con.execute("SELECT kind FROM proposals WHERE status = 'pending'"))
+    reported["proposals_waiting"] = dict(by_kind)
+    say(f"  • {pending} proposals are waiting for a tick" + (" (" + ", ".join(f"{v} {k}{'s' if v != 1 else ''}" for k, v in sorted(by_kind.items())) + ")" if pending else "") + ".")
+    if n_ticked:
+        say("  • Ticked in from proposals: " + ", ".join(f"{v} {k}{'s' if v != 1 else ''}" for k, v in ticked.items() if v) + ".")
     received = q("SELECT count(*) FROM documents WHERE status = 'received'")
     reported["documents_received_not_looked_at"] = received
     if received:

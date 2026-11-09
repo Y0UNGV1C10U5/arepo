@@ -180,16 +180,27 @@ def cmd_open(a):
 
 def cmd_proposals(a):
     con = connect(a.db)
-    rows = con.execute("SELECT * FROM proposals WHERE status = ? ORDER BY proposed_at", (a.status,)).fetchall()
+    rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
+                       (a.status, a.kind, a.kind)).fetchall()
     if not rows:
-        print(f"No {a.status} proposals.")
+        print(f"No {a.status} proposals" + (f" for a {a.kind}." if a.kind else "."))
         return 0
     for r in rows:
         p = json.loads(r["payload_json"])
-        print(f"{r['proposal_id']}  {r['proposed_at']}  by {r['proposed_by']}")
-        print(f"    {p.get('date_text', '')} — {p.get('title', '')}")
+        print(f"{r['proposal_id']}  [{r['kind']}]  {r['proposed_at']}  by {r['proposed_by']}")
+        if r["kind"] == "clock":
+            print(f"    due {p.get('due_date')}{' ' + p['due_time'] if p.get('due_time') else ''} — {p.get('label', '')}"
+                  + (f" (counted: {p['rule']})" if p.get("rule") else ""))
+        elif r["kind"] == "letter":
+            print(f"    {p.get('date')} {p.get('channel')}, {p.get('parties')}: {p.get('content')} [{p.get('status')}]")
+        elif r["kind"] == "contradiction":
+            print(f"    {p.get('title')}")
+            print(f"    sides: {p.get('evidence')}")
+        else:
+            print(f"    {p.get('date_text', '')} — {p.get('title', '')}")
         if p.get("sources"):
-            print(f"    cites: {', '.join(p['sources'])}")
+            print(f"    rests on: {', '.join(p['sources'])}")
+    print("(Nothing here is in the record until you tick it: 'arepo accept PR-… --who NAME', or 'arepo reject PR-… --who NAME --note why'.)")
     return 0
 
 
@@ -442,6 +453,17 @@ def cmd_intake_add(a):
     return 0
 
 
+def cmd_arrive(a):
+    from .arrivals import arrive
+    res = arrive(connect(a.db), os.path.abspath(os.path.expanduser(a.file)), who=a.who, source=a.source,
+                 transcript=os.path.abspath(os.path.expanduser(a.transcript)) if a.transcript else None, transcribed_by=a.transcribed_by,
+                 allow_outside=True)
+    for m in res["made"]:
+        print(f"Made {m['file']} from {m['from']} (with {m['made_by']}).")
+    print(res["message"])
+    return 0
+
+
 def cmd_intake_start(a):
     from .intake import start
     res = start(connect(a.db), a.doc_id, who=a.who)
@@ -474,6 +496,38 @@ def cmd_mark_read(a):
     return 0
 
 
+def cmd_mark_candidates(a):
+    from .marks import candidates
+    c = candidates(connect(a.db), a.stamp)
+    print(f"Other pages whose looks record a {', '.join(c['looking_for'])} like {c['stamp']}'s: {c['count']}")
+    for x in c["candidates"]:
+        print(f"  {x['stamp']}  {x['document'][:70]} page {x['page']}  [{x['marks_as_recorded']}]"
+              + (" (same document)" if x["same_document"] else "") + ("" if x["file_held"] else " (file not held)"))
+    return 0
+
+
+def cmd_mark_compare(a):
+    from .marks import compare
+    box = [float(x) for x in a.box.split(",")] if a.box else None
+    res = compare(connect(a.db), a.stamp, a.other, who=a.who, other_box=box)
+    res.pop("image", None)
+    if res.get("re_scan_tripped"):
+        print(res["re_scan_tripped"])
+    if "measurement" not in res:
+        print(f"The other page, shown small to find the mark: {res['picture']}. {res['next']}")
+        return 0
+    m = res["measurement"]
+    print(f"{a.stamp} (close-up {res['contested_close_up']}) against {a.other} (close-up {res['other_close_up']}):")
+    for side in ("contested", "other"):
+        x = m[side]
+        print(f"  {side}: ink box {x['width_px']} x {x['height_px']} px, shape {x['shape']}, {x['count']:,} ink pixels")
+    print(f"  best overlap {m['overlap_iou']} (shift {m['best_shift_px']}), ink counts {m['ink_count_ratio']}x apart, shapes {m['shape_ratio']}x apart")
+    print(res["what_the_rule_says"])
+    if res.get("low_resolution"):
+        print(res["low_resolution"])
+    return 0
+
+
 def cmd_intake_done(a):
     from .intake import finish
     res = finish(connect(a.db), a.doc_id, who=a.who)
@@ -482,6 +536,46 @@ def cmd_intake_done(a):
     for m in res["bears_on"]["matches"]:
         print(f"  may bear on {m['open_item']} ({m['is']}): {m['why']}")
     print(res["next"])
+    return 0
+
+
+def cmd_progress(a):
+    from .progress import progress, render_progress
+    con = connect(a.db)
+    p = progress(con, who=a.who, mark=not a.no_mark, clock_days=a.clock_days, stalled_days=a.stalled_days, include_memories=a.memories)
+    if a.json:
+        _print_json(p)
+    else:
+        print(render_progress(p))
+    return 0
+
+
+def cmd_register(a):
+    from .progress import open_register, render_register
+    r = open_register(connect(a.db), clock_days=a.clock_days)
+    if a.json:
+        _print_json(r)
+    else:
+        print(render_register(r))
+    return 0
+
+
+def cmd_clocks(a):
+    from .clocks import upcoming
+    from .record import clocks
+    con = connect(a.db)
+    if a.within is None:
+        for r in clocks(con):
+            print(f"{r['clock_id']:>5}  {r['label'][:70]}: {r['due_text'] or 'no date written'}"
+                  + (f" / {r['due_second_zone']}" if r["due_second_zone"] else "") + (f"  [due day {r['due_date']}]" if r["due_date"] else "  [no plain date]"))
+        return 0
+    u = upcoming(con, within_days=a.within)
+    print(f"Today is {u['today']} ({u['first_zone']}). Clocks falling due within {a.within} days: {len(u['clocks'])}")
+    for c in u["clocks"]:
+        print(f"  {c['clock_id']} {c['label'][:60]}: {c['in_first_zone']}" + (f" / {c['in_second_zone']}" if c.get("in_second_zone") else "")
+              + f" ({c['days_to_go']} days)")
+    if u["no_plain_date"]["count"]:
+        print(f"  ({u['no_plain_date']['count']} clocks have no plain date; read them as written.)")
     return 0
 
 
@@ -805,6 +899,15 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_add)
 
+    s = sub.add_parser("arrive", help="Put anything that has arrived in the tray as a PDF: an email (.eml) and its attachments, a web page, a text or data file, a recording with its transcript. The original is kept.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--file", required=True)
+    s.add_argument("--source", default=None, help="Where it came from.")
+    s.add_argument("--transcript", default=None, help="For a recording: a text file of its words.")
+    s.add_argument("--transcribed-by", default=None, help="For a recording: who or what made the transcript.")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_arrive)
+
     s = sub.add_parser("intake-start", help="Start taking in a document from the tray: what it really is, and a stamp for each page.")
     s.add_argument("--db", required=True)
     s.add_argument("doc_id")
@@ -824,6 +927,19 @@ def main(argv=None):
     s.add_argument("--load-bearing", action="store_true")
     s.add_argument("--independent", action="store_true", help="This is the second, independent reading.")
     s.set_defaults(fn=cmd_mark_read)
+
+    s = sub.add_parser("mark-candidates", help="The third source: pages elsewhere in the record whose looks record the same kind of mark as a contested one.")
+    s.add_argument("--db", required=True)
+    s.add_argument("stamp")
+    s.set_defaults(fn=cmd_mark_candidates)
+
+    s = sub.add_parser("mark-compare", help="The third source: measure a contested mark against another instance of it (ink boxes, shapes, ink counts, best overlap).")
+    s.add_argument("--db", required=True)
+    s.add_argument("stamp", help="The page with the contested mark.")
+    s.add_argument("--with", dest="other", required=True, help="The page with the other instance.")
+    s.add_argument("--box", default=None, help="The other mark's box: left,top,right,bottom as shares of the page (leave out to see the page small first).")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_mark_compare)
 
     s = sub.add_parser("intake-done", help="Finish taking in a document once every page is done: it joins the record, and what it may bear on is listed.")
     s.add_argument("--db", required=True)
@@ -857,6 +973,27 @@ def main(argv=None):
     s.add_argument("--note", default="")
     s.set_defaults(fn=cmd_settle)
 
+    s = sub.add_parser("progress", help="What's moved since the last progress update: what entered the record, what's waiting, which fronts moved, what's new or stalled, and the clocks coming up. Moves the bookmark to now.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--who", default="", help="Who it's given to (signs the bookmark).")
+    s.add_argument("--no-mark", action="store_true", help="Look without moving the bookmark.")
+    s.add_argument("--clock-days", type=int, default=21)
+    s.add_argument("--stalled-days", type=int, default=21)
+    s.add_argument("--memories", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_progress)
+
+    s = sub.add_parser("register", help="The open register and its footer: arrivals, unsent drafts, live defects, the next clock, and what's with you.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--clock-days", type=int, default=14)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_register)
+
+    s = sub.add_parser("clocks", help="The clocks as written; with --within N, those falling due in the next N days, in both time zones.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--within", type=int, default=None)
+    s.set_defaults(fn=cmd_clocks)
+
     s = sub.add_parser("setting", help="See or change a case setting. notes_filing: 'file and tell' (the AI files notes and tells you) or 'ask first'.")
     s.add_argument("--db", required=True)
     s.add_argument("--name", required=True)
@@ -864,9 +1001,10 @@ def main(argv=None):
     s.add_argument("--who", default="")
     s.set_defaults(fn=cmd_setting)
 
-    s = sub.add_parser("proposals", help="List proposals.")
+    s = sub.add_parser("proposals", help="List proposals: facts, clocks, letters and contradictions waiting for a tick (or decided).")
     s.add_argument("--db", required=True)
     s.add_argument("--status", default="pending", choices=["pending", "accepted", "rejected"])
+    s.add_argument("--kind", default=None, choices=["fact", "clock", "letter", "contradiction"])
     s.set_defaults(fn=cmd_proposals)
 
     for name, accept in (("accept", True), ("reject", False)):

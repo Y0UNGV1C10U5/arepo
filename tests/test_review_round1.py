@@ -165,7 +165,7 @@ def test_a_version_2_database_is_migrated_not_rebuilt(sample_db):
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(db)
     msg = migrate(db, who="test")
-    assert "version 5" in msg and "Files fingerprinted" in msg   # 2 to 3, then on up to 5, in one go
+    assert "version 6" in msg and "Files fingerprinted" in msg   # 2 to 3, then on up to the current version, in one go
     con = connect(db)
     cols = {r[1] for r in con.execute("PRAGMA table_info(documents)")}
     assert {"held_sha256", "held_how"} <= cols

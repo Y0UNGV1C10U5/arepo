@@ -326,6 +326,11 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
                             con.execute("INSERT INTO clocks(clock_id, label, due_text, due_second_zone, source_status, legacy_ref) VALUES (?,?,?,?,?,?)",
                                         (f"K{n_k}", c[0], c[1], c[2], c[3], f"BUILD{files['build']} timeline line {i + 1}"))
         report["clocks"] = n_k
+        if n_k:
+            from ..clocks import fill_due_dates
+            dated = fill_due_dates(con)
+            report["notes"].append(f"{dated['clocks dated from their words']} of {n_k} clocks name a plain day, so their due day was worked out "
+                                   "from their words (kept as written); the rest are read as written.")
 
         # ---- everything else in the timeline, word for word
         n_leg = 0
