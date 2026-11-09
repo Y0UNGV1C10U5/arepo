@@ -107,6 +107,31 @@ def cmd_backup(a):
     return 0
 
 
+def cmd_confirm(a):
+    from .record import confirm_held, to_confirm
+    con = connect(a.db)
+    todo = to_confirm(con)
+    if a.list or not (a.doc_ids or a.all):
+        if not todo:
+            print("Nothing to confirm: every held file was matched by fingerprint, copied in, or already confirmed.")
+            return 0
+        print(f"{len(todo)} documents were located by name only. Check each file, then confirm it:")
+        for r in todo:
+            print(f"  {r['doc_id']}  {r['file_name']}")
+            print(f"        held at {r['held_at']}")
+        return 0
+    ids = [r["doc_id"] for r in todo] if a.all else a.doc_ids
+    print(confirm_held(con, ids, who=a.who, note=a.note))
+    con.commit()
+    return 0
+
+
+def cmd_finish_intake(a):
+    from .receive import finish_intake
+    print(finish_intake(a.db, a.batch, who=a.who))
+    return 0
+
+
 def cmd_check(a):
     from .check import run_check
     con = connect(a.db)
@@ -228,6 +253,21 @@ def main(argv=None):
     s.add_argument("--json", action="store_true", help="Print the counts as JSON instead of the plain-English report.")
     s.add_argument("--no-files", action="store_true", help="Skip re-fingerprinting the files on disk (quicker).")
     s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("confirm", help="Sign off that a document found by name is the right file. With no ids (or --list), lists what's waiting.")
+    s.add_argument("--db", required=True)
+    s.add_argument("doc_ids", nargs="*", help="Document ids, e.g. DOC0024.")
+    s.add_argument("--list", action="store_true", help="List the documents waiting to be confirmed.")
+    s.add_argument("--all", action="store_true", help="Confirm every document on the list (only after checking them).")
+    s.add_argument("--who", default="", help="The person confirming. Required to confirm.")
+    s.add_argument("--note", default="")
+    s.set_defaults(fn=cmd_confirm)
+
+    s = sub.add_parser("finish-intake", help="Finish an intake whose record was written but whose files weren't moved into place.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--batch", required=True)
+    s.add_argument("--who", default="arepo")
+    s.set_defaults(fn=cmd_finish_intake)
 
     s = sub.add_parser("migrate", help="Bring a database made by the previous Arepo up to date, in place. Nothing is lost.")
     s.add_argument("--db", required=True)

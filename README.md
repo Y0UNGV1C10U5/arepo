@@ -36,6 +36,8 @@ arepo items --db CASE.db                      # open items; also item-add and it
 arepo check --db CASE.db [--no-files]        # the record check, no AI; also re-fingerprints every held file
 arepo backup --db CASE.db --to COPY.db       # a whole, safe copy, even while it's in use
 arepo migrate --db CASE.db                   # bring a database from the previous version up to date, in place
+arepo confirm --db CASE.db [--list] [DOC0024 ...] --who "Andy"   # sign off documents found by name only
+arepo finish-intake --db CASE.db --batch "NAME"                  # finish an intake that was interrupted
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, or a page stamp
 arepo proposals --db CASE.db                  # what's waiting for a tick

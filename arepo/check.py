@@ -153,6 +153,16 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         say("  • Files on disk weren't checked this time.")
     reported["file_problems"] = file_problems
 
+    # 9. every intake finished: its files took their place
+    stuck = [k[len("intake:"):] for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'intake:%'") if not json.loads(v).get("finished")]
+    reported["intakes_not_finished"] = len(stuck)
+    if stuck:
+        blocking += len(stuck)
+        say(f"  ✗ {len(stuck)} intakes were recorded but their files weren't moved into place: {', '.join(stuck)}. "
+            "Run 'arepo finish-intake --batch NAME' for each. Nothing is lost.")
+    else:
+        say("  ✓ Every intake finished: its files are where the record says.")
+
     say("")
     say("Things to know (they don't turn the strip red):")
 
@@ -160,7 +170,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     reported["facts_without_any_reference"] = no_ref
     say(f"  • {no_ref} facts carried over from the old record don't point at anything yet (no page, banked entry, letter or contradiction named).")
     if by_name:
-        say(f"  • {len(by_name)} documents were located by name only (the old record's fingerprints are of converted copies). A person should confirm they're the right files.")
+        say(f"  • {len(by_name)} documents were located by name only (the old record's fingerprints are of converted copies). "
+            "Check each is the right file, then confirm it: 'arepo confirm --list' shows them, 'arepo confirm DOC0001 --who NAME' signs one off.")
     if unprinted:
         say(f"  • {len(unprinted)} held files have no fingerprint yet, so they can't be checked for changes.")
 
@@ -223,6 +234,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     say(f"  • {n_items} open items need a person ('arepo items' lists them).")
 
     verdict = "CLEAN" if blocking == 0 else f"{blocking} blocking"
+    if by_name:
+        verdict += f" ({len(by_name)} file{'s' if len(by_name) != 1 else ''} to confirm)"
     summary = (f"RECORD CHECK: {n_facts} facts · {n_pages} pages · {n_docs} documents · {n_bank} bank entries | {verdict} | "
                f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
                f" · received not looked at {received} · open items {n_items}"

@@ -9,13 +9,14 @@ from __future__ import annotations
 import csv
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import shutil
 import zipfile
 from collections import Counter
 
-from .db import ArepoError, audit, begin_write, connect, next_id, now, sha256_file
+from .db import ArepoError, audit, begin_write, connect, get_meta, next_id, now, set_meta, sha256_file
 from .record import raise_item
 
 STAGING_MARK = ".arepo-incoming"
@@ -89,12 +90,18 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         raise ArepoError(f"{keep_dir} already exists. Pick a new folder name so nothing is overwritten.")
     # Copies go to a holding folder first and only take their real name once the record has been written.
     staging = keep_dir + ".incoming"
-    if os.path.exists(staging):
-        if os.path.exists(os.path.join(staging, STAGING_MARK)):
-            shutil.rmtree(staging)   # left by an intake that stopped part way; it only ever holds copies Arepo made
-        else:
-            raise ArepoError(f"{staging} is in the way and wasn't made by Arepo. Move it, then run again.")
     con = connect(db_path)
+    if os.path.exists(staging):
+        waiting = {i.get("staging"): b for b, i in _intakes(con).items() if not i.get("finished")}
+        if staging in waiting:
+            con.close()
+            raise ArepoError(f"The intake '{waiting[staging]}' is recorded, but its files are still waiting in {staging}. Nothing is lost. "
+                             f"Run: arepo finish-intake --db \"{db_path}\" --batch \"{waiting[staging]}\"")
+        if os.path.exists(os.path.join(staging, STAGING_MARK)):
+            shutil.rmtree(staging)   # left by an intake that stopped before the record was written; it only ever holds copies Arepo made
+        else:
+            con.close()
+            raise ArepoError(f"{staging} is in the way and wasn't made by Arepo. Move it, then run again.")
     if con.execute("SELECT 1 FROM received_files WHERE batch = ?", (batch,)).fetchone():
         raise ArepoError(f"A delivery called '{batch}' is already in the record. Give this one its own name.")
     db_abs = os.path.abspath(db_path)
@@ -301,20 +308,68 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         report["manifest"] = os.path.join(keep_dir, "MANIFEST.md")
         audit(con, who, "receive", batch, {k: report[k] for k in ("files_seen", "outcomes", "copied", "record_documents_found_nowhere")}
               | {"manifest_sha256": sha256_file(staged_manifest)})
+        intake = {"keep_dir": keep_dir, "staging": staging, "finished": False}
+        set_meta(con, f"intake:{batch}", json.dumps(intake, ensure_ascii=False))
         con.commit()
         committed = True
-        os.remove(os.path.join(staging, STAGING_MARK))
-        os.makedirs(os.path.dirname(keep_dir), exist_ok=True)
-        os.rename(staging, keep_dir)
-    except Exception:
+        _move_into_place(staging, keep_dir)
+        begin_write(con)
+        set_meta(con, f"intake:{batch}", json.dumps(intake | {"finished": True}, ensure_ascii=False))
+        con.commit()
+    except Exception as e:
         if not committed:
             con.rollback()
             if os.path.exists(os.path.join(staging, STAGING_MARK)):
                 shutil.rmtree(staging)
-        raise
+            raise
+        raise ArepoError(f"'{batch}' is recorded, but its files couldn't be moved from {staging} into {keep_dir} ({e}). Nothing is lost. "
+                         f"Run: arepo finish-intake --db \"{db_path}\" --batch \"{batch}\"") from e
     finally:
         con.close()
     return report
+
+
+def _intakes(con) -> dict:
+    """Every intake the record knows, by batch name: where its files go, where they wait, and whether that finished."""
+    return {k[len("intake:"):]: json.loads(v) for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'intake:%'")}
+
+
+def _move_into_place(staging: str, keep_dir: str) -> None:
+    """Give the holding folder its real name, then take Arepo's mark out of it. The mark stays until the move is done,
+    so a holding folder interrupted at any point is always recognisable as Arepo's."""
+    os.makedirs(os.path.dirname(keep_dir), exist_ok=True)
+    os.rename(staging, keep_dir)
+    mark = os.path.join(keep_dir, STAGING_MARK)
+    if os.path.exists(mark):
+        os.remove(mark)
+
+
+def finish_intake(db_path: str, batch: str, who: str = "arepo") -> str:
+    """Finish an intake whose record was written but whose files weren't moved into place (a crash, a full disk)."""
+    con = connect(db_path)
+    try:
+        raw = get_meta(con, f"intake:{batch}")
+        if raw is None:
+            raise ArepoError(f"There's no record of an intake called '{batch}'.")
+        info = json.loads(raw)
+        if info.get("finished"):
+            return f"'{batch}' was already finished. Nothing to do."
+        keep_dir, staging = info["keep_dir"], info["staging"]
+        if os.path.isdir(staging) and not os.path.exists(keep_dir):
+            _move_into_place(staging, keep_dir)
+        elif os.path.isdir(keep_dir):
+            mark = os.path.join(keep_dir, STAGING_MARK)
+            if os.path.exists(mark):
+                os.remove(mark)
+        else:
+            raise ArepoError(f"Neither {staging} nor {keep_dir} is there. If the files were moved by hand, put them back at {keep_dir}, then run this again.")
+        begin_write(con)
+        set_meta(con, f"intake:{batch}", json.dumps(info | {"finished": True}, ensure_ascii=False))
+        audit(con, who, "finish-intake", batch, {"keep_dir": keep_dir})
+        con.commit()
+    finally:
+        con.close()
+    return f"Finished '{batch}': its files are in {keep_dir}."
 
 
 def _write_manifest(con, out_dir: str, batch: str, report: dict, rows: list, missing_docs: list) -> str:

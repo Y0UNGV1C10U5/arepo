@@ -84,7 +84,8 @@ def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_ch
     if b["grade"] == "machine-read":
         notes.append("Machine-read text (OCR). A finding aid: look at the page itself before relying on the exact words.")
     if end < len(text):
-        notes.append(f"This is part of the entry. Read on with start_char={end} until next_start is empty; only then has it been read in full.")
+        notes.insert(0, f"PARTIAL READ: this is only part of the entry. Don't quote it or rely on it until you've read to the end: "
+                        f"call open_bank again with start_char={end}, and keep going until next_start is empty.")
     if notes:
         out["note"] = " ".join(notes)
     out["inside"] = [{"id": r["bank_id"], "kind": r["kind"], "title": r["title"]}
@@ -178,6 +179,32 @@ def correspondence(con: sqlite3.Connection, date_from=None, date_to=None) -> lis
         sql += " AND date_text <= ?"; args.append(date_to)
     sql += " ORDER BY CAST(substr(corr_id, 2) AS INTEGER)"
     return [_row(r) for r in con.execute(sql, args)]
+
+
+def to_confirm(con: sqlite3.Connection) -> list:
+    """Documents located by name only, waiting for a person to check they're the right files."""
+    return [_row(r) for r in con.execute("SELECT doc_id, file_name, held_at FROM documents WHERE held_how = 'name, not yet confirmed' ORDER BY doc_id")]
+
+
+def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") -> str:
+    """A person signs off that the file the record holds for each document is the right one. Doesn't commit."""
+    if not who.strip():
+        raise ArepoError("Say who is confirming; every confirmation is signed.")
+    begin_write(con)
+    done, skipped = [], []
+    for d in doc_ids:
+        r = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (d,)).fetchone()
+        if not r or not r["held_at"]:
+            skipped.append(d)
+            continue
+        con.execute("UPDATE documents SET held_how = 'confirmed by a person' WHERE doc_id = ?", (d,))
+        done.append(d)
+    if not done:
+        con.rollback()
+        raise ArepoError(f"None of these documents have a file in the record to confirm: {', '.join(skipped)}.")
+    audit(con, who, "confirm-held", None, {"documents": done, "note": note})
+    return f"Confirmed {len(done)} document{'s' if len(done) != 1 else ''}, signed by {who}." + (
+        f" Skipped (no file held): {', '.join(skipped)}." if skipped else "")
 
 
 def open_items(con: sqlite3.Connection, status: str = "open") -> list:

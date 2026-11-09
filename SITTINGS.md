@@ -90,3 +90,17 @@ The program was updated (33 tests pass), the record was backed up to the case fo
 
 **Next**
 Review round 2: the reviewer checks each fix and hunts again. Tests 1 and 3 still to run.
+
+## Review round 2 — 9 November 2026
+
+The same reviewer checked the round 1 fixes and looked again. It marked fixes 1 and 4 fixed, 2 and 3 partly fixed, 5 deferred as planned, and 6 fixed for what the tests cover. Again, every new finding was reproduced with a test before anything was decided.
+
+**What it found, and what was done**
+1. An intake interrupted right after the record is written (serious). Right. Fixed: the holding folder keeps Arepo's mark until it's moved into place, no later intake will delete it, the checker goes red with the fix in plain words, and `arepo finish-intake` completes the move.
+2. Documents found by name only sit under a green check, with no way to sign them off (serious). Right. Fixed: the one-line verdict now reads e.g. `CLEAN (64 files to confirm)`, and `arepo confirm` lists them and signs each off in the audit log. Not made red: 64 files Andy can't check until the page viewer exists would keep the strip red for weeks, and a strip that's always red stops being read.
+3. An AI can still answer from a search preview or a partial read (serious). Partly fixable. Fixed where the plug has control: a proposal can only cite pages the AI opened and entries it read to the end, and a partial read is labelled PARTIAL READ. What an AI says in conversation can't be forced by the plug; test 3 measures it. Search previews stay, because the AI needs them to choose what to open.
+4. A small firm's needs (serious). Deferred to firm mode, as before.
+5. Tests didn't cover two ticks at once or an interrupted move (minor). Right. Four new tests. Three failed on the old code and pass now; the two-ticks test already passed thanks to round 1, and now guards it.
+
+**Next**
+Andy confirms the 64 documents as they're checked. Cold review by a different AI, and tests 1 and 3, still to come.

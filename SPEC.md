@@ -1,6 +1,6 @@
 # AREPO — THE BUILD SPEC
 
-Version 0.3 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
+Version 0.4 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
 
 Part A is for Andy and is written in plain English. Part B is for whoever builds (a person or a coding agent) and is exact. If the two ever disagree, Part A wins and Part B is fixed.
 
@@ -126,17 +126,18 @@ Blocking:
 6. Every correspondence row that names the bank resolves to real bank entries. A row whose reference names no appendix label, or says register-only or ledger-only, counts as register-only, the way the old verifier counted it.
 7. When the case settings name a correspondence section, every pinpoint in that section is cited by at least one correspondence row (no orphan letters).
 8. Every file the record holds is where it says and unchanged: each is fingerprinted again and compared with the fingerprint taken when it was located (`--no-files` skips this for a quick check).
+9. Every intake finished: its holding folder took its real name after the record was written. If not, `arepo finish-intake` completes it; nothing is lost.
 
 Reported, not blocking:
-9. Facts carried over from the old record with no reference at all (the old record's own gap; a fact ticked in Arepo can't be in this state, see 2).
-10. Documents located by name only, waiting for a person to confirm them; held files with no fingerprint yet.
-11. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
-12. Documents whose pages don't cover 1 to the page total.
-13. Pages looked at more than once.
-14. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
-15. Imported facts not yet re-ticked (the record's provisional share).
-16. Facts by tier, open contradictions, proposals waiting for a tick.
-17. Documents received and not yet looked at; open items.
+10. Facts carried over from the old record with no reference at all (the old record's own gap; a fact ticked in Arepo can't be in this state, see 2).
+11. Documents located by name only, waiting for a person to confirm them (`arepo confirm`); held files with no fingerprint yet. The count also shows in the one-line verdict, e.g. `CLEAN (64 files to confirm)`, so it can't be missed on a green line.
+12. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
+13. Documents whose pages don't cover 1 to the page total.
+14. Pages looked at more than once.
+15. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
+16. Imported facts not yet re-ticked (the record's provisional share).
+17. Facts by tier, open contradictions, proposals waiting for a tick.
+18. Documents received and not yet looked at; open items.
 
 The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> documents · <bank> bank entries | <CLEAN or n blocking> | <the reported counts>`.
 
@@ -145,6 +146,7 @@ The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> d
 Rules, enforced by the code and stated in the server's instructions:
 - A search result is never a read. Search returns ids, titles and a short snippet marked "not a read — open it". Only `open_*` returns full text.
 - The plug never writes to the record. `propose_fact` writes to `proposals` only, and every source it cites must exist in the record; the sources are checked again when a person ticks the proposal.
+- The plug keeps a read log for its session. A proposal can only cite pages the AI opened, banked entries it read from the first character to the last, and letters it listed; anything else is refused with a plain message. A partial read of a long entry is marked PARTIAL READ at the top of its note. Search results stay as short previews marked as pointers, because the AI needs them to choose what to open. What an AI says in conversation can't be enforced by the plug; the independent tests measure it.
 - Every response names the case and the database's schema version.
 - Ticks happen outside the plug: `arepo accept` and `arepo reject` on the command line now, on screen from phase 4.
 
@@ -176,7 +178,7 @@ On Hillside (sitting 2): `OCR_TEXT_BANK_2026-08-31.md` (md5 matches the record's
 
 ### B5b. Taking in a backup or delivery
 
-`arepo receive` reads a delivery folder without changing it, fingerprints every file and every file inside its zips (a `.docx` is a file, not a zip to open), and compares each with the case folder and the record. The old ledger's fingerprints are mostly of the converted copies the old project held, so a record document also matches by file name with case and punctuation flattened. What the case folder lacks is copied into one new folder (a zip is copied whole when anything inside it is new); nothing in the case folder is touched or overwritten; every copy is checked against its fingerprint. Copies go first into a holding folder (`<folder>.incoming`, marked as Arepo's) and the folder takes its real name only after the record is written; if anything fails, the holding folder is removed and the intake can simply be run again. A record document found only by name is marked "name, not yet confirmed" and an open item asks a person to confirm it. Each file gets a plain-English outcome in `received_files`, and `MANIFEST.md` and `MANIFEST.csv` are written beside the copies. Files matching a pattern Andy names (another matter) are left where they are. Open items are raised for what needs a person.
+`arepo receive` reads a delivery folder without changing it, fingerprints every file and every file inside its zips (a `.docx` is a file, not a zip to open), and compares each with the case folder and the record. The old ledger's fingerprints are mostly of the converted copies the old project held, so a record document also matches by file name with case and punctuation flattened. What the case folder lacks is copied into one new folder (a zip is copied whole when anything inside it is new); nothing in the case folder is touched or overwritten; every copy is checked against its fingerprint. Copies go first into a holding folder (`<folder>.incoming`, marked as Arepo's) and the folder takes its real name only after the record is written; if anything fails, the holding folder is removed and the intake can simply be run again. A record document found only by name is marked "name, not yet confirmed" and an open item asks a person to confirm it; `arepo confirm` lists them and signs each one off (`confirmed by a person`, recorded in the audit log). The record of each intake keeps where its files wait and where they go; if the move into place is interrupted after the record is written, the holding folder keeps Arepo's mark, no later intake will delete it, the checker goes red, and `arepo finish-intake` completes the move. Each file gets a plain-English outcome in `received_files`, and `MANIFEST.md` and `MANIFEST.csv` are written beside the copies. Files matching a pattern Andy names (another matter) are left where they are. Open items are raised for what needs a person.
 
 On Hillside (sitting 2): the backup at `~/Desktop/HILLSIDE BACKUP.` held 169 files; 93 were already in the case folder, 32 were repeats inside the backup, 4 zips were fully covered, 3 belonged to another matter and were left, and 37 (429 MB) were copied into `Inbox/HILLSIDE BACKUP 2026-11-09`, one of them a record document the case folder lacked. Of the record's 378 documents, 69 are now located; the other 309 are the photos and videos the record says came from `D:\Hillside Selects` on the Windows PC.
 
