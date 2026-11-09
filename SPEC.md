@@ -1,6 +1,6 @@
 # AREPO — THE BUILD SPEC
 
-Version 0.1 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
+Version 0.2 · 9 November 2026 · a Provenance Labs project · owner: Andy Hawkins
 
 Part A is for Andy and is written in plain English. Part B is for whoever builds (a person or a coding agent) and is exact. If the two ever disagree, Part A wins and Part B is fixed.
 
@@ -94,10 +94,10 @@ The code goes on GitHub (private). The case never does. The database with the re
 All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text is kept verbatim.
 
 - `cases(case_id, title, stamp_prefix, zones, settings_json, created_at)` — one row; `zones` lists the time zones the case runs in; `settings_json` holds case settings (for example `correspondence_section`, the appendix section that banks the letters).
-- `documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref)` — one row per source file.
+- `documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref, status, held_at)` — one row per source file. `status` ∈ in record, received (arrived, not yet looked at); `held_at` is where the file sits on disk now, when known.
 - `pages(page_id, doc_id, page_num, stamp, bank_id, legacy_ref)` — one row per page of a document (unique on document and page number); `stamp` is the permanent page stamp (`<PREFIX><000001>`), issued once and never reused; `bank_id` is where the page's words are banked, when known.
 - `page_reviews(review_id, page_id, page_type_seen, render_status, render_dpi, eyes_on_date, eyes_on_note, marks_present, contested_flag, mark_read_primary, mark_read_independent, mark_status, extract_methods, text_bytes_layout, text_bytes_tess, disagreement_note, flag, tool_limitation, bank_ref, bank_ref_kind, bank_id, reviewer, legacy_ref)` — one row per look at a page; a page can be looked at more than once. `bank_ref_kind` ∈ bank_section, bank_pinpoint, outside_ocr, none, unreadable.
-- `bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref)` — the banked text: sections of the old appendix (`kind='section'`, `label='6.13'`), blocks inside them (`kind='block'`), and pinpoints (`kind='pinpoint'`, `label='6.13.2'`). Text is verbatim.
+- `bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num)` — the banked text: sections of the old appendix (`kind='section'`, `label='6.13'`), blocks inside them (`kind='block'`), and pinpoints (`kind='pinpoint'`, `label='6.13.2'`), all word for word; and machine-read OCR text, one entry per file (`kind='ocr_file'`, id `O0012`) and one per page (`kind='ocr_page'`, id `O0012.3`), with `grade='machine-read'` because OCR is a finding aid and the page itself is the evidence.
 - `facts(fact_id, case_id, date_text, date_start, date_end, date_precision, category, title, body, tier, status, created_at, created_by, legacy_ref, line_start)` — one row per fact. `tier` ∈ record, testimony, inference, analysis, computed, fact, untagged. `status` ∈ imported (carried from the old record, not yet re-ticked), proposed, approved, retired.
 - `fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved, note)` — every reference a fact makes: `ref_kind` ∈ bank_section, bank_pinpoint, correspondence, contradiction, page, external; `target_id` is filled when it resolves.
 - `correspondence(corr_id, date_text, channel, parties, content, status, bank_ref, legacy_ref)` — the register of letters, emails, texts.
@@ -106,8 +106,10 @@ All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text i
 - `legacy_sections(section_id, heading, text, line_start, line_end, source_file, converted_to)` — every part of the old timeline, verbatim, so nothing is lost (the docket register, next actions, standing items, strategy, theory bank, held-not-held ledger, archive, confidence declaration). `converted_to` names the table a part has been turned into (correspondence, contradictions, clocks); converted parts stay for reference and drop out of search. The rest are searchable and converted phase by phase.
 - `people(person_id, name, role, notes)`, `issues(issue_id, title, notes)`, `fact_people`, `fact_issues` — created empty in phase 1; filled through proposals.
 - `proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status, decided_by, decided_at, decision_note)` — everything a model or a person suggests. Nothing in a proposal is part of the record until accepted.
+- `received_files(file_id, batch, source_path, inside_zip, file_name, bytes, sha256, received_at, outcome, kept_at, matched, doc_id, note)` — every file seen in a backup or delivery (and every file inside its zips), with what was done with it, in plain English. This is the manifest.
+- `open_items(item_id, raised_at, raised_by, area, text, status, closed_at, closed_by, note)` — things that need a person, raised by the importers, the intake or a person (`OI1`, `OI2`, ...).
 - `audit(seq, at, actor, action, object_id, detail_json, prev_hash, hash)` — append-only; `hash = sha256(prev_hash + canonical JSON of the row)`. The checker verifies the chain.
-- `meta(key, value)` — schema version, import provenance (source file names, sizes and sha256).
+- `meta(key, value)` — schema version (now 2), import provenance (source file names, sizes and sha256), and one entry per OCR bank loaded. A database from an older schema is refused with a plain message; while the old files are the master, it is rebuilt rather than migrated. Migrations come when Arepo becomes the master.
 - Full-text search: one FTS5 index (`search_index`, porter stemming, so "evict" finds "eviction") over facts that aren't retired, bank blocks and pinpoints in full, bank sections by their opening text only (their blocks carry the rest), correspondence, contradictions, and legacy sections not yet converted.
 
 ### B3. What the checker enforces
@@ -125,12 +127,13 @@ Blocking:
 Reported, not blocking:
 7. Facts with no reference at all.
 8. Fact references to letters and contradictions that don't exist.
-9. Page-looks whose words are in an outside OCR bank not loaded into this database (counted, named by file).
+9. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
 10. Documents whose pages don't cover 1 to the page total.
 11. Pages looked at more than once.
 12. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
 13. Imported facts not yet re-ticked (the record's provisional share).
 14. Facts by tier, open contradictions, proposals waiting for a tick.
+15. Documents received and not yet looked at; open items.
 
 The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> documents · <bank> bank entries | <CLEAN or n blocking> | <the reported counts>`.
 
@@ -142,7 +145,7 @@ Rules, enforced by the code and stated in the server's instructions:
 - Every response names the case and the database's schema version.
 - Ticks happen outside the plug: `arepo accept` and `arepo reject` on the command line now, on screen from phase 4.
 
-Tools (version 1): `case_info`, `search`, `open_fact`, `open_bank`, `open_page`, `timeline`, `clocks`, `contradictions`, `correspondence`, `check`, `propose_fact`, `list_proposals`.
+Tools (version 2): `case_info`, `search` (kinds include `ocr`), `open_fact`, `open_bank` (also OCR ids), `open_page` (shows every place a page's words are banked, and their grade), `timeline`, `clocks`, `contradictions`, `correspondence`, `check`, `propose_fact`, `list_proposals`, `list_open_items`.
 
 Phase 2 adds the machine-read OCR text to what `open_page` and `search` return. Phase 3 (the screen) adds `open_document`, page images, and people and issue filters. Phase 5 adds intake tools.
 
@@ -161,6 +164,18 @@ Mapping:
 - Every imported fact gets `status='imported'`: carried from the old record, waiting to be re-ticked in the new one.
 
 Counts on BUILD39 (the import's acceptance test, met in sitting 1): 310 facts (308 dated to the day, 2 approximate); 101 correspondence rows (66 resolving into the appendix, 35 register-only, no orphan letters; 28 rows differ between the timeline's register and the ledger, and the ledger is kept); 74 contradictions (an earlier draft said 75 by counting the table's header row); 19 clocks; 378 documents; 779 pages and 798 page-looks (19 pages were looked at twice); 1,600 bank entries (131 sections, 491 blocks, 978 pinpoints); 281 page-looks whose bank reference resolves inside the appendix and 517 pointing at the outside OCR banks — the same figures the old verifier gave on the same files. The checker runs clean on the import.
+
+### B5a. OCR banks
+
+An OCR bank is a markdown file: `## FILE: name (N pages)` per file, `### name — PAGE n (bytesB)` per page, the page's text in a fenced block. `arepo import-ocr` loads it as `ocr_file` and `ocr_page` entries, keeps the bank's opening notes as a legacy section, and joins every page-look whose old bank reference reads `OCR ext … · file pN` to the matching OCR page (and the page itself, when it has no banked words yet). A reference that names another bank (`(OCR_TEXT_BANK_PHOTOS_… nNNN)`) waits for that bank. Loading the same bank twice is refused.
+
+On Hillside (sitting 2): `OCR_TEXT_BANK_2026-08-31.md` (md5 matches the record's) loaded 449 pages from 65 files; 458 of the 517 outside page-looks now have their words (439 pages); 59 wait for `OCR_TEXT_BANK_PHOTOS_2026-09-24.md`, which hasn't been found.
+
+### B5b. Taking in a backup or delivery
+
+`arepo receive` reads a delivery folder without changing it, fingerprints every file and every file inside its zips (a `.docx` is a file, not a zip to open), and compares each with the case folder and the record. The old ledger's fingerprints are mostly of the converted copies the old project held, so a record document also matches by file name with case and punctuation flattened. What the case folder lacks is copied into one new folder (a zip is copied whole when anything inside it is new); nothing in the case folder is touched or overwritten; every copy is checked against its fingerprint. Each file gets a plain-English outcome in `received_files`, and `MANIFEST.md` and `MANIFEST.csv` are written beside the copies. Files matching a pattern Andy names (another matter) are left where they are. Open items are raised for what needs a person.
+
+On Hillside (sitting 2): the backup at `~/Desktop/HILLSIDE BACKUP.` held 169 files; 93 were already in the case folder, 32 were repeats inside the backup, 4 zips were fully covered, 3 belonged to another matter and were left, and 37 (429 MB) were copied into `Inbox/HILLSIDE BACKUP 2026-11-09`, one of them a record document the case folder lacked. Of the record's 378 documents, 69 are now located; the other 309 are the photos and videos the record says came from `D:\Hillside Selects` on the Windows PC.
 
 ### B6. Models and roles
 
@@ -182,7 +197,7 @@ Planned: Docling (MIT) and OCRmyPDF (MPL) with Tesseract (Apache) for reading do
 ### B8. Phases and their acceptance checks
 
 1. **Foundation (sitting 1, done 9 November 2026).** Schema, BUILD39 importer, checker, search, plug, command line, tests. Accepted: the B5 counts match; the checker runs clean on the import; an agent connected to the plug searched, opened a fact, opened its page, and proposed a fact that landed in proposals only; no case data is inside the repo.
-2. **Working memory in use (next; Andy's priority).** (a) Load the two outside OCR text banks (`OCR_TEXT_BANK_2026-08-31.md`, 449 pages across 65 files; `OCR_TEXT_BANK_PHOTOS_2026-09-24.md`, 59 document images) into the bank as machine-read text (`kind='ocr'`), labelled finding-aid grade because looking at the page stays the evidence standard, each page joined to its page row, so every page's words are searchable. (b) Connect the plug to Hermes on Andy's computer (`~/.hermes/config.yaml`, under `mcp_servers`; `/reload-mcp` in a Hermes chat), and to Claude Desktop if wanted, with a one-page plain-English how-to. (c) Settle which record is the master until intake exists (B10). (d) Meaning search (sqlite-vec) is added here if word search falls short in daily use; Andy's call after using it. Accept when: Andy asks Hermes a question about the case and the answer opens the pages and cites their stamps; the checker reports no page-looks whose words are outside the database.
+2. **Working memory in use (Andy's priority; mostly done in sitting 2).** Done: the 31 August OCR bank is loaded; the record lives in the case folder on Sonic (`HILLSIDE_AREPO.db`); the plug is connected to a new Hermes profile, `hillside-arepo`, and answers there; the backup was taken in. Still to do: the photos OCR bank and the photo set; meaning search if needed. The plan as written: (a) Load the two outside OCR text banks (`OCR_TEXT_BANK_2026-08-31.md`, 449 pages across 65 files; `OCR_TEXT_BANK_PHOTOS_2026-09-24.md`, 59 document images) into the bank as machine-read text (`kind='ocr'`), labelled finding-aid grade because looking at the page stays the evidence standard, each page joined to its page row, so every page's words are searchable. (b) Connect the plug to Hermes on Andy's computer (`~/.hermes/config.yaml`, under `mcp_servers`; `/reload-mcp` in a Hermes chat), and to Claude Desktop if wanted, with a one-page plain-English how-to. (c) Settle which record is the master until intake exists (B10). (d) Meaning search (sqlite-vec) is added here if word search falls short in daily use; Andy's call after using it. Accept when: Andy asks Hermes a question about the case and the answer opens the pages and cites their stamps; the checker reports no page-looks whose words are outside the database.
 3. **The screen, read-only.** Chronology, document rail, page viewer with the proving words highlighted, contradictions, clocks, correspondence, search, integrity strip. Accept when Andy can find any fact and open its page in two clicks.
 4. **Proposals and ticks.** Approve, edit or reject proposals on screen; audit trail visible (Blue). Imported facts re-ticked in bulk by Andy's choice, with the old record's line as the source.
 5. **Intake.** The tray, eyes-first order enforced, OCR, banking, proposed facts. Accept on a real new document end to end. (Moves ahead of the screen if Andy makes Arepo the master record before intake exists; B10.)
@@ -196,7 +211,8 @@ Many cases per firm; people with roles (operator, reviewer, read-only); every ti
 
 ### B10. Open decisions for Andy (numbered; answered in `SITTINGS.md`)
 
-1. Whether to plug Arepo into Hermes, and on which computer.
-2. Whether to load the two outside OCR text banks, and where they come from (attached in the chat, or a connected folder).
-3. Which record is the master until intake exists: (a) the old BUILD files stay master and Arepo is re-imported after each new build, nothing ticked in Arepo meanwhile; or (b) Arepo becomes master now and intake moves ahead of the screen.
-4. Three defaults: page stamps for Hillside start `HILL` (in use since the sitting-1 import); imported facts show as provisional until re-ticked, in bulk by section; the case database lives on the computer that runs Hermes, in a folder Andy picks, backed up, until Sonic.
+Answered 9 November 2026 (see `SITTINGS.md`): Arepo is plugged into Hermes on Sonic, in a new Hillside profile; the OCR banks come from Andy's backup on Sonic; the old BUILD files stay the master until Arepo is working ("we'll have this up and running before major evidence is in"), with a list of open items kept meanwhile; page stamps start `HILL`; imported facts stay marked not yet re-ticked until Andy ticks them, in bulk by section; the database lives in the case's folder in the CLL on Sonic.
+
+Open now:
+1. Whether the old Hermes profile `hillside` stays, now that `hillside-arepo` carries the record.
+2. Whether the BUILD40 ledger in the case folder's archive is the current one (if so, rebuild from it).

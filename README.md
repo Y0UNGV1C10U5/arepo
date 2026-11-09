@@ -7,6 +7,9 @@ A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English 
 ## What works today
 
 - Import an old timeline-and-appendix record into one case database, word for word.
+- Load machine-read OCR text banks and join them to the pages that point at them, so every page's words are searchable.
+- Take in a backup or a delivery of files: match every file against the case folder and the record, copy in only what's missing, and write a plain-English manifest. Nothing in the delivery or the case folder is changed.
+- Keep a list of open items: things that need a person.
 - Check the record (no AI involved): a plain-English report and a one-line summary, green or red.
 - Search it, and open any fact, banked entry, page, letter, contradiction or deadline.
 - The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look and propose. It can't change the record.
@@ -27,6 +30,9 @@ To run the tests as well: `pip install -e ".[dev]"`, then `pytest`.
 ```
 arepo import-legacy --src FOLDER --db CASE.db --tag TAG --case ID --title "TITLE" --prefix STAMP
                     [--zones "America/Los_Angeles,Australia/Brisbane"] [--corr-section 6.104]
+arepo import-ocr --db CASE.db --bank OCR_TEXT_BANK.md
+arepo receive --db CASE.db --from DELIVERY --case-folder CASE_FOLDER --batch "NAME" --keep-in "Inbox/NAME" [--leave 'OTHER_*'] [--dry-run]
+arepo items --db CASE.db                      # open items; also item-add and item-close
 arepo check --db CASE.db                      # the record check, no AI
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, or a page stamp
@@ -38,7 +44,15 @@ arepo plug --db CASE.db                       # start the plug for an AI agent
 
 ## Plugging an AI in
 
-Hermes: add this to `~/.hermes/config.yaml`, then type `/reload-mcp` in a Hermes chat.
+Hermes, one profile per case (this is how Hillside is set up):
+
+```
+hermes profile create hillside-arepo --clone-from hillside
+hermes -p hillside-arepo mcp add arepo --command /path/to/.venv/bin/arepo --args plug --db "/full/path/to/case.db"
+hillside-arepo chat
+```
+
+Or by hand: add this to the profile's `config.yaml`, then type `/reload-mcp` in a Hermes chat.
 
 ```yaml
 mcp_servers:

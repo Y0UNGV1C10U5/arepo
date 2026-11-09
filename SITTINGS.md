@@ -31,3 +31,44 @@ Load the two OCR text files so every page's words are searchable. Plug Arepo int
 2. Load the two OCR text files (the 31 August bank and the photos bank)? If yes, attach them in the chat or connect the folder they're in.
 3. Until Arepo can take new documents itself, which record is the master? (a) The old files stay master and Arepo is re-copied after each new build. Simplest. (b) Arepo becomes master now, and intake moves ahead of the screen.
 4. Take the three defaults? Page stamps start HILL. Carried-over facts stay marked "not yet re-ticked" until you tick them, in bulk by section. The database lives on the computer that runs Hermes, in a folder you pick, backed up, until Sonic.
+
+## Sitting 2 — 9 November 2026
+
+**Andy's answers to sitting 1**
+1. Yes: plug Arepo into Hermes on Sonic, in a new Hillside profile.
+2. The OCR files are in the Hillside backup on Sonic's desktop. Bring in what's missing and list it.
+3. The old files stay the master until Arepo works ("we'll have this up and running before major evidence is in"). Keep a list of open items meanwhile.
+4. The three defaults, with the database in the case's folder in the CLL on Sonic.
+
+**What changed**
+- Arepo can now load OCR text banks, take in a backup with a manifest, and keep a list of open items. The database format moved to version 2.
+- Arepo is installed on Sonic, in APPS/arepo, and all 22 tests pass there.
+- The record was rebuilt on Sonic from the BUILD39 files at the top of the case folder (their fingerprints match the files used in sitting 1). It lives beside them as HILLSIDE_AREPO.db.
+- A new Hermes profile, hillside-arepo, copied from the existing hillside profile (which was left as it was), with the plug added (13 tools) and a short note on how to use the record. Start it on Sonic with `hillside-arepo chat`.
+
+**What works**
+- The 31 August OCR bank is in: 449 machine-read pages from 65 files. 458 of the 517 page-looks that pointed outside the record now show their words. Search finds them, marked as machine-read.
+- The backup: 169 files checked. 37 that the case folder didn't have (429 MB) were copied into Inbox/HILLSIDE BACKUP 2026-11-09, with MANIFEST.md and MANIFEST.csv beside them. Nothing else was touched. Three files from another matter were left where they are.
+- On Sonic, the plug answered a search and opened a page whose words are only in the OCR bank.
+- The checker runs clean: `RECORD CHECK: 310 facts · 779 pages · 414 documents · 2114 bank entries | CLEAN | no-reference facts 85 · outside-OCR pages 59 · docs with unread pages 0 · imported not re-ticked 310 · received not looked at 36 · open items 8`.
+
+**Not found yet**
+- The photos OCR bank. 59 page-looks wait for it.
+- The photo and video set, which is 309 of the record's 378 documents. The record says it came from D:\Hillside Selects on the Windows PC.
+
+**Open items in the record** (`arepo items` lists them in full)
+- OI1 three files from another matter, left in the backup: decide where they belong.
+- OI2 the 37 copied files wait to be looked at.
+- OI3 309 record documents aren't on Sonic yet (the photo set).
+- OI4 the photos OCR bank and the photo folder.
+- OI5 a BUILD40 ledger and an e-filing OCR bank sit in the case folder's archive: is BUILD40 the current one?
+- OI6 keep the old hillside Hermes profile or not.
+- OI7 the case folder's own file inventory doesn't list the 37 new files yet.
+- OI8 Sonic isn't signed in to GitHub, so updates arrive as bundle files.
+
+**Next (sitting 3)**
+Andy uses it through Hermes and says what's missing. The photos bank and the photo set go in when found. Then the screen, or intake first: Andy's call.
+
+**Andy to decide** (answer by number)
+1. Keep the old Hermes profile 'hillside', or retire it?
+2. Is the BUILD40 ledger in the archive the current one? If it is, the record is rebuilt from it.
