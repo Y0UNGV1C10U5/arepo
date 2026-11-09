@@ -134,12 +134,22 @@ To clear them, `arepo confirm --by-content` compares each held file's words with
 - A ticked fact needs a source, and in a case run by the person it's about, that person is a source. Settled statements are how that's recorded honestly.
 - An agent that also has a shell on Sonic could run `arepo accept` or `arepo settle` itself. Hermes's own command approvals have to stop that. It's on the review list.
 
-**Next**
-When BUILD40 arrives: rebuild the record from it, move the old sections onto the workbench, set the Hillside case to "file and tell", and restart the plug in Hermes.
+**Later the same day: Andy's answers**
+Andy asked for a whole-kit move: "we need this case to work once moved to hermes as it does within Claude", every module adapted to the database, then tested, Hillside only for now, with Opus 5.5 as the default model and Fable on demand. He also said yes to three more pieces: a workbench review that keeps the live pile small and moving, strategy as its own lane (fronts), and the held vs not-held ledger as a live list of evidence wanted. And he made "a fair hit" on the first workbench: turning strategy by front into loose notes nearly buried it.
 
-**Andy to decide** (answer by number)
-1. Rebuild fresh from BUILD40, with your 12 sign-offs carried over, instead of a top-up import?
-2. Build intake next, ahead of the screen?
-3. Move the old project's rules and modules into the Hermes profile?
-4. Ask on the record whether working notes may ever be overwritten or deleted while the case is live.
-5. Before switching, run the same piece of work in both and compare?
+His answers, by number:
+1. Yes: rebuild fresh from the final build, carrying his 12 sign-offs over.
+2. Yes: build intake before the switch.
+3. Yes: drafts and filings get their own lane (every version, with its status and its front).
+4. Yes: off the record works in Hermes exactly as now.
+5. Yes: Distill stays manual for the switch.
+6. Yes: this project's memory is copied into Hermes.
+7. Yes: wiring tests off the record by the builder; real module runs on the record by Andy in Hermes. The work moves to a fresh chat with a handoff, because this one keeps compacting.
+8. Yes: run the same work in both and compare, then freeze the old project as a read-only archive.
+9. The old 'hillside' Hermes profile is retired now (its folder left as it was; open item OI6 closed).
+10. Yes: the finished kit goes to the outside reviewer (round 4) before the switch.
+11. Andy asks the legal question about overwriting notes on the record. Until then, every version is kept.
+12. The final timeline build is in progress. Sonic already holds an earlier set of files named BUILD40 (27 October, in the archive), so which build is final gets settled before the rebuild.
+
+**Next (a fresh chat, from the handoff)**
+The lanes (fronts, evidence wanted, drafts and filings) and the review; intake; the whole-kit review and the move into Hermes; the rebuild from the final build; testing; review round 4; the side-by-side; the switch.

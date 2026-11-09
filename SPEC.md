@@ -242,11 +242,8 @@ Answered 9 November 2026 (see `SITTINGS.md`): Arepo is plugged into Hermes on So
 
 Answered later on 9 November 2026: BUILD40 is the last build of the old record; after it, Arepo is the master and case chats move to Hermes. The workbench is adopted (A4b), with the AI watching the chats and filing as it goes ("probably 50% of the best workbench material comes from you summarising and documenting developments"). Build for Andy's own case first: it must work for Hillside before it's shaped for firms.
 
+Answered later on 9 November 2026 (SITTINGS.md, Sitting 3): rebuild fresh from the final build with Andy's sign-offs carried over; intake before the switch; drafts and filings get their own lane; strategy gets its own lane (fronts); the held vs not-held ledger becomes a live list of evidence wanted; a workbench review keeps the live pile small and moving; the whole Hillside kit (loader, rules, modules, scripts, context, memory) moves into Hermes, adapted to the database, Hillside only for now; off the record works in Hermes as now; Distill stays manual for the switch; Opus 5.5 is the default model, Fable on demand; wiring tests by the builder off the record, real module runs by Andy on the record; review round 4 before the switch; the same work run in both and compared, then the old project frozen as a read-only archive. The old Hermes profile `hillside` is retired.
+
 Open now:
-1. Whether the old Hermes profile `hillside` stays, now that `hillside-arepo` carries the record.
-2. What the BUILD40 ledger in the case folder's archive is, before a new BUILD40 reuses the number.
-3. Rebuild Arepo fresh from BUILD40 (re-running the OCR join, the backup intake and the confirmations, with Andy's sign-offs carried over where the file hasn't changed), rather than building a top-up import used once.
-4. Build intake next, ahead of the screen, so Arepo can take new documents after the switch.
-5. Move the old project's operating rules and modules into the Hermes profile.
-6. Whether working notes may ever be overwritten or deleted while the case is live (a legal question; until it's answered, every version is kept).
-7. Before switching, run the same piece of work in the old project and in Hermes and compare, so a weaker setup shows before it costs anything.
+1. Which timeline build is final: the one in progress, or the earlier set named BUILD40 (27 October) in the case folder's archive.
+2. Whether working notes may ever be overwritten or deleted while the case is live (a legal question Andy is asking on the record; until it's answered, every version is kept).
