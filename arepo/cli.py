@@ -29,6 +29,72 @@ def cmd_import(a):
     return 0
 
 
+def cmd_import_ocr(a):
+    from .importers.ocr_bank import import_ocr_bank
+    rep = import_ocr_bank(a.db, a.bank, actor=a.actor)
+    print(f"Loaded {rep['bank']}: {rep['ocr_pages']} machine-read pages from {rep['files']} files.")
+    print(f"  {rep['page_looks_joined']} page-looks from the old ledger now point at their OCR text ({rep['pages_joined']} pages).")
+    for bank, n in rep["page_looks_waiting_for_other_banks"].items():
+        print(f"  {n} page-looks name another OCR bank, {bank}, which isn't loaded.")
+    if rep["page_looks_not_found_in_bank"]:
+        print(f"  {rep['page_looks_not_found_in_bank']} page-looks name this bank but their page isn't in it. First: {rep['not_found_examples'][:3]}")
+    if rep["files_short_of_declared_pages"]:
+        print(f"  Files with fewer pages than their heading says: {', '.join(rep['files_short_of_declared_pages'])}")
+    if rep["ocr_files_no_page_look_points_at"]:
+        print(f"  {len(rep['ocr_files_no_page_look_points_at'])} files in the bank aren't pointed at by any page-look (still searchable).")
+    print("This text is machine-read: a finding aid for search, not the evidence. Run 'arepo check' next.")
+    return 0
+
+
+def cmd_receive(a):
+    from .receive import receive
+    rep = receive(a.db, a.src, a.case_folder, batch=a.batch, keep_in=a.keep_in, leave=a.leave or [], who=a.who, dry_run=a.dry_run)
+    print(("Dry run (nothing copied or recorded): " if a.dry_run else "") + f"{rep['files_seen']} files seen in '{rep['batch']}'.")
+    for k, v in sorted(rep["outcomes"].items(), key=lambda kv: -kv[1]):
+        print(f"  {v:>5}  {k}")
+    print(f"  {rep['copied']} copied into {rep['kept_in']} ({rep['bytes_copied'] / 1e6:.1f} MB).")
+    print(f"  Of the record's {rep['record_documents']} documents: {rep['record_documents_in_case_folder']} are in the case folder, "
+          f"{rep['record_documents_found_in_delivery']} more were in this delivery, {rep['record_documents_found_nowhere']} are in neither.")
+    if not a.dry_run:
+        print(f"  Manifest: {rep['manifest']}")
+        if rep.get("open_items_raised"):
+            print(f"  Open items raised: {', '.join(rep['open_items_raised'])}")
+    return 0
+
+
+def cmd_items(a):
+    from .record import open_items
+    con = connect(a.db)
+    rows = open_items(con, a.status)
+    if not rows:
+        print(f"No {a.status if a.status != 'all' else ''} open items.".replace("  ", " "))
+        return 0
+    for r in rows:
+        print(f"{r['item_id']}  [{r['status']}{', ' + r['area'] if r['area'] else ''}]  raised {r['raised_at'][:10]} by {r['raised_by']}")
+        print(f"    {r['text']}")
+        if r["note"]:
+            print(f"    note: {r['note']}")
+    return 0
+
+
+def cmd_item_add(a):
+    from .record import raise_item
+    con = connect(a.db)
+    iid = raise_item(con, a.text, who=a.who, area=a.area)
+    con.commit()
+    print(f"Raised {iid}.")
+    return 0
+
+
+def cmd_item_close(a):
+    from .record import close_item
+    con = connect(a.db)
+    msg = close_item(con, a.item_id, who=a.who, note=a.note)
+    con.commit()
+    print(msg)
+    return 0
+
+
 def cmd_check(a):
     from .check import run_check
     con = connect(a.db)
@@ -109,6 +175,42 @@ def main(argv=None):
     s.add_argument("--corr-section", default="", help="The banked section that holds the case's letters, e.g. 6.104, so the checker can find letters missing from the register.")
     s.set_defaults(fn=cmd_import)
 
+    s = sub.add_parser("import-ocr", help="Load a machine-read OCR text bank and join it to the pages that point at it.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--bank", required=True, help="The OCR bank file (markdown with '## FILE:' and '### … — PAGE n' headings).")
+    s.add_argument("--actor", default="importer")
+    s.set_defaults(fn=cmd_import_ocr)
+
+    s = sub.add_parser("receive", help="Take in a backup or delivery folder: match every file, copy in what's missing, write a manifest.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--from", dest="src", required=True, help="The delivery folder. It is only read, never changed.")
+    s.add_argument("--case-folder", required=True, help="The case folder. Nothing already in it is touched.")
+    s.add_argument("--batch", required=True, help="A name for this delivery, e.g. 'HILLSIDE BACKUP 2026-11-09'.")
+    s.add_argument("--keep-in", required=True, help="New folder inside the case folder for the files copied in, e.g. 'Inbox/HILLSIDE BACKUP 2026-11-09'.")
+    s.add_argument("--leave", action="append", help="A file-name pattern to leave where it is (another matter), e.g. 'QLDHEALTH_*'. Repeat as needed.")
+    s.add_argument("--who", default="importer")
+    s.add_argument("--dry-run", action="store_true", help="Show what would happen without copying or recording anything.")
+    s.set_defaults(fn=cmd_receive)
+
+    s = sub.add_parser("items", help="List the open items: things that need a person.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--status", default="open", choices=["open", "closed", "all"])
+    s.set_defaults(fn=cmd_items)
+
+    s = sub.add_parser("item-add", help="Raise an open item.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--who", required=True)
+    s.add_argument("--area", default="")
+    s.add_argument("text")
+    s.set_defaults(fn=cmd_item_add)
+
+    s = sub.add_parser("item-close", help="Close an open item.")
+    s.add_argument("--db", required=True)
+    s.add_argument("item_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--note", default="")
+    s.set_defaults(fn=cmd_item_close)
+
     s = sub.add_parser("check", help="Check the whole record. No AI involved.")
     s.add_argument("--db", required=True)
     s.add_argument("--json", action="store_true", help="Print the counts as JSON instead of the plain-English report.")
@@ -117,7 +219,7 @@ def main(argv=None):
     s = sub.add_parser("search", help="Find things. Results are pointers, not reads.")
     s.add_argument("--db", required=True)
     s.add_argument("query")
-    s.add_argument("--kind", action="append", choices=["fact", "bank", "correspondence", "contradiction", "legacy"])
+    s.add_argument("--kind", action="append", choices=["fact", "bank", "ocr", "correspondence", "contradiction", "legacy"])
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_search)
 

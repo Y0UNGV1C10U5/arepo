@@ -15,8 +15,9 @@ INSTRUCTIONS = """You are connected to an Arepo case record. Rules of engagement
 2. A banked entry can be long. open_bank returns it in parts; keep calling with start_char=next_start until next_start is empty. Only then has it been read in full.
 3. Facts marked 'imported' were carried over from the old record and haven't been re-ticked yet. Say so when you rely on one.
 4. You cannot change the record. To add a fact, use propose_fact with at least one page stamp or banked entry as its source. A person ticks it in or out.
-5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), letter (C12), contradiction (D4).
-6. Write to the person in plain English."""
+5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), machine-read OCR text (O0012.3), letter (C12), contradiction (D4).
+6. Banked text from the appendix is word for word. OCR text (ids starting with O) is machine-read: use it to find things, and say so when you quote it.
+7. Write to the person in plain English."""
 
 
 def build_server(db_path: str) -> MCPServer:
@@ -39,7 +40,7 @@ def build_server(db_path: str) -> MCPServer:
     def case_info() -> dict:
         return run(record.case_info)
 
-    @server.tool(description="Find facts, banked text, letters, contradictions or old-timeline sections. Results are pointers, not reads: open what you need. kinds: any of fact, bank, correspondence, contradiction, legacy.")
+    @server.tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions or old-timeline sections. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy.")
     def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
         return run(lambda con: _search(con, query, kinds=kinds, limit=limit))
 
@@ -47,7 +48,7 @@ def build_server(db_path: str) -> MCPServer:
     def open_fact(fact_id: str) -> dict:
         return run(lambda con: record.open_fact(con, fact_id))
 
-    @server.tool(description="Read a banked entry word for word: a section (S6.13), a block inside it (S6.13/B2) or a pinpoint (P6.13.2). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
+    @server.tool(description="Read a banked entry: a section (S6.13), a block inside it (S6.13/B2), a pinpoint (P6.13.2), or machine-read OCR text for a whole file (O0012) or one page (O0012.3). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
     def open_bank(bank_id: str, start_char: int = 0, max_chars: int = 20000) -> dict:
         return run(lambda con: record.open_bank(con, bank_id, start_char, max_chars))
 
@@ -82,6 +83,10 @@ def build_server(db_path: str) -> MCPServer:
     @server.tool(description="Suggest a new fact. It does not go into the record: a person ticks it in or out. Cite at least one page stamp, banked entry or letter in sources.")
     def propose_fact(date_text: str, title: str, body: str, sources: list[str], proposed_by: str, tier: str = "record") -> dict:
         return run(lambda con: record.propose_fact(con, date_text=date_text, title=title, body=body, sources=sources, proposed_by=proposed_by, tier=tier))
+
+    @server.tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
+    def list_open_items(status: str = "open") -> dict:
+        return run(lambda con: record.open_items(con, status))
 
     @server.tool(description="List proposals and their status: pending, accepted or rejected.")
     def list_proposals(status: str = "pending") -> dict:

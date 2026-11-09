@@ -16,6 +16,7 @@ def rebuild(con: sqlite3.Connection) -> int:
     for row in con.execute("SELECT bank_id, title, text FROM bank WHERE kind = 'section'").fetchall():
         intro = row["text"].split("\n### ", 1)[0]
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('bank', ?, ?, ?)", (row["bank_id"], row["title"], intro))
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'ocr', bank_id, title, text FROM bank WHERE kind = 'ocr_page'")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'correspondence', corr_id, coalesce(parties,''), coalesce(content,'') FROM correspondence")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'contradiction', d_id, title, coalesce(evidence,'') || ' ' || coalesce(why,'') FROM contradictions")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL")

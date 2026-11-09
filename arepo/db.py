@@ -8,7 +8,7 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 GENESIS = "0" * 64
 
 
@@ -36,7 +36,20 @@ def connect(path: str, create: bool = False) -> sqlite3.Connection:
         version = get_meta(con, "schema_version")
         if version is None:
             raise ArepoError(f"{path} isn't an Arepo case database (it has no schema version).")
+        if version != SCHEMA_VERSION:
+            raise ArepoError(f"{path} was made by an older Arepo (schema {version}; this one reads schema {SCHEMA_VERSION}). "
+                             "While the old files are the master, rebuild it with 'arepo import-legacy' into a new file.")
     return con
+
+
+def next_id(con: sqlite3.Connection, table: str, column: str, prefix: str, width: int = 0) -> str:
+    """The next free id like OI7 or DOC0379: one more than the highest number already used with that prefix."""
+    best = 0
+    for (v,) in con.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE ?", (prefix + "%",)):
+        tail = v[len(prefix):]
+        if tail.isdigit():
+            best = max(best, int(tail))
+    return f"{prefix}{best + 1:0{width}d}" if width else f"{prefix}{best + 1}"
 
 
 def get_meta(con: sqlite3.Connection, key: str):

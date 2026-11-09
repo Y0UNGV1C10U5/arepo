@@ -1,4 +1,6 @@
--- Arepo case database, schema version 1. One database file holds one case.
+-- Arepo case database, schema version 2. One database file holds one case.
+-- Version 2 adds machine-read OCR text to the bank, document status and where a file is held,
+-- the record of files received from a backup or delivery, and the list of open items.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -28,20 +30,25 @@ CREATE TABLE IF NOT EXISTS documents (
   page_total      INTEGER,
   added_at        TEXT NOT NULL,
   legacy_ref      TEXT,
+  status          TEXT NOT NULL DEFAULT 'in record' CHECK (status IN ('in record','received')),  -- received = arrived, not yet looked at
+  held_at         TEXT,              -- where the file sits on disk now, when known
   UNIQUE (case_id, file_path)
 );
 
--- The banked text: sections and blocks of the old appendix, and pinpoints inside them.
+-- The banked text: sections and blocks of the old appendix and pinpoints inside them (word for word),
+-- and machine-read OCR text, one entry per file and one per page (a finding aid: the page itself is the evidence).
 CREATE TABLE IF NOT EXISTS bank (
   bank_id    TEXT PRIMARY KEY,
-  kind       TEXT NOT NULL CHECK (kind IN ('section','block','pinpoint')),
-  label      TEXT NOT NULL,          -- '6.13' for a section, '6.13.2' for a pinpoint, a heading for a block
+  kind       TEXT NOT NULL CHECK (kind IN ('section','block','pinpoint','ocr_file','ocr_page')),
+  label      TEXT NOT NULL,          -- '6.13' for a section, '6.13.2' for a pinpoint, a heading for a block, the file name for OCR
   title      TEXT NOT NULL,
   text       TEXT NOT NULL,
   parent_id  TEXT REFERENCES bank(bank_id),
   line_start INTEGER,
   line_end   INTEGER,
-  legacy_ref TEXT
+  legacy_ref TEXT,
+  grade      TEXT,                   -- NULL = word for word from the record; 'machine-read' = OCR, a finding aid
+  page_num   INTEGER                 -- for OCR pages: the page of the file
 );
 CREATE INDEX IF NOT EXISTS bank_label ON bank(kind, label);
 
@@ -190,6 +197,37 @@ CREATE TABLE IF NOT EXISTS proposals (
   decision_note TEXT
 );
 
+-- Every file seen in a backup or delivery, and what was done with it. This is the manifest.
+CREATE TABLE IF NOT EXISTS received_files (
+  file_id     TEXT PRIMARY KEY,
+  batch       TEXT NOT NULL,              -- a name for the delivery, e.g. 'HILLSIDE BACKUP 2026-11-09'
+  source_path TEXT NOT NULL,              -- where it was found, relative to the delivery folder
+  inside_zip  TEXT,                       -- the zip it was found in, if any
+  file_name   TEXT NOT NULL,
+  bytes       INTEGER,
+  sha256      TEXT,
+  received_at TEXT NOT NULL,
+  outcome     TEXT NOT NULL,              -- plain English: what was done with it
+  kept_at     TEXT,                       -- where it now sits in the case folder, if it was kept
+  matched     TEXT,                       -- what it matched: a case-folder path or a record document
+  doc_id      TEXT REFERENCES documents(doc_id),
+  note        TEXT
+);
+CREATE INDEX IF NOT EXISTS received_files_batch ON received_files(batch);
+
+-- Things that need a person to deal with them. Raised by the importers, the intake or a person.
+CREATE TABLE IF NOT EXISTS open_items (
+  item_id   TEXT PRIMARY KEY,             -- 'OI1', 'OI2', ...
+  raised_at TEXT NOT NULL,
+  raised_by TEXT NOT NULL,
+  area      TEXT,                         -- e.g. files, OCR, record, setup
+  text      TEXT NOT NULL,
+  status    TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
+  closed_at TEXT,
+  closed_by TEXT,
+  note      TEXT
+);
+
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
   seq         INTEGER PRIMARY KEY,
@@ -209,7 +247,7 @@ BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.');
 
 -- Full-text search. These are filled by arepo.search.rebuild().
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
-  kind UNINDEXED,      -- fact | bank | correspondence | contradiction | legacy
+  kind UNINDEXED,      -- fact | bank | ocr | correspondence | contradiction | legacy
   object_id UNINDEXED,
   title,
   text,

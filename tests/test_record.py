@@ -154,5 +154,5 @@ def test_the_plug_offers_the_right_tools_and_never_a_write(sample_db):
     tools = asyncio.run(server.list_tools())
     names = {t.name for t in tools}
     assert names == {"case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions",
-                     "correspondence", "check", "propose_fact", "list_proposals"}
+                     "correspondence", "check", "propose_fact", "list_proposals", "list_open_items"}
     assert not any(n.startswith(("delete", "update", "edit", "write", "accept")) for n in names)

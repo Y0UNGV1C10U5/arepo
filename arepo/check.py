@@ -129,10 +129,22 @@ def run_check(con: sqlite3.Connection):
     reported["fact_refs_to_missing_contradictions"] = loose_d.get("contradiction", 0)
     say(f"  • {loose_d.get('correspondence', 0)} references from facts name a letter number, and {loose_d.get('contradiction', 0)} name a contradiction number, that isn't in the record.")
 
-    outside = con.execute("SELECT bank_ref FROM page_reviews WHERE bank_ref_kind = 'outside_ocr'").fetchall()
+    outside = con.execute("SELECT bank_ref FROM page_reviews WHERE bank_ref_kind = 'outside_ocr' AND bank_id IS NULL").fetchall()
     out_files = Counter(re.sub(r"\s+p\d+\b.*$", "", r[0].split("·", 1)[-1].strip()) for r in outside)
+    waiting = Counter()
+    for (ref,) in outside:
+        m = re.search(r"(OCR_TEXT_BANK_\S+?\.md)", ref or "")
+        waiting[m.group(1) if m else "an outside OCR bank"] += 1
+    machine = q("SELECT count(*) FROM page_reviews WHERE bank_ref_kind = 'outside_ocr' AND bank_id IS NOT NULL")
     reported["pages_banked_outside"] = len(outside)
-    say(f"  • {len(outside)} page reviews say the page's words are in an outside OCR bank that isn't loaded here ({len(out_files)} files), so they can't be checked yet.")
+    reported["page_looks_machine_read"] = machine
+    if machine:
+        say(f"  • {machine} page-looks have their words here as machine-read OCR text (a finding aid; the page itself is the evidence).")
+    if outside:
+        say(f"  • {len(outside)} page-looks still have their words in an outside OCR bank that isn't loaded ({len(out_files)} files): "
+            + "; ".join(f"{v} waiting for {k}" for k, v in waiting.most_common()) + ".")
+    else:
+        say("  • No page-look is waiting for an outside OCR bank.")
 
     gaps = 0
     missing_pages = 0
@@ -167,10 +179,18 @@ def run_check(con: sqlite3.Connection):
     say(f"  • {open_d} contradictions are open.")
     pending = q("SELECT count(*) FROM proposals WHERE status = 'pending'")
     say(f"  • {pending} proposals are waiting for a tick.")
+    received = q("SELECT count(*) FROM documents WHERE status = 'received'")
+    reported["documents_received_not_looked_at"] = received
+    if received:
+        say(f"  • {received} documents have arrived and are waiting to be looked at.")
+    n_items = q("SELECT count(*) FROM open_items WHERE status = 'open'")
+    reported["open_items"] = n_items
+    say(f"  • {n_items} open items need a person ('arepo items' lists them).")
 
     verdict = "CLEAN" if blocking == 0 else f"{blocking} blocking"
     summary = (f"RECORD CHECK: {n_facts} facts · {n_pages} pages · {n_docs} documents · {n_bank} bank entries | {verdict} | "
-               f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}")
+               f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
+               f" · received not looked at {received} · open items {n_items}")
     say("")
     say(summary)
     summ = {"facts": n_facts, "pages": n_pages, "documents": n_docs, "bank": n_bank, "page_reviews": n_rev,

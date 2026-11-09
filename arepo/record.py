@@ -32,6 +32,9 @@ def case_info(con: sqlite3.Connection) -> dict:
             "bank_entries": q("SELECT count(*) FROM bank"), "correspondence": q("SELECT count(*) FROM correspondence"),
             "contradictions": q("SELECT count(*) FROM contradictions"), "clocks": q("SELECT count(*) FROM clocks"),
             "pending_proposals": q("SELECT count(*) FROM proposals WHERE status = 'pending'"),
+            "ocr_pages_machine_read": q("SELECT count(*) FROM bank WHERE kind = 'ocr_page'"),
+            "documents_received_not_yet_looked_at": q("SELECT count(*) FROM documents WHERE status = 'received'"),
+            "open_items": q("SELECT count(*) FROM open_items WHERE status = 'open'"),
         },
     }
 
@@ -69,16 +72,21 @@ def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
 def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
     b = con.execute("SELECT * FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
     if not b:
-        raise ArepoError(f"There's no banked entry {bank_id}. Banked sections look like S6.13, pinpoints like P6.13.2.")
+        raise ArepoError(f"There's no banked entry {bank_id}. Banked sections look like S6.13, pinpoints like P6.13.2, machine-read OCR like O0012 or O0012.3.")
     text = b["text"]
     start = max(0, int(start_char))
     end = min(len(text), start + max(1000, int(max_chars)))
-    out = {k: b[k] for k in ("bank_id", "kind", "label", "title", "parent_id", "legacy_ref")}
+    out = {k: b[k] for k in ("bank_id", "kind", "label", "title", "parent_id", "legacy_ref", "grade", "page_num")}
     out.update(text=text[start:end], start_char=start, end_char=end, total_chars=len(text),
                complete=(start == 0 and end == len(text)),
                next_start=(end if end < len(text) else None))
+    notes = []
+    if b["grade"] == "machine-read":
+        notes.append("Machine-read text (OCR). A finding aid: look at the page itself before relying on the exact words.")
     if end < len(text):
-        out["note"] = f"This is part of the entry. Read on with start_char={end} until next_start is empty; only then has it been read in full."
+        notes.append(f"This is part of the entry. Read on with start_char={end} until next_start is empty; only then has it been read in full.")
+    if notes:
+        out["note"] = " ".join(notes)
     out["inside"] = [{"id": r["bank_id"], "kind": r["kind"], "title": r["title"]}
                      for r in con.execute("SELECT bank_id, kind, title FROM bank WHERE parent_id = ? ORDER BY line_start", (bank_id,))]
     out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? ORDER BY stamp", (bank_id,))]
@@ -107,9 +115,19 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
     for r in con.execute("SELECT * FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)):
         out["looks"].append({k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
                                                  "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")})
-    if p["bank_id"]:
-        b = con.execute("SELECT bank_id, kind, title FROM bank WHERE bank_id = ?", (p["bank_id"],)).fetchone()
-        out["words_banked_in"] = {"open_with": "open_bank", "id": b["bank_id"], "kind": b["kind"], "title": b["title"]}
+    def entry(bank_id):
+        b = con.execute("SELECT bank_id, kind, title, grade FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
+        return {"open_with": "open_bank", "id": b["bank_id"], "kind": b["kind"], "title": b["title"],
+                "grade": b["grade"] or "word for word"} if b else None
+    ids = [p["bank_id"]] if p["bank_id"] else []
+    ids += [r[0] for r in con.execute("SELECT DISTINCT bank_id FROM page_reviews WHERE page_id = ? AND bank_id IS NOT NULL", (p["page_id"],))
+            if r[0] not in ids]
+    if ids:
+        out["words_banked_in"] = entry(ids[0])
+        if len(ids) > 1:
+            out["also_banked_in"] = [entry(i) for i in ids[1:]]
+        if out["words_banked_in"] and out["words_banked_in"]["grade"] == "machine-read":
+            out["note"] = "This page's words here are machine-read (OCR): a finding aid. Look at the page itself before relying on the exact words."
     else:
         kinds = {r["bank_ref_kind"] for r in con.execute("SELECT bank_ref_kind FROM page_reviews WHERE page_id = ?", (p["page_id"],))}
         out["words_banked_in"] = None
@@ -162,12 +180,45 @@ def correspondence(con: sqlite3.Connection, date_from=None, date_to=None) -> lis
     return [_row(r) for r in con.execute(sql, args)]
 
 
+def open_items(con: sqlite3.Connection, status: str = "open") -> list:
+    rows = con.execute("SELECT * FROM open_items WHERE (? = 'all' OR status = ?) ORDER BY CAST(substr(item_id, 3) AS INTEGER)", (status, status))
+    return [_row(r) for r in rows]
+
+
+def raise_item(con: sqlite3.Connection, text: str, *, who: str, area: str = "", note: str = "") -> str:
+    """Add an open item. Returns its id. Doesn't commit."""
+    from .db import next_id
+    if not text.strip():
+        raise ArepoError("An open item needs words saying what needs dealing with.")
+    iid = next_id(con, "open_items", "item_id", "OI")
+    con.execute("INSERT INTO open_items(item_id, raised_at, raised_by, area, text, status, note) VALUES (?,?,?,?,?, 'open', ?)",
+                (iid, now(), who, area or None, text.strip(), note or None))
+    audit(con, who, "raise-item", iid, {"area": area, "text": text.strip()})
+    return iid
+
+
+def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "") -> str:
+    r = con.execute("SELECT status FROM open_items WHERE item_id = ?", (item_id,)).fetchone()
+    if not r:
+        raise ArepoError(f"There's no open item {item_id}.")
+    if r["status"] == "closed":
+        raise ArepoError(f"{item_id} is already closed.")
+    con.execute("UPDATE open_items SET status = 'closed', closed_at = ?, closed_by = ?, note = coalesce(note || ' | ', '') || ? WHERE item_id = ?",
+                (now(), who, note, item_id))
+    audit(con, who, "close-item", item_id, {"note": note})
+    return f"Closed {item_id}."
+
+
 def open_any(con: sqlite3.Connection, ident: str) -> dict:
     i = ident.strip()
     if re.match(r"^F\d+$", i):
         return open_fact(con, i)
-    if re.match(r"^[SP]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
+    if re.match(r"^[SPO]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
         return open_bank(con, i)
+    if re.match(r"^OI\d+$", i):
+        r = con.execute("SELECT * FROM open_items WHERE item_id = ?", (i,)).fetchone()
+        if r:
+            return _row(r)
     if re.match(r"^C\d+$", i):
         r = con.execute("SELECT * FROM correspondence WHERE corr_id = ?", (i,)).fetchone()
         if r:
