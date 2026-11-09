@@ -9,8 +9,8 @@ from __future__ import annotations
 import csv
 import fnmatch
 import hashlib
-import json
 import os
+import re
 import shutil
 import zipfile
 from collections import Counter
@@ -21,6 +21,7 @@ from .record import raise_item
 ALREADY_HERE = "already in the case folder"
 SAME_IN_BATCH = "same as another file in this delivery"
 COPIED_RECORD = "copied in: in the record but missing from the case folder"
+COPIED_VERSION = "copied in: same name as a case-folder file, different contents"
 COPIED_NEW = "copied in: new to the case folder"
 LEFT_ALONE = "left where it is: you said to leave files like this"
 ZIP_COPIED = "copied in: a zip holding files the case folder doesn't have"
@@ -28,6 +29,9 @@ ZIP_COVERED = "not copied: a zip whose contents are all here already"
 ZIP_BAD = "not opened: the zip couldn't be read"
 MEMBER_NEW = "inside a zip: new to the case folder"
 MEMBER_RECORD = "inside a zip: in the record but missing from the case folder"
+MEMBER_VERSION = "inside a zip: same name as a case-folder file, different contents"
+COPY_OUTCOMES = (COPIED_RECORD, COPIED_VERSION, COPIED_NEW, ZIP_COPIED)
+MEMBER_NEEDS = (MEMBER_NEW, MEMBER_RECORD, MEMBER_VERSION)
 
 
 def _sha_stream(f) -> str:
@@ -37,17 +41,24 @@ def _sha_stream(f) -> str:
     return h.hexdigest()
 
 
-def _index_folder(root: str, skip: set) -> dict:
-    """sha256 -> list of paths relative to root, for every file under root except the skipped paths."""
-    idx = {}
+def name_key(name: str) -> str:
+    """A file name with case, spaces and punctuation flattened, so 'Apt 403 Lease—1_1_2022.pdf' meets 'Apt_403_Lease_1_1_2022.pdf'."""
+    return re.sub(r"[^a-z0-9]+", "_", os.path.basename(name).lower()).strip("_")
+
+
+def _index_folder(root: str, skip: set):
+    """(sha256 -> paths, name key -> paths), paths relative to root, for every file under root except the skipped paths."""
+    by_sha, by_name = {}, {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if os.path.join(dirpath, d) not in skip and d != ".git")
         for fn in sorted(filenames):
             p = os.path.join(dirpath, fn)
             if p in skip or os.path.islink(p):
                 continue
-            idx.setdefault(sha256_file(p), []).append(os.path.relpath(p, root))
-    return idx
+            rel = os.path.relpath(p, root)
+            by_sha.setdefault(sha256_file(p), []).append(rel)
+            by_name.setdefault(name_key(fn), []).append(rel)
+    return by_sha, by_name
 
 
 def _copy_new(src: str, dst: str, want_sha: str) -> str:
@@ -78,10 +89,12 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         raise ArepoError(f"A delivery called '{batch}' is already in the record. Give this one its own name.")
     db_abs = os.path.abspath(db_path)
     skip = {keep_dir, db_abs, db_abs + "-wal", db_abs + "-shm", db_abs + "-journal"}
-    here = _index_folder(case_folder, skip)
-    record = {}
-    for r in con.execute("SELECT doc_id, sha256 FROM documents WHERE sha256 IS NOT NULL AND sha256 != ''"):
-        record.setdefault(r["sha256"].lower(), []).append(r["doc_id"])
+    here, here_names = _index_folder(case_folder, skip)
+    record, record_names = {}, {}
+    for r in con.execute("SELECT doc_id, file_name, sha256 FROM documents WHERE status = 'in record'"):
+        if r["sha256"]:
+            record.setdefault(r["sha256"].lower(), []).append(r["doc_id"])
+        record_names.setdefault(name_key(r["file_name"]), []).append(r["doc_id"])
     t = now()
 
     def left(rel):
@@ -99,14 +112,21 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             (zips if p.lower().endswith(".zip") and zipfile.is_zipfile(p) else plain).append(p)
 
     def place(sha, rel, size, inside=None):
-        """Work out what to do with one file or zip member. Returns (outcome, matched, doc_ids)."""
+        """Work out what to do with one file or zip member. Returns (outcome, matched, doc_ids).
+        Fingerprints decide first. Names only match a record document whose stored fingerprint is of a converted copy."""
+        key = name_key(rel)
+        docs = record.get(sha) or record_names.get(key, [])
         if sha in here:
-            return ALREADY_HERE, here[sha][0], record.get(sha, [])
+            return ALREADY_HERE, here[sha][0], docs
         if sha in seen:
-            return SAME_IN_BATCH, seen[sha], record.get(sha, [])
+            return SAME_IN_BATCH, seen[sha], docs
         seen[sha] = (inside + " → " if inside else "") + rel
         if sha in record:
-            return (MEMBER_RECORD if inside else COPIED_RECORD), "record: " + ", ".join(record[sha]), record[sha]
+            return (MEMBER_RECORD if inside else COPIED_RECORD), "record, same fingerprint: " + ", ".join(record[sha]), record[sha]
+        if key in record_names and key not in here_names:
+            return (MEMBER_RECORD if inside else COPIED_RECORD), "record, same name: " + ", ".join(record_names[key]), record_names[key]
+        if key in here_names:
+            return (MEMBER_VERSION if inside else COPIED_VERSION), here_names[key][0], docs
         return (MEMBER_NEW if inside else COPIED_NEW), None, []
 
     copied = []
@@ -121,7 +141,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             continue
         outcome, matched, doc_ids = place(sha, rel, size)
         kept = None
-        if outcome in (COPIED_RECORD, COPIED_NEW):
+        if outcome in (COPIED_RECORD, COPIED_VERSION, COPIED_NEW):
             kept = os.path.join(keep_dir, rel)
             if not dry_run:
                 kept = _copy_new(p, kept, sha)
@@ -163,7 +183,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             rows.append(dict(source_path=rel, inside_zip=None, file_name=os.path.basename(p), bytes=size, sha256=sha,
                              outcome=ZIP_BAD, kept_at=None, matched=None, doc_ids=[], note=str(e)[:200]))
             continue
-        needs = [m for m in members if m["outcome"] in (MEMBER_NEW, MEMBER_RECORD)]
+        needs = [m for m in members if m["outcome"] in MEMBER_NEEDS]
         if needs:
             kept = os.path.join(keep_dir, rel)
             if not dry_run:
@@ -180,14 +200,26 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         rows.extend(members)
 
     counts = Counter(r["outcome"] for r in rows)
-    found_docs = {d for r in rows for d in r["doc_ids"]}
     all_docs = [r[0] for r in con.execute("SELECT doc_id FROM documents WHERE status = 'in record' ORDER BY doc_id")]
-    have_by_sha = {d for sha, ds in record.items() if sha in here for d in ds}
-    missing_docs = [d for d in all_docs if d not in have_by_sha and d not in found_docs]
+    have, have_how = {}, Counter()
+    for sha, ds in record.items():
+        if sha in here:
+            for d in ds:
+                if d not in have:
+                    have[d] = here[sha][0]
+                    have_how["same fingerprint"] += 1
+    for key, ds in record_names.items():
+        if key in here_names:
+            for d in ds:
+                if d not in have:
+                    have[d] = here_names[key][0]
+                    have_how["same name"] += 1
+    found_docs = {d for r in rows if r["outcome"] in (COPIED_RECORD, MEMBER_RECORD) for d in r["doc_ids"]} - set(have)
+    missing_docs = [d for d in all_docs if d not in have and d not in found_docs]
     report = {"batch": batch, "delivery_folder": src, "case_folder": case_folder, "kept_in": keep_dir, "files_seen": len(rows),
-              "outcomes": dict(counts), "copied": len(copied), "bytes_copied": sum(os.path.getsize(c) for c in copied if os.path.exists(c)),
-              "record_documents": len(all_docs), "record_documents_in_case_folder": len(have_by_sha),
-              "record_documents_found_in_delivery": len(found_docs - have_by_sha), "record_documents_found_nowhere": len(missing_docs),
+              "outcomes": dict(counts), "copied": len(copied), "bytes_copied": sum(r["bytes"] or 0 for r in rows if r["outcome"] in COPY_OUTCOMES),
+              "record_documents": len(all_docs), "record_documents_in_case_folder": len(have), "matched_how": dict(have_how),
+              "record_documents_found_in_delivery": len(found_docs), "record_documents_found_nowhere": len(missing_docs),
               "dry_run": dry_run}
     if dry_run:
         con.close()
@@ -198,7 +230,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         for r in rows:
             fid = next_id(con, "received_files", "file_id", "RF", 5)
             doc_id = r["doc_ids"][0] if r["doc_ids"] else None
-            if r["outcome"] in (COPIED_NEW, ZIP_COPIED):
+            if r["outcome"] in (COPIED_NEW, COPIED_VERSION, ZIP_COPIED):
                 doc_id = next_id(con, "documents", "doc_id", "DOC", 4)
                 case_id = con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()[0]
                 con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref, status, held_at) "
@@ -213,10 +245,8 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
                         (fid, batch, r["source_path"], r["inside_zip"], r["file_name"], r["bytes"], r["sha256"], t, r["outcome"], r["kept_at"],
                          r["matched"], doc_id, r["note"]))
         # Record documents already sitting in the case folder: note where.
-        for sha, ds in record.items():
-            if sha in here:
-                con.execute(f"UPDATE documents SET held_at = ? WHERE held_at IS NULL AND doc_id IN ({','.join('?' * len(ds))})",
-                            [os.path.join(case_folder, here[sha][0]), *ds])
+        for d, rel in have.items():
+            con.execute("UPDATE documents SET held_at = ? WHERE held_at IS NULL AND doc_id = ?", (os.path.join(case_folder, rel), d))
         items = []
         if counts.get(LEFT_ALONE):
             names = sorted({r["file_name"] for r in rows if r["outcome"] == LEFT_ALONE})
@@ -259,9 +289,12 @@ def _write_manifest(con, keep_dir: str, batch: str, report: dict, rows: list, mi
          "## What happened to each file", ""]
     for k, v in sorted(report["outcomes"].items(), key=lambda kv: -kv[1]):
         L.append(f"- {v} — {k}")
-    L += ["", f"The record lists {report['record_documents']} documents. {report['record_documents_in_case_folder']} are in the case folder, "
-              f"{report['record_documents_found_in_delivery']} more were found in this delivery, and {report['record_documents_found_nowhere']} are in neither.", ""]
-    for title, keys in (("Copied into this folder", (COPIED_RECORD, COPIED_NEW, ZIP_COPIED)), ("New files inside zips that were copied", (MEMBER_NEW, MEMBER_RECORD)),
+    how = ", ".join(f"{v} by {k}" for k, v in report["matched_how"].items())
+    L += ["", f"The record lists {report['record_documents']} documents. {report['record_documents_in_case_folder']} are in the case folder"
+              + (f" ({how})" if how else "") + f", {report['record_documents_found_in_delivery']} more were found in this delivery, "
+              f"and {report['record_documents_found_nowhere']} are in neither. (Many fingerprints in the old ledger are of the converted copies the old project held, "
+              "so a match by name is used when the fingerprint can't match.)", ""]
+    for title, keys in (("Copied into this folder", COPY_OUTCOMES), ("New files inside zips that were copied", MEMBER_NEEDS),
                         ("Left where they are", (LEFT_ALONE,)), ("Zips that couldn't be opened", (ZIP_BAD,))):
         sel = [r for r in rows if r["outcome"] in keys]
         if not sel:

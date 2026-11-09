@@ -164,6 +164,22 @@ def test_receive_copies_only_what_is_missing_and_changes_nothing_else(sample_db,
         receive(db, str(dl), str(case), batch="TEST BACKUP", keep_in="Inbox/OTHER", who="test")
 
 
+def test_receive_matches_by_name_when_fingerprints_cant(sample_db, tmp_path):
+    db, _ = sample_db
+    case, dl = tmp_path / "case", tmp_path / "dl"
+    case.mkdir()
+    dl.mkdir()
+    (case / "letter one.pdf").write_bytes(b"original letter")
+    (dl / "Notice.PDF").write_bytes(b"the notice as scanned")      # the record knows notice.pdf, by a converted copy's fingerprint
+    (dl / "letter one.pdf").write_bytes(b"a different letter one")   # same name as a case-folder file, different contents
+    rep = receive(db, str(dl), str(case), batch="NAMES", keep_in="Inbox/NAMES", who="test")
+    assert rep["outcomes"] == {COPIED_RECORD: 1, "copied in: same name as a case-folder file, different contents": 1}
+    assert rep["matched_how"] == {"same name": 1}
+    con = connect(db)
+    assert con.execute("SELECT held_at FROM documents WHERE file_name = 'notice.pdf'").fetchone()[0].endswith("Notice.PDF")
+    assert con.execute("SELECT held_at FROM documents WHERE file_name = 'letter_one.pdf'").fetchone()[0].endswith("letter one.pdf")
+
+
 def test_receive_dry_run_touches_nothing(sample_db, tmp_path):
     db, _ = sample_db
     case, dl = tmp_path / "case", tmp_path / "dl"
