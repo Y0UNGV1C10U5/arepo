@@ -104,3 +104,9 @@ The same reviewer checked the round 1 fixes and looked again. It marked fixes 1 
 
 **Next**
 Andy confirms the 64 documents as they're checked. Cold review by a different AI, and tests 1 and 3, still to come.
+
+## Confirm by content — 9 November 2026
+
+Andy asked whether the 64 documents found by name were an architecture problem. They aren't: they come from moving an old record across, because the old project's fingerprints are of converted copies. Anything that arrives through Arepo's own intake is fingerprinted on arrival and needs no confirming. Any firm moving an old case in will meet the same thing once, during setup.
+
+To clear them, `arepo confirm --by-content` compares each held file's words with the record's own text for that document and confirms the clear matches, leaving the rest for a person with the reason. Pages that fail get a second, higher-resolution reading before anything is decided. A dry run on Hillside matched 51 of the 64 on the first reading; the pages that didn't match were checked for reordering and none had moved, so those documents genuinely read differently and stay with Andy.

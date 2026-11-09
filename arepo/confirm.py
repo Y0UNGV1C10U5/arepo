@@ -45,15 +45,27 @@ def _run(args, timeout=300) -> str:
         return ""
 
 
-def _ocr_pdf_page(path: str, page: int, tmp: str) -> str:
-    prefix = os.path.join(tmp, f"{abs(hash(path))}-{page}")
-    _run(["pdftoppm", "-r", "200", "-gray", "-png", "-f", str(page), "-l", str(page), "-singlefile", path, prefix])
+def _ocr_pdf_page(path: str, page: int, tmp: str, dpi: int = 200, psm: str = "6") -> str:
+    prefix = os.path.join(tmp, f"{abs(hash(path))}-{page}-{dpi}")
+    _run(["pdftoppm", "-r", str(dpi), "-gray", "-png", "-f", str(page), "-l", str(page), "-singlefile", path, prefix])
     img = prefix + ".png"
     if not os.path.exists(img):
         return ""
-    text = _run(["tesseract", img, "-", "--psm", "6"])
+    text = _run(["tesseract", img, "-", "--psm", psm])
     os.remove(img)
     return text
+
+
+def second_look(path: str, rec: dict, texts: list, pages, pool, tmp) -> tuple:
+    """Read pages that didn't match again, as pictures at a higher resolution, and keep whichever reading of each page
+    is closer to the record. A page's hidden text layer or a rough first reading shouldn't make a real match look wrong."""
+    again = dict(zip(pages, pool.map(lambda p: _ocr_pdf_page(path, p, tmp, dpi=300, psm="4"), pages)))
+    out, used = list(texts), []
+    for p, t in again.items():
+        if overlap(words(rec[p]), words(t)) > overlap(words(rec[p]), words(texts[p - 1])):
+            out[p - 1] = t
+            used.append(p)
+    return out, used
 
 
 def held_pages(path: str, pool: ThreadPoolExecutor, tmp: str):
@@ -150,6 +162,14 @@ def confirm_by_content(db_path: str, *, who: str, apply: bool = True, workers: i
                     continue
                 kind, rec = record_text(con, d)
                 ok, reason, ev = judge(kind, rec, n, texts, d["page_total"])
+                low = [p for p, s in (ev.get("page_scores") or {}).items() if s < PAGE_MATCH]
+                if not ok and low and d["held_at"].lower().endswith(".pdf"):
+                    texts2, used = second_look(d["held_at"], rec, texts, low, pool, tmp)
+                    if used:
+                        ok2, reason2, ev2 = judge(kind, rec, n, texts2, d["page_total"])
+                        if ok2:
+                            ok, reason, ev = ok2, f"{reason2}; page{'s' if len(used) > 1 else ''} {', '.join(map(str, used))} read a second time", \
+                                ev2 | {"read_a_second_time": used}
                 results.append({"doc_id": d["doc_id"], "file_name": d["file_name"], "matches": ok, "reason": reason,
                                 "evidence": ev | {"file_read_by": read_how, "pages_in_file": n}})
         if apply:

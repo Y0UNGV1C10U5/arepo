@@ -8,3 +8,6 @@ Every outside component Arepo uses, what it's for, and its licence. Rule: only M
 | SQLite, with FTS5 | The case database and its search | Public domain | Inside |
 | MCP Python SDK (`mcp`) | The plug that AIs connect to | MIT | Inside |
 | pytest | Running the tests | MIT | Tests only |
+| ReportLab | Making sample PDFs in the tests | BSD | Tests only |
+| Poppler utilities (`pdfinfo`, `pdftotext`, `pdftoppm`) | Reading PDFs when confirming documents by content | GPL | Beside: run as separate programs, not built in |
+| Tesseract OCR | Machine-reading scans and photos when confirming documents by content | Apache 2.0 | Beside: run as a separate program |

@@ -103,6 +103,33 @@ def test_clear_matches_are_confirmed_and_the_rest_left_for_a_person(located):
     assert blocking == 0 and "(1 file to confirm)" in text.splitlines()[-1]
 
 
+def test_a_misleading_text_layer_gets_a_second_look(sample_db, tmp_path):
+    """A scanned page whose hidden text layer says something else: the first reading fails, the second (as a picture) matches."""
+    from reportlab.lib.pagesizes import letter
+    from arepo.confirm import confirm_by_content
+    db, _ = sample_db
+    bank = tmp_path / "OCR_TEXT_BANK_TEST.md"
+    bank.write_text(bank_md({"lease.pdf": [LEASE]}), encoding="utf-8")
+    import_ocr_bank(db, str(bank))
+    case, dl, work = tmp_path / "case", tmp_path / "dl", tmp_path / "work"
+    for d in (case, dl, work):
+        d.mkdir()
+    make_scanned_pdf(work / "scan.pdf", [LEASE], work)
+    subprocess.run(["pdftoppm", "-r", "150", "-png", "-singlefile", str(work / "scan.pdf"), str(work / "img")], check=True)
+    c = canvas_mod.Canvas(str(case / "Lease.pdf"), pagesize=letter)
+    c.drawImage(str(work / "img.png"), 0, 0, width=letter[0], height=letter[1])
+    t = c.beginText(72, 100)
+    t.setTextRenderMode(3)                                   # invisible text, like a bad scanner's text layer
+    for line in textwrap.wrap(OTHER[0], 70):
+        t.textLine(line)
+    c.drawText(t)
+    c.showPage()
+    c.save()
+    receive(db, str(dl), str(case), batch="L", keep_in="Inbox/L", who="test")
+    [r] = confirm_by_content(db, who="test", apply=False)
+    assert r["matches"] and "read a second time" in r["reason"] and r["evidence"]["read_a_second_time"] == [1]
+
+
 def test_a_different_page_count_is_never_a_match(located, tmp_path):
     from arepo.confirm import confirm_by_content
     con = connect(located)
