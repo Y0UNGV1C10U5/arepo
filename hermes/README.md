@@ -40,16 +40,21 @@ the words that put a file behind the Valuation lock. `log` and `state_dir` are o
 
 ### Wiring it into a profile
 
+It goes in as a Hermes plugin, because Hermes WebUI runs the AI inside its own process, where
+plugins load but shell hooks don't. Copy the `record-guard` folder into the profile's `plugins/`
+folder, put `record_guard.py` and the profile's `record_guard.json` inside it, and switch it on:
+
 ```yaml
-hooks:
-  pre_tool_call:
-    - matcher: "terminal|execute_code|process_manage|write_file|patch|read_file|search_files|skill_manage|cronjob_manage|mcp_(?!arepo_).*"
-      command: "/usr/bin/python3 <profile>/agent-hooks/record_guard.py"
-      timeout: 15
-      fail_closed: true
+plugins:
+  enabled:
+    - record-guard
 approvals:
   cron_mode: deny
 ```
 
-Hermes runs a hook only after it's been allowed once for that profile (its shell-hook allowlist).
-After changing the hook or the config, start a new chat (or restart the WebUI) so Hermes picks it up.
+The same script also works as a shell hook (`python3 record_guard.py` reads the call on stdin),
+for a Hermes that loads hooks but not plugins. After changing the plugin or the config, start a
+new chat (or restart the WebUI and the gateway) so Hermes picks it up.
+
+When it can't tell which folder a chat's terminal is in, a name that exists in a case folder is
+treated as that file: `rm notes.md` is refused if a case folder holds a `notes.md`. Use a full path.

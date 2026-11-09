@@ -1,0 +1,5 @@
+name: record-guard
+version: "1.0"
+description: "Checks each tool call against the case's rules before it runs: ticks ask the person, case-folder files are never deleted or overwritten, mail is never sent, locked papers and PaneRelay ask first, and the AI can't change its own rules."
+provides_hooks:
+  - pre_tool_call

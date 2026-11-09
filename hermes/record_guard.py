@@ -73,7 +73,7 @@ HERMES_SETTINGS = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\b(config\s+(
                              r"curator\s+(unlock|unpin)|skills\s+(install|uninstall|reset|remove)|profile\s+(delete|remove|rename))\b|"
                              r"\b(hermes|hillside-arepo)(\s+-p\s+\S+)?\s+update\b")
 CONTROL_NAMES = ("config.yaml", "SOUL.md", ".env", "shell-hooks-allowlist.json")
-CONTROL_DIRS = ("agent-hooks", "skills", "reference", "kit")
+CONTROL_DIRS = ("agent-hooks", "plugins", "skills", "reference", "kit")
 CRON_CHANGES = frozenset({"create", "add", "update", "edit", "remove", "delete", "pause", "resume", "run", "trigger"})
 
 
@@ -98,6 +98,26 @@ class Settings:
 
     def in_case(self, path: str | None) -> bool:
         return bool(path) and any(_under(path, r) for r in self.case_roots)
+
+    def found_in_case(self, rel: str) -> bool:
+        """With the working folder unknown, could this relative name be a case file? Looks for it
+        (or, with wildcards, anything matching it) in every folder of every case, four levels deep."""
+        import glob
+        if not rel or rel.startswith(("/", "~", "$")):
+            return False
+        seen = 0
+        for root in self.case_roots:
+            for here, dirs, _files in os.walk(root):
+                depth = here[len(root):].count(os.sep)
+                if depth >= 4:
+                    dirs[:] = []
+                seen += 1
+                if seen > 5000:
+                    return False
+                target = os.path.join(here, rel)
+                if (glob.glob(glob.escape(here) + os.sep + rel) if _wild(rel) else os.path.lexists(target)):
+                    return True
+        return False
 
     def is_case_db(self, path: str) -> bool:
         return path in self.case_dbs or (path.lower().endswith((".db", ".sqlite", ".sqlite3")) and self.in_case(path))
@@ -341,9 +361,11 @@ class Shell:
         for f in operands:
             p = self.path(f)
             if p is None:
-                if self.cwd is None and not f.startswith(("/", "~", "$")):
-                    if self.s.names_case(" ".join(operands)):
-                        self.blocks.append(_KEEP)
+                # Working folder unknown (a chat's terminal can start inside the case folder): a name
+                # that exists in a case folder is treated as that file.
+                if self.cwd is None and (self.s.found_in_case(f) or self.s.names_case(" ".join(operands))):
+                    self.blocks.append(_KEEP)
+                    return
                 continue
             if self.s.in_case(p) or (_wild(f) and self.s.names_case(f)):
                 self.blocks.append(_KEEP)
@@ -351,6 +373,9 @@ class Shell:
 
     def _overwrite(self, word: str, how: str) -> None:
         p = self.path(word)
+        if p is None and self.cwd is None and self.s.found_in_case(word):
+            self.blocks.append(_KEEP)
+            return
         if p is None or not self.s.in_case(p):
             return
         if _wild(word) or "$" in word or "`" in word:
@@ -502,7 +527,9 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
     if tool in ("terminal", "process_manage"):
         text = str(args.get("command") or args.get("data") or "")
         workdir = args.get("workdir")
-        start = _real(workdir) if workdir else (remembered or (str(payload.get("cwd")) if payload.get("cwd") else None))
+        # Where the command runs: its own workdir, else the folder this chat last cd'd into. Hermes's own
+        # folder says nothing about the chat's terminal, so it isn't used: unknown is safer.
+        start = _real(workdir) if workdir else remembered
         sh = Shell(s, start)
         sh.run(text)
         blocks += sh.blocks
@@ -626,29 +653,46 @@ def _log(s: Settings, payload: dict, answer: dict) -> None:
         pass
 
 
-def main(argv: list[str]) -> int:
-    settings_path = HERE / "record_guard.json"
-    if "--settings" in argv:
-        settings_path = Path(argv[argv.index("--settings") + 1])
-    payload: dict = {}
+QUICK_PASS = frozenset({"terminal", "process_manage", "execute_code", "write_file", "patch", "read_file", "search_files",
+                        "skill_manage", "cronjob_manage"})
+
+
+def respond(payload: dict, settings_path: str | Path) -> dict | None:
+    """The whole answer for one call, as Hermes wants it: None, or an approve or block directive.
+    Shared by the shell hook (main) and the in-process plugin. Fails closed, except for plain reads."""
+    tool = str(payload.get("tool_name") or "")
+    if tool not in QUICK_PASS and not tool.startswith("mcp_"):
+        return None
     try:
-        raw = sys.stdin.read()
-        payload = json.loads(raw) if raw.strip() else {}
-        s = Settings(json.loads(settings_path.read_text(encoding="utf-8")))
-        state = _load_state(s)
+        s = Settings(json.loads(Path(settings_path).read_text(encoding="utf-8")))
+        state = _load_state(s) if tool == "terminal" else {}
         answer, new_cwd = decide(payload, s, state)
         if new_cwd is not None and payload.get("session_id") and (answer is None or answer["action"] == "approve"):
             state[str(payload["session_id"])] = {"cwd": new_cwd or None, "t": time.time()}
             _save_state(s, state)
         if answer:
             _log(s, payload, answer)
-            print(json.dumps(answer))
+        return answer
+    except Exception as exc:
+        if tool in ("read_file", "search_files"):
+            return None
+        return {"action": "block", "message": f"Record guard: it hit an error and refused this to be safe ({type(exc).__name__}: {exc})."}
+
+
+def main(argv: list[str]) -> int:
+    settings_path = HERE / "record_guard.json"
+    if "--settings" in argv:
+        settings_path = Path(argv[argv.index("--settings") + 1])
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError as exc:
+        print(json.dumps({"action": "block", "message": f"Record guard: it couldn't read the call ({exc})."}))
         return 0
-    except Exception as exc:  # fail closed, except for plain reads
-        if payload.get("tool_name") in ("read_file", "search_files"):
-            return 0
-        print(json.dumps({"action": "block", "message": f"Record guard: it hit an error and refused this to be safe ({type(exc).__name__}: {exc})."}))
-        return 0
+    answer = respond(payload, settings_path)
+    if answer:
+        print(json.dumps(answer))
+    return 0
 
 
 if __name__ == "__main__":

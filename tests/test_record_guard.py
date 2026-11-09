@@ -135,7 +135,10 @@ def test_the_working_folder_is_remembered_between_commands(world):
     assert action(ask("terminal", {"command": f'cd "{case}" && ls'}, session="s9")) == "go"
     assert action(ask("terminal", {"command": "rm letter.pdf"}, session="s9")) == "block"
     assert action(ask("terminal", {"command": "ls *.pdf | xargs rm"}, session="s9")) == "block"
-    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="other")) == "go"     # another chat, elsewhere
+    # A chat whose folder isn't known: a name that exists in a case folder counts as that file.
+    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="other")) == "block"
+    assert action(ask("terminal", {"command": "rm Outputs/*.md"}, session="other")) == "go"     # nothing there matches
+    assert action(ask("terminal", {"command": "rm stray-notes.txt"}, session="other")) == "go"
     assert action(ask("terminal", {"command": "cd /tmp"}, session="s9")) == "go"
     assert action(ask("terminal", {"command": "rm letter.pdf"}, session="s9")) == "go"
     assert action(ask("terminal", {"command": "rm letter.pdf", "workdir": str(case)}, session="s9")) == "block"
@@ -193,6 +196,32 @@ def test_it_refuses_when_it_cannot_decide(world, tmp_path):
     payload = json.dumps({"tool_name": "read_file", "tool_input": {"path": "/tmp/x"}})
     r = subprocess.run([sys.executable, str(GUARD), "--settings", str(bad)], input=payload, capture_output=True, text=True)
     assert r.stdout.strip() == ""                    # a plain read still goes ahead
+
+
+def test_the_plugin_gives_the_same_answers_inside_hermes(world, tmp_path):
+    """Hermes WebUI runs the AI inside its own process, where only plugins are loaded, so the guard
+    also comes as a plugin: the same rules, called in-process."""
+    import importlib.util
+    import shutil
+    plugin = tmp_path / "plugins" / "record-guard"
+    shutil.copytree(GUARD.parent / "record-guard", plugin)
+    shutil.copy(GUARD, plugin / "record_guard.py")
+    shutil.copy(world["settings"], plugin / "record_guard.json")
+    spec = importlib.util.spec_from_file_location("record_guard_plugin_under_test", plugin / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    hooks = {}
+
+    class Ctx:
+        def register_hook(self, name, fn):
+            hooks[name] = fn
+    mod.register(Ctx())
+    guard = hooks["pre_tool_call"]
+    case = world["case"]
+    assert guard(tool_name="terminal", args={"command": "arepo accept P1"}, task_id="t1")["action"] == "approve"
+    assert guard(tool_name="write_file", args={"path": str(case / "letter.pdf"), "content": "x"}, task_id="t1")["action"] == "block"
+    assert guard(tool_name="web_search", args={"query": "x"}, task_id="t1") is None
+    assert guard(tool_name="read_file", args={"path": str(case / "letter.pdf")}, task_id="t1") is None
 
 
 def test_every_ask_and_refusal_is_logged(world):
