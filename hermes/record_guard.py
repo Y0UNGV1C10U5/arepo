@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""The record guard: a check Hermes runs before the AI's tool calls in a case profile.
+
+Hermes starts this script before each tool call its matcher picks, hands it the call as JSON
+on stdin ({tool_name, tool_input, session_id, cwd, ...}) and reads one answer from stdout:
+
+  nothing                                            go ahead
+  {"action": "approve", "message": ..., "rule_key": ...}   ask the person first (an approval card)
+  {"action": "block", "message": ...}                refused; the message goes back to the AI
+
+What it holds, in plain English:
+  1. Ticks are the person's. An Arepo command that ticks, settles, signs off or otherwise changes
+     the record, Arepo's own code run directly, or a case database opened outside Arepo, asks the
+     person first, one exact command at a time. With approvals switched off, or Hermes started
+     with --yolo, those are refused instead, so nothing reaches the record without the person.
+  2. Nothing in a case folder is deleted, moved or overwritten. New work goes into new files.
+  3. Email goes out only from the person. Sending, replying and forwarding are refused; drafts are fine.
+  4. A paper behind the Valuation lock opens only when the person says so.
+  5. PaneRelay (the person's logged-in Chrome) asks first.
+  6. The AI can't change the rules it runs under: the profile's config, SOUL, hooks, skills,
+     reference notes and changelog, or Hermes's own settings.
+  7. A new or changed scheduled job, or a change to a skill, asks first.
+
+It reads the words of a call. That makes it a fence against slips, not a lock: a call written to
+hide what it does can get past it. If it fails while deciding, it refuses, except for plain reads.
+
+Its settings sit beside it in record_guard.json (or --settings PATH). Nothing about any case is
+written in this file; the case folders are found from the settings when it runs:
+  case_roots       folders that hold case folders (or are one)
+  case_databases   extra case database files (any .db under a case root already counts)
+  profile_dir      the Hermes profile this guard protects
+  locked_words     words that, in a file name, put the file behind the Valuation lock
+  log              a file to log every ask and refusal to (optional)
+  state_dir        where it remembers each chat's working folder (optional)
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# Arepo commands that are the person's: they tick, settle, sign off or change the record outside
+# the plug. Everything else Arepo's command line does, the plug can do too, so it goes ahead.
+TICKS = frozenset({
+    "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
+    "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
+})
+SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
+                      "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
+DESTROY = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "srm", "wipe", "trash", "trash-put", "gio"})
+SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "(", ")", "\n"})
+REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>"})
+# Path.rename and Path.replace are left out on purpose: str.replace and DataFrame.rename look the same.
+PY_DESTROY = re.compile(r"\b(os\.(remove|unlink|rmdir|removedirs|rename|replace|truncate)|shutil\.(rmtree|move)|send2trash)\s*\(|"
+                        r"\.(unlink|rmdir)\s*\(")
+PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rwaxbt+]*[wax+][rwaxbt+]*['\"]|\.write_(text|bytes)\s*\(|"
+                      r"\bshutil\.(copy|copy2|copyfile|copytree)\s*\(|\.save\s*\(|\.to_(csv|excel|json|parquet)\s*\(")
+PY_SHELL = re.compile(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty\.spawn)\b")
+MAIL_SHELL = re.compile(r"\bgmail\s+(send|reply|forward)\b|\bdrafts?\s+send\b|\b(sendmail|msmtp|neomutt|mutt|mailx|swaks|ssmtp)\b|"
+                        r"\bmail\s+-s\b|\bhimalaya\b[^\n;|&]*\b(send|reply|forward)\b")
+MAIL_PY = re.compile(r"\bsmtplib\b|\.(messages|drafts)\(\)\s*\.\s*send\s*\(")
+PANERELAY = re.compile(r"\bpanerelay\b|--provider[ =]['\"]?panerelay", re.I)
+HERMES_SETTINGS = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\b(config\s+(set|edit|reset|unset|migrate)|hooks\s+revoke|"
+                             r"curator\s+(unlock|unpin)|skills\s+(install|uninstall|reset|remove)|profile\s+(delete|remove|rename))\b|"
+                             r"\b(hermes|hillside-arepo)(\s+-p\s+\S+)?\s+update\b")
+CONTROL_NAMES = ("config.yaml", "SOUL.md", ".env", "shell-hooks-allowlist.json")
+CONTROL_DIRS = ("agent-hooks", "skills", "reference", "kit")
+CRON_CHANGES = frozenset({"create", "add", "update", "edit", "remove", "delete", "pause", "resume", "run", "trigger"})
+
+
+class Settings:
+    def __init__(self, raw: dict):
+        self.home = os.path.expanduser("~")
+        self.case_roots = [_real(p) for p in raw.get("case_roots", [])]
+        self.case_dbs = [_real(p) for p in raw.get("case_databases", [])]
+        self.profile_dir = _real(raw["profile_dir"]) if raw.get("profile_dir") else None
+        self.locked = [w.lower() for w in raw.get("locked_words", []) if w.strip()]
+        self.log = raw.get("log")
+        state = raw.get("state_dir") or (os.path.join(self.profile_dir, "cache", "record_guard") if self.profile_dir else None)
+        self.state_dir = state
+        # What a call can name a case folder by: its full path, and each case folder's own name.
+        self.markers = []
+        for root in self.case_roots:
+            self.markers.append(root)
+            try:
+                self.markers += [e.name for e in os.scandir(root) if e.is_dir() and len(e.name) >= 10]
+            except OSError:
+                pass
+
+    def in_case(self, path: str | None) -> bool:
+        return bool(path) and any(_under(path, r) for r in self.case_roots)
+
+    def is_case_db(self, path: str) -> bool:
+        return path in self.case_dbs or (path.lower().endswith((".db", ".sqlite", ".sqlite3")) and self.in_case(path))
+
+    def names_case(self, text: str) -> bool:
+        flat = _flatten_home(text, self.home)
+        return any(m in flat for m in self.markers)
+
+    def locked_word(self, text: str) -> str | None:
+        low = text.lower()
+        return next((w for w in self.locked if w in low), None)
+
+    def is_control(self, path: str) -> bool:
+        """The rules the AI runs under: Hermes's settings files anywhere, and the protected parts of the profile."""
+        name = os.path.basename(path)
+        if "/.hermes/" in path + "/" and (name in CONTROL_NAMES or name.endswith(".env")):
+            return True
+        if self.profile_dir and _under(path, self.profile_dir):
+            rel = os.path.relpath(path, self.profile_dir).split(os.sep)
+            return rel[0] in CONTROL_DIRS or rel[0] in CONTROL_NAMES or rel[0].upper().startswith("CHANGELOG")
+        return False
+
+
+def _real(p: str) -> str:
+    return os.path.realpath(os.path.expanduser(p))
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _flatten_home(text: str, home: str) -> str:
+    return re.sub(r"\$\{HOME\}|\$HOME|(?<![\w/])~(?=/|\s|$|['\"])", home, text)
+
+
+# ---------------------------------------------------------------- shell commands
+
+def _segments(text: str) -> list[list[str]] | None:
+    """Split shell text into simple commands (lists of words). None if it can't be split."""
+    out: list[list[str]] = []
+    for line in text.splitlines() or [text]:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        try:
+            words = list(lex)
+        except ValueError:
+            return None
+        cur: list[str] = []
+        for w in words:
+            if w in SEPARATORS or (set(w) <= set(";&|()") and w):
+                if cur:
+                    out.append(cur)
+                cur = []
+            else:
+                cur.append(w)
+        if cur:
+            out.append(cur)
+    return out
+
+
+def _strip_prefixes(words: list[str]) -> list[str]:
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w):
+            i += 1
+        elif os.path.basename(w) in PREFIXES:
+            i += 1
+            while i < len(words) and words[i].startswith("-"):   # the prefix's own options
+                i += 1 + (words[i] in ("-u", "-n", "-c", "-I", "-L", "-s", "-k", "-P"))
+            if os.path.basename(w) == "timeout" and i < len(words) and re.fullmatch(r"[\d.]+[smhd]?", words[i]):
+                i += 1
+        else:
+            break
+    return words[i:]
+
+
+class Shell:
+    """Reads shell text the way the guard needs: who's being run, on what, from which folder."""
+
+    def __init__(self, s: Settings, cwd: str | None):
+        self.s, self.cwd = s, cwd
+        self.blocks: list[str] = []
+        self.asks: list[str] = []
+
+    def path(self, word: str) -> str | None:
+        if not word or word.startswith("-"):
+            return None
+        w = _flatten_home(word, self.s.home)
+        if w.startswith("/"):
+            return _real(w) if not _wild(w) else os.path.normpath(w)
+        if self.cwd is None:
+            return None
+        return _real(os.path.join(self.cwd, w)) if not _wild(w) else os.path.normpath(os.path.join(self.cwd, w))
+
+    def run(self, text: str, depth: int = 0) -> None:
+        flat = _flatten_home(text, self.s.home)
+        self.flat = flat
+        if MAIL_SHELL.search(flat):
+            self.blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
+        if HERMES_SETTINGS.search(flat):
+            self.blocks.append("The AI can't change Hermes's own settings, hooks or skills. Andy does that in a build session.")
+        if PANERELAY.search(flat):
+            self.asks.append("uses your logged-in Chrome through PaneRelay")
+        word = self.s.locked_word(flat)
+        if word:
+            self.asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+        segs = _segments(text)
+        if segs is None:      # unbalanced quotes: fall back to plain words
+            self._coarse(flat)
+            return
+        for words in segs:
+            self._one(words, flat, depth)
+
+    def _coarse(self, flat: str) -> None:
+        if re.search(r"\barepo\b", flat) and any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS):
+            self.asks.append("may change the case record through Arepo's command line")
+        if re.search(r"\bsqlite3\b", flat) and (self.s.names_case(flat) or ".db" in flat):
+            self.asks.append("opens a case database directly, outside Arepo")
+        if self.s.names_case(flat) and re.search(r"(?<![\w-])(rm|rmdir|unlink|shred|truncate|mv)(?![\w-])|-delete\b|\bsed\s+-i", flat):
+            self.blocks.append(_KEEP)
+
+    def _one(self, words: list[str], flat: str, depth: int) -> None:
+        # Redirections write to the word after them, whatever the command is.
+        for i, w in enumerate(words[:-1]):
+            if w in REDIRECTS or w.endswith(">") and set(w) <= set("&>|0123456789"):
+                self._overwrite(words[i + 1], "a redirect")
+        words = [w for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
+        words = _strip_prefixes(words)
+        if not words:
+            return
+        prog = os.path.basename(words[0])
+        args = words[1:]
+        if prog in ("cd", "pushd"):
+            target = next((a for a in args if not a.startswith("-")), None)
+            self.cwd = self.path(target) if target else self.s.home
+            return
+        if prog == "popd":
+            self.cwd = None
+            return
+        if prog in SHELLS and "-c" in args and depth < 3:
+            i = args.index("-c")
+            if i + 1 < len(args):
+                self.run(args[i + 1], depth + 1)
+            return
+        if prog == "eval" and depth < 3:
+            self.run(" ".join(args), depth + 1)
+            return
+        if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
+            sub = _subcommand(args if prog == "arepo" else args[args.index("-m") + 2:])
+            if sub in TICKS:
+                self.asks.append(f"would change the case record (arepo {sub}); approve only if you asked for it")
+            return
+        if prog.startswith("python") and "-c" in args and depth < 3:
+            i = args.index("-c")
+            if i + 1 < len(args):
+                self.asks += python_findings(self.s, args[i + 1], blocks=self.blocks)
+            return
+        if prog.startswith("sqlite3"):
+            dbs = [self.path(a) for a in args if not a.startswith("-")]
+            if any(d and self.s.is_case_db(d) for d in dbs) or self.s.names_case(" ".join(args)):
+                self.asks.append("opens a case database directly, outside Arepo")
+            return
+        if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
+            self._destroy(args, prog)
+        elif prog == "mv":
+            files = _operands(args)
+            self._destroy(files[:-1] if len(files) > 1 else files, "mv")
+            if len(files) > 1:
+                self._overwrite(files[-1], "mv")
+        elif prog in ("cp", "install", "ln", "rsync"):
+            files = _operands(args)
+            if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
+                self._destroy(files, "rsync")
+            t = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-t", "--target-directory")), None)
+            sources, dest = (files, t) if t else (files[:-1], files[-1] if len(files) > 1 else None)
+            if dest and (prog != "ln" or any(a.startswith("-") and "f" in a for a in args if not a.startswith("--"))):
+                d = self.path(dest)
+                if d and os.path.isdir(d) and self.s.in_case(d):     # into a folder: each file keeps its own name
+                    for src in sources:
+                        self._overwrite(os.path.join(d, os.path.basename(src.rstrip("/"))), prog)
+                else:
+                    self._overwrite(dest, prog)
+        elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
+            if self.s.names_case(self.flat):
+                if re.search(r"\b(unlink|unlinkSync|rmSync|rmdirSync|rmtree|remove|rename|renameSync|delete|truncate)\b", self.flat):
+                    self.blocks.append(_KEEP)
+                elif re.search(r"\b(open|writeFile|writeFileSync|File\.write|file_put_contents|copy)\b", self.flat):
+                    self.asks.append("writes into the case folder from a one-line script; it may overwrite a file")
+        elif prog == "tee":
+            for f in _operands(args):
+                self._overwrite(f, "tee")
+        elif prog == "dd":
+            for a in args:
+                if a.startswith("of="):
+                    self._overwrite(a[3:], "dd")
+        elif prog in ("sed", "perl") and any(re.fullmatch(r"-[a-zA-Z]*i.*|--in-place.*", a) for a in args):
+            ops = _operands(args)
+            self._destroy(ops[1:] if prog == "sed" and not any(a in ("-e", "-f") for a in args) else ops, prog + " -i")
+        elif prog == "find":
+            starts = []
+            for a in args:
+                if a.startswith(("-", "(", "!")):
+                    break
+                starts.append(a)
+            joined = " ".join(args)
+            if "-delete" in args or re.search(r"-(exec|execdir|ok|okdir)\s+\S*(rm|mv|shred|unlink|truncate)\b", joined):
+                self._destroy(starts or ["."], "find")
+        elif prog in ("unzip",) and "-o" in args:
+            d = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "-d"), ".")
+            self._overwrite_dir(d, "unzip -o")
+        elif prog == "tar" and any("--remove-files" == a for a in args):
+            self._destroy(_operands(args), "tar")
+        elif prog == "git" and args[:1] and args[0] in ("clean", "rm", "mv", "reset", "checkout", "restore", "stash"):
+            here = self.cwd if "-C" not in args else self.path(args[args.index("-C") + 1])
+            if self.s.in_case(here or ""):
+                self.blocks.append(_KEEP)
+        elif prog in ("vi", "vim", "nvim", "nano", "emacs", "ed", "ex"):
+            for f in _operands(args):
+                p = self.path(f)
+                if p and self.s.in_case(p) and os.path.exists(p):
+                    self.blocks.append(_KEEP)
+        elif prog == "qpdf" and "--replace-input" in args:
+            self._destroy(_operands(args), "qpdf --replace-input")
+        # Whatever the program, an output named by an option is a file it writes.
+        for i, a in enumerate(args):
+            if a in ("-o", "--output", "-O", "--outfile", "--out", "--output-document") and i + 1 < len(args) \
+                    and not (prog == "unzip" or args[i + 1].startswith("-")):
+                self._overwrite(args[i + 1], f"{prog} {a}")
+            elif re.match(r"(--output|--outfile|--out|-sOutputFile|--output-document)=", a):
+                self._overwrite(a.split("=", 1)[1], prog)
+            elif prog == "pdftk" and a == "output" and i + 1 < len(args):
+                self._overwrite(args[i + 1], "pdftk output")
+
+    def _destroy(self, operands: list[str], verb: str) -> None:
+        if not operands:   # fed by xargs or a pipe: judge by where it runs and what the line names
+            if self.s.in_case(self.cwd or "") or self.s.names_case(getattr(self, "flat", "")):
+                self.blocks.append(_KEEP)
+            return
+        for f in operands:
+            p = self.path(f)
+            if p is None:
+                if self.cwd is None and not f.startswith(("/", "~", "$")):
+                    if self.s.names_case(" ".join(operands)):
+                        self.blocks.append(_KEEP)
+                continue
+            if self.s.in_case(p) or (_wild(f) and self.s.names_case(f)):
+                self.blocks.append(_KEEP)
+                return
+
+    def _overwrite(self, word: str, how: str) -> None:
+        p = self.path(word)
+        if p is None or not self.s.in_case(p):
+            return
+        if _wild(word) or "$" in word or "`" in word:
+            self.asks.append(f"may overwrite a file in the case folder ({how})")
+        elif os.path.isdir(p):
+            return
+        elif os.path.exists(p):
+            self.blocks.append(_KEEP)
+
+    def _overwrite_dir(self, word: str, how: str) -> None:
+        p = self.path(word)
+        if p and self.s.in_case(p):
+            self.asks.append(f"may overwrite files in the case folder ({how})")
+
+
+_KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your work as a new file "
+         "(a new name, or a new version in the drafts lane) instead.")
+
+
+def _wild(w: str) -> bool:
+    return any(c in w for c in "*?[") or "$" in w or "`" in w
+
+
+def _operands(args: list[str]) -> list[str]:
+    out, i, end = [], 0, False
+    takes_value = {"-t", "-S", "--suffix", "-m", "--mode", "-o", "-g", "--target-directory", "-e", "-f"}
+    while i < len(args):
+        a = args[i]
+        if end or not a.startswith("-") or a == "-":
+            out.append(a)
+        elif a == "--":
+            end = True
+        elif a in takes_value:
+            i += 1
+        i += 1
+    return out
+
+
+def _module(args: list[str]) -> str | None:
+    if "-m" in args:
+        i = args.index("-m")
+        return args[i + 1] if i + 1 < len(args) else None
+    return None
+
+
+def _subcommand(args: list[str]) -> str | None:
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-"):
+            return a
+        i += 1 + (a in ("--db",))
+    return None
+
+
+# ---------------------------------------------------------------- python code
+
+def _literals(code: str) -> list[str]:
+    try:
+        return [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    except (SyntaxError, ValueError, RecursionError):
+        return [a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)]
+
+
+WRITE_CALLS = frozenset({"write_text", "write_bytes", "save", "savefig", "to_csv", "to_excel", "to_json", "to_parquet",
+                         "copy", "copy2", "copyfile", "copytree", "writestr", "dump"})
+
+
+def _py_writes(code: str) -> bool:
+    """Does this Python write files? Read from its syntax tree; plain words if it won't parse."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return bool(PY_WRITE.search(code) or re.search(r"\bopen\s*\(.{0,300}?['\"][rbt]*[wax+][rwaxbt+]*['\"]\s*[,)]", code, re.S))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if name in WRITE_CALLS:
+            return True
+        if name == "open":
+            modes = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            modes += [k.value.value for k in node.keywords if k.arg == "mode" and isinstance(k.value, ast.Constant)
+                      and isinstance(k.value.value, str)]
+            if any(re.fullmatch(r"[rwaxbt+]*[wax+][rwaxbt+]*", m) for m in modes):
+                return True
+            if any(isinstance(a, ast.Attribute) and a.attr in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")
+                   for a in ast.walk(node)):
+                return True
+    return False
+
+
+def python_findings(s: Settings, code: str, blocks: list[str]) -> list[str]:
+    """What a piece of Python would do that the guard cares about. Refusals go into blocks; asks are returned."""
+    asks: list[str] = []
+    flat = _flatten_home(code, s.home)
+    if MAIL_PY.search(flat):
+        blocks.append("Email goes out only from Andy: save it as a draft instead. Sending is blocked.")
+    if re.search(r"^\s*(import\s+arepo|from\s+arepo\b)", flat, re.M) or re.search(r"\b__import__\(\s*['\"]arepo", flat):
+        asks.append("runs Arepo's own code directly, outside the plug; approve only if you asked for it")
+    names_case = s.names_case(flat)
+    lits = _literals(code)
+    paths = [_real(_flatten_home(l, s.home)) for l in lits if l.startswith(("/", "~")) or l.startswith("$HOME")]
+    case_paths = [p for p in paths if s.in_case(p)]
+    if re.search(r"\bsqlite3\b|\bapsw\b", flat) and (names_case or any(s.is_case_db(p) for p in paths)):
+        asks.append("opens a case database directly, outside Arepo")
+    if names_case or case_paths:
+        if PY_DESTROY.search(flat):
+            blocks.append(_KEEP)
+        if _py_writes(code):
+            # The files it could write: whole paths, and a folder joined with a name (os.path.join, Path / name).
+            files = [p for p in case_paths if not os.path.isdir(p)]
+            for d in (p for p in case_paths if os.path.isdir(p)):
+                files += [c for c in (_real(os.path.join(d, l)) for l in lits
+                                      if l and len(l) < 300 and not l.startswith(("/", "~", "$")) and ("." in l or "/" in l))
+                          if s.in_case(c) and not os.path.isdir(c)]
+            if any(os.path.isfile(p) for p in files):
+                blocks.append(_KEEP)
+            elif not files:
+                asks.append("writes into the case folder at a place the guard can't read; it may overwrite a file")
+        if PY_SHELL.search(flat):
+            for l in lits:
+                inner = Shell(s, None)
+                inner.run(l)
+                blocks += inner.blocks
+                asks += inner.asks
+            if not any(PY_SHELL.search(l) for l in lits):
+                asks.append("runs commands that touch the case folder")
+    word = s.locked_word(flat)
+    if word:
+        asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+    return asks
+
+
+# ---------------------------------------------------------------- the decision
+
+def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict | None, str | None]:
+    """The guard's answer for one call, and the working folder to remember for the chat (if any)."""
+    tool = str(payload.get("tool_name") or "")
+    args = payload.get("tool_input") or {}
+    if not isinstance(args, dict):
+        args = {}
+    session = str(payload.get("session_id") or "")
+    remembered = (state or {}).get(session, {}).get("cwd")
+    blocks: list[str] = []
+    asks: list[str] = []
+    new_cwd = None
+
+    if tool in ("terminal", "process_manage"):
+        text = str(args.get("command") or args.get("data") or "")
+        workdir = args.get("workdir")
+        start = _real(workdir) if workdir else (remembered or (str(payload.get("cwd")) if payload.get("cwd") else None))
+        sh = Shell(s, start)
+        sh.run(text)
+        blocks += sh.blocks
+        asks += sh.asks
+        if re.search(r"\bpython[\d.]*\b", text):   # Python fed in by a heredoc or a pipe
+            asks += python_findings(s, text, blocks)
+        if tool == "terminal" and not workdir and sh.cwd != start:
+            new_cwd = sh.cwd or ""
+        for w in re.findall(r"""(?:'([^']*)'|"([^"]*)"|(\S+))""", _flatten_home(text, s.home)):
+            p = next((x for x in w if x), "")
+            if p.startswith("/") and s.is_control(_real(p)) and re.search(r"(>|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\brm\b|\bln\b|\binstall\b|\btruncate\b)", text):
+                blocks.append(_RULES)
+                break
+    elif tool == "execute_code":
+        asks += python_findings(s, str(args.get("code") or ""), blocks)
+    elif tool in ("write_file", "patch"):
+        p = _real(str(args.get("path") or ""))
+        if s.is_control(p):
+            blocks.append(_RULES)
+        elif s.in_case(p) and (tool == "patch" or os.path.exists(p)):
+            blocks.append(_KEEP)
+        word = s.locked_word(os.path.basename(p))
+        if word and not blocks:
+            asks.append(f"writes a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+    elif tool in ("read_file", "search_files"):
+        target = str(args.get("path") or "")
+        word = s.locked_word(os.path.basename(target.rstrip("/"))) or (tool == "search_files" and s.locked_word(str(args.get("pattern") or "")))
+        if word:
+            asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+    elif tool == "cronjob_manage":
+        if str(args.get("action") or "").lower() in CRON_CHANGES:
+            asks.append("creates or changes a scheduled job")
+    elif tool == "skill_manage":
+        asks.append("changes one of Hermes's skills")
+    elif tool.startswith("mcp_"):
+        low = tool.lower()
+        if re.search(r"mail|gmail|email|smtp|outlook", low) and (
+                re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
+            blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
+        if "panerelay" in low:
+            asks.append("uses your logged-in Chrome through PaneRelay")
+
+    if blocks:
+        return {"action": "block", "message": "Record guard: " + blocks[0]}, None
+    if asks:
+        record = [a for a in asks if "case record" in a or "case database" in a or "Arepo's own code" in a]
+        if record and _approvals_off(s):
+            return {"action": "block", "message": "Record guard: approvals are switched off (or Hermes runs with --yolo), "
+                    "so nothing that changes the record goes through. Ask Andy to switch approvals back on."}, None
+        seen: list[str] = []
+        for a in asks:
+            if a not in seen:
+                seen.append(a)
+        # An approval covers this exact call only, so "always" can never wave through a later, different tick.
+        # A locked paper being read is the exception: one approval covers that one file (pick "this session").
+        if tool in ("read_file", "search_files") and all("Valuation lock" in a for a in seen):
+            scope = "lock\0" + _real(str(args.get("path") or ""))
+        else:
+            scope = tool + "\0" + json.dumps(args, sort_keys=True, default=str)
+        digest = hashlib.sha256(scope.encode()).hexdigest()[:20]
+        return {"action": "approve", "message": "Record guard: this " + "; and ".join(seen) + ".",
+                "rule_key": f"record-guard-{digest}"}, new_cwd
+    return None, new_cwd
+
+
+_RULES = ("The AI can't change the rules it runs under: the profile's config, SOUL, hooks, skills, "
+          "reference notes or changelog, or Hermes's own settings. Andy does that in a build session.")
+
+
+def _approvals_off(s: Settings) -> bool:
+    if os.environ.get("HERMES_YOLO_MODE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    if not s.profile_dir:
+        return False
+    try:
+        text = Path(s.profile_dir, "config.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    block = re.search(r"^approvals:\s*\n((?:[ \t]+.*\n?|\s*\n)*)", text, re.M)
+    if not block:
+        return False
+    mode = re.search(r"^[ \t]+mode:\s*['\"]?(\w+)", block.group(1), re.M)
+    return bool(mode) and mode.group(1).lower() in ("off", "false", "no")
+
+
+# ---------------------------------------------------------------- running as a hook
+
+def _load_state(s: Settings) -> dict:
+    if not s.state_dir:
+        return {}
+    try:
+        return json.loads(Path(s.state_dir, "cwd.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(s: Settings, state: dict) -> None:
+    if not s.state_dir:
+        return
+    week = time.time() - 7 * 86400
+    state = {k: v for k, v in state.items() if isinstance(v, dict) and v.get("t", 0) > week}
+    os.makedirs(s.state_dir, exist_ok=True)
+    tmp = Path(s.state_dir, f"cwd.json.{os.getpid()}")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(tmp, Path(s.state_dir, "cwd.json"))
+
+
+def _log(s: Settings, payload: dict, answer: dict) -> None:
+    if not s.log:
+        return
+    try:
+        args = payload.get("tool_input") or {}
+        what = args.get("command") or args.get("code") or args.get("path") or args.get("data") or args.get("action") or ""
+        line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session": payload.get("session_id"),
+                "tool": payload.get("tool_name"), "answer": answer["action"], "why": answer["message"],
+                "call": str(what)[:400]}
+        os.makedirs(os.path.dirname(s.log), exist_ok=True)
+        with open(s.log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def main(argv: list[str]) -> int:
+    settings_path = HERE / "record_guard.json"
+    if "--settings" in argv:
+        settings_path = Path(argv[argv.index("--settings") + 1])
+    payload: dict = {}
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        s = Settings(json.loads(settings_path.read_text(encoding="utf-8")))
+        state = _load_state(s)
+        answer, new_cwd = decide(payload, s, state)
+        if new_cwd is not None and payload.get("session_id") and (answer is None or answer["action"] == "approve"):
+            state[str(payload["session_id"])] = {"cwd": new_cwd or None, "t": time.time()}
+            _save_state(s, state)
+        if answer:
+            _log(s, payload, answer)
+            print(json.dumps(answer))
+        return 0
+    except Exception as exc:  # fail closed, except for plain reads
+        if payload.get("tool_name") in ("read_file", "search_files"):
+            return 0
+        print(json.dumps({"action": "block", "message": f"Record guard: it hit an error and refused this to be safe ({type(exc).__name__}: {exc})."}))
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

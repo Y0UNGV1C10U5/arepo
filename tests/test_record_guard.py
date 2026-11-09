@@ -1,0 +1,205 @@
+"""The record guard Hermes runs before the AI's tool calls. Every rule is tested both ways: the
+allowed call goes ahead, and the barred one is refused or asks first. Made-up folders only."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+GUARD = Path(__file__).resolve().parent.parent / "hermes" / "record_guard.py"
+
+
+@pytest.fixture
+def world(tmp_path):
+    home = tmp_path / "home"
+    case = home / "CLL" / "Made Up Matter — 00XX000"
+    (case / "Outputs").mkdir(parents=True)
+    (case / "Inbox").mkdir()
+    (case / "letter.pdf").write_bytes(b"%PDF made up")
+    (case / "CASE.db").write_bytes(b"")
+    (case / "PRICE_SHEET_2026.txt").write_text("made up", encoding="utf-8")
+    profile = home / ".hermes" / "profiles" / "case-profile"
+    (profile / "agent-hooks").mkdir(parents=True)
+    (profile / "skills" / "intake").mkdir(parents=True)
+    (profile / "workspace").mkdir()
+    (profile / "config.yaml").write_text("model:\n  default: x\napprovals:\n  mode: smart\n  cron_mode: deny\n", encoding="utf-8")
+    (profile / "SOUL.md").write_text("rules", encoding="utf-8")
+    settings = tmp_path / "guard.json"
+    settings.write_text(json.dumps({
+        "case_roots": [str(home / "CLL")], "profile_dir": str(profile), "locked_words": ["price_sheet"],
+        "log": str(profile / "logs" / "record_guard.log"), "state_dir": str(tmp_path / "state"),
+    }), encoding="utf-8")
+
+    def ask(tool, args, session="s1", env=None):
+        payload = {"hook_event_name": "pre_tool_call", "tool_name": tool, "tool_input": args,
+                   "session_id": session, "cwd": str(home)}
+        e = {**os.environ, "HOME": str(home), **(env or {})}
+        e.pop("HERMES_YOLO_MODE", None) if not env or "HERMES_YOLO_MODE" not in env else None
+        r = subprocess.run([sys.executable, str(GUARD), "--settings", str(settings)], input=json.dumps(payload),
+                           capture_output=True, text=True, env=e, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+    return {"home": home, "case": case, "profile": profile, "ask": ask, "settings": settings}
+
+
+def action(answer):
+    return answer["action"] if answer else "go"
+
+
+def test_ordinary_work_goes_ahead(world):
+    ask, case = world["ask"], world["case"]
+    assert action(ask("terminal", {"command": "ls -la && pdftotext letter.pdf - | head"})) == "go"
+    assert action(ask("terminal", {"command": f'arepo search heater --db "{case}/CASE.db"'})) == "go"
+    assert action(ask("terminal", {"command": f'arepo check --db "{case}/CASE.db"'})) == "go"
+    assert action(ask("read_file", {"path": str(case / "letter.pdf")})) == "go"
+    assert action(ask("write_file", {"path": str(case / "Outputs" / "new note.md"), "content": "x"})) == "go"
+    assert action(ask("terminal", {"command": f'cp /tmp/x.pdf "{case}/Outputs/fresh.pdf"'})) == "go"
+    assert action(ask("terminal", {"command": "rm -rf /tmp/scratch"})) == "go"
+    assert action(ask("write_file", {"path": str(world["profile"] / "workspace" / "notes.md"), "content": "x"})) == "go"
+    assert action(ask("cronjob_manage", {"action": "list"})) == "go"
+    assert action(ask("mcp_gmail_create_draft", {"to": "x"})) == "go"
+    assert action(ask("memory", {"action": "add"})) == "go"
+
+
+def test_a_tick_asks_first_one_exact_command_at_a_time(world):
+    ask, case = world["ask"], world["case"]
+    for cmd in (f'arepo accept P12 --by Andy --db "{case}/CASE.db"',
+                f'/home/x/APPS/arepo/.venv/bin/arepo settle ST3 --db "{case}/CASE.db"',
+                "cd /tmp && sudo -u me arepo item-close OI2",
+                "python3 -m arepo.cli migrate --db x.db",
+                "bash -c 'arepo mark-read HILL000123 --reading Smith'",
+                "echo y | arepo drafts-seed plan.csv"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "case record" in a["message"] and a["rule_key"].startswith("record-guard-")
+    one = ask("terminal", {"command": "arepo accept P12"})["rule_key"]
+    assert ask("terminal", {"command": "arepo accept P13"})["rule_key"] != one     # "always" can't cover the next tick
+    a = ask("execute_code", {"code": "from arepo import record\nrecord.decide_proposal(con, 'P1', True, who='Andy')"})
+    assert action(a) == "approve" and "Arepo's own code" in a["message"]
+    a = ask("terminal", {"command": f"python3 - <<'EOF'\nfrom arepo.record import decide_proposal\nEOF"})
+    assert action(a) == "approve"
+
+
+def test_a_tick_is_refused_when_nobody_would_be_asked(world):
+    ask = world["ask"]
+    assert action(ask("terminal", {"command": "arepo accept P1"}, env={"HERMES_YOLO_MODE": "1"})) == "block"
+    cfg = world["profile"] / "config.yaml"
+    cfg.write_text("approvals:\n  mode: off\n", encoding="utf-8")
+    a = ask("terminal", {"command": "arepo reject P1"})
+    assert action(a) == "block" and "approvals are switched off" in a["message"]
+    assert action(ask("terminal", {"command": "ls"})) == "go"
+
+
+def test_the_database_opens_only_through_arepo(world):
+    ask, case = world["ask"], world["case"]
+    assert action(ask("terminal", {"command": f'sqlite3 "{case}/CASE.db" "select count(*) from facts"'})) == "approve"
+    assert action(ask("terminal", {"command": "sqlite3 /tmp/other.db .tables"})) == "go"
+    a = ask("execute_code", {"code": f"import sqlite3\nsqlite3.connect({str(case / 'CASE.db')!r}).execute('delete from facts')"})
+    assert action(a) == "approve" and "database" in a["message"]
+
+
+def test_nothing_in_the_case_folder_is_deleted_moved_or_overwritten(world):
+    ask, case = world["ask"], world["case"]
+    for cmd in (f'rm "{case}/letter.pdf"',
+                f'mv "{case}/letter.pdf" /tmp/',
+                f'find "{case}" -name "*.tmp" -delete',
+                f'sed -i s/a/b/ "{case}/letter.pdf"',
+                f'echo hi > "{case}/letter.pdf"',
+                f'cp /tmp/x.pdf "{case}/letter.pdf"',
+                f'rm -r ~/CLL/"Made Up Matter — 00XX000"/Inbox',
+                f'shred "{case}/"*.pdf'):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "block", cmd
+        assert "new file" in a["message"]
+    for cmd in (f'cp /tmp/letter.pdf "{case}/"',                       # into the folder, over a file of the same name
+                f'curl -o "{case}/letter.pdf" https://example.com/x.pdf',
+                f'pdftk /tmp/a.pdf cat 1 output "{case}/letter.pdf"',
+                f'qpdf --replace-input "{case}/letter.pdf" --rotate=90',
+                f'perl -e \'unlink "{case}/letter.pdf"\''):
+        assert action(ask("terminal", {"command": cmd})) == "block", cmd
+    assert action(ask("terminal", {"command": f'cp /tmp/brand-new.pdf "{case}/Outputs/"'})) == "go"
+    assert action(ask("terminal", {"command": f'curl -o "{case}/Inbox/new download.pdf" https://example.com/x.pdf'})) == "go"
+    assert action(ask("write_file", {"path": str(case / "letter.pdf"), "content": "x"})) == "block"
+    assert action(ask("patch", {"path": str(case / "Outputs" / "anything.md"), "old_string": "a", "new_string": "b"})) == "block"
+    assert action(ask("execute_code", {"code": f"import os\nos.remove({str(case / 'letter.pdf')!r})"})) == "block"
+    assert action(ask("execute_code", {"code": f"import os\nopen(os.path.join({str(case)!r}, 'letter.pdf'), 'w').write('x')"})) == "block"
+    assert action(ask("execute_code", {"code": f"open({str(case / 'Outputs' / 'new.txt')!r}, 'w').write('x')"})) == "go"
+    assert action(ask("execute_code", {"code": f"t = open({str(case / 'letter.pdf')!r}, 'rb').read().replace(b'a', b'b')"})) == "go"
+
+
+def test_the_working_folder_is_remembered_between_commands(world):
+    ask, case = world["ask"], world["case"]
+    assert action(ask("terminal", {"command": f'cd "{case}" && ls'}, session="s9")) == "go"
+    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="s9")) == "block"
+    assert action(ask("terminal", {"command": "ls *.pdf | xargs rm"}, session="s9")) == "block"
+    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="other")) == "go"     # another chat, elsewhere
+    assert action(ask("terminal", {"command": "cd /tmp"}, session="s9")) == "go"
+    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="s9")) == "go"
+    assert action(ask("terminal", {"command": "rm letter.pdf", "workdir": str(case)}, session="s9")) == "block"
+
+
+def test_email_goes_out_only_from_the_person(world):
+    ask = world["ask"]
+    for cmd in ('$GAPI gmail send --to a@example.com --subject x --body y',
+                'python google_api.py gmail reply 123 --body "ok"',
+                'himalaya message send < draft.eml', 'sendmail a@example.com < m.txt'):
+        assert action(ask("terminal", {"command": cmd})) == "block", cmd
+    assert action(ask("terminal", {"command": '$GAPI gmail search "from:court"'})) == "go"
+    assert action(ask("mcp_gmail_send_message", {"to": "x"})) == "block"
+    assert action(ask("mcp_google_workspace_forward_gmail", {})) == "block"
+    assert action(ask("mcp_gmail_create_reply_draft", {})) == "go"
+    assert action(ask("execute_code", {"code": "import smtplib\nsmtplib.SMTP('x')"})) == "block"
+
+
+def test_the_valuation_lock(world):
+    ask, case = world["ask"], world["case"]
+    a = ask("read_file", {"path": str(case / "PRICE_SHEET_2026.txt")})
+    assert action(a) == "approve" and "Valuation" in a["message"]
+    b = ask("read_file", {"path": str(case / "PRICE_SHEET_2026.txt"), "offset": 200})
+    assert a["rule_key"] == b["rule_key"]          # one approval covers reading that one paper
+    assert action(ask("terminal", {"command": f'cat "{case}/PRICE_SHEET_2026.txt"'})) == "approve"
+    assert action(ask("read_file", {"path": str(case / "letter.pdf")})) == "go"
+
+
+def test_panerelay_asks_first(world):
+    ask = world["ask"]
+    assert action(ask("terminal", {"command": "panerelay fetch https://example.com/portal"})) == "approve"
+    assert action(ask("terminal", {"command": "agent-browser --provider panerelay open https://example.com"})) == "approve"
+    assert action(ask("mcp_panerelay_panerelay_fetch", {"url": "https://example.com"})) == "approve"
+
+
+def test_the_ai_cannot_change_its_own_rules(world):
+    ask, profile = world["ask"], world["profile"]
+    for path in ("config.yaml", "SOUL.md", "agent-hooks/record_guard.py", "skills/intake/SKILL.md", "CHANGELOG.md"):
+        assert action(ask("write_file", {"path": str(profile / path), "content": "x"})) == "block", path
+    assert action(ask("patch", {"path": str(world["home"] / ".hermes" / "config.yaml"), "old_string": "a", "new_string": "b"})) == "block"
+    for cmd in ("hermes config set approvals.mode off", "hillside-arepo config set approvals.mode off",
+                "hermes -p case-profile hooks revoke x", "hermes curator unlock intake", "hermes update",
+                f'echo "approvals:" >> {profile}/config.yaml'):
+        assert action(ask("terminal", {"command": cmd})) == "block", cmd
+    assert action(ask("terminal", {"command": "hermes config show"})) == "go"
+    assert action(ask("skill_manage", {"action": "create", "name": "x"})) == "approve"
+    assert action(ask("cronjob_manage", {"action": "create", "prompt": "x"})) == "approve"
+
+
+def test_it_refuses_when_it_cannot_decide(world, tmp_path):
+    bad = tmp_path / "missing.json"
+    payload = json.dumps({"tool_name": "terminal", "tool_input": {"command": "ls"}})
+    r = subprocess.run([sys.executable, str(GUARD), "--settings", str(bad)], input=payload, capture_output=True, text=True)
+    assert json.loads(r.stdout)["action"] == "block"
+    payload = json.dumps({"tool_name": "read_file", "tool_input": {"path": "/tmp/x"}})
+    r = subprocess.run([sys.executable, str(GUARD), "--settings", str(bad)], input=payload, capture_output=True, text=True)
+    assert r.stdout.strip() == ""                    # a plain read still goes ahead
+
+
+def test_every_ask_and_refusal_is_logged(world):
+    ask = world["ask"]
+    ask("terminal", {"command": "arepo accept P1"})
+    ask("terminal", {"command": f'rm "{world["case"]}/letter.pdf"'})
+    ask("terminal", {"command": "ls"})
+    lines = [json.loads(l) for l in (world["profile"] / "logs" / "record_guard.log").read_text(encoding="utf-8").splitlines()]
+    assert [l["answer"] for l in lines] == ["approve", "block"]
+    assert lines[0]["call"] == "arepo accept P1"

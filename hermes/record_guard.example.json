@@ -1,0 +1,7 @@
+{
+  "case_roots": ["/home/you/Cases"],
+  "case_databases": [],
+  "profile_dir": "/home/you/.hermes/profiles/your-case-profile",
+  "locked_words": ["valuation", "settlement_offer"],
+  "log": "/home/you/.hermes/profiles/your-case-profile/logs/record_guard.log"
+}
