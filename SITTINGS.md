@@ -250,3 +250,34 @@ A separate reviewer that didn't build stage A went over the lanes and the review
 
 **Next**
 Stage C, the whole-kit review.
+
+## Sitting 6: the whole-kit review — 9 November 2026
+
+**Andy's answer**
+- Go on to stage C.
+
+**What was done**
+- Every part of the old claude.ai kit was taken stock of and given a new home, with the reason: the loader and the core rules part by part (47 parts), the five modules part by part (56 parts), the scripts and templates, the Distill files, the plans and working papers, the record's sources, the drafts, every upload, the project memory, Andy's own settings and skills, and the outside services. The homes are an Arepo lane, a Hermes skill, the Hermes SOUL or rules, a file in the case folder, or retired; retired never means deleted.
+- The map is a plain-English document kept outside this repo, because it names case files. The session was off the record: the rule files, modules, scripts and kit notes were read as material to port, and everything about the case was placed by its name alone.
+- Every file in the claude.ai project was checked by name against the case folder on Sonic. All but one have a copy there; the one that doesn't is a text extraction whose text master is on Sonic.
+
+**Found for Arepo** (the code, not the case)
+- New clocks, letters and divergences can only arrive by import; a proposal can only be a fact. After the rebuild, nothing new could reach the clocks that the footer and the 21-day check read (question 14).
+- The checker has no twin for two of the old verifier's checks: a file in the case folder with no record entry (the tray and a trial run of a delivery cover it, and the footer's arrivals count should use them), and banked text with no page behind it (for review round 4).
+- Intake takes PDFs and pictures only. An email, a web page or a recording has to be saved as a PDF or transcribed first; that step belongs in the Intake skill (stage D).
+- Working papers (plans, briefs, call notes) have no lane of their own. The drafts seeding plan can take them as "other", with their status left for a person to fill in, since a file name can't say what was sent or filed.
+- Hermes's own memory files may be small (to check in stage D). If so, the larger memory files become reference files the SOUL points to.
+
+**Andy to decide** (2 to 8 above are still open)
+9. Marker line: "record: checked clean · review read" in place of the spine half. My pick: yes.
+10. The "timeline behind" flag becomes a count of proposals waiting for a tick. My pick: yes.
+11. Docket reads are saved as files and taken in like any document. My pick: yes.
+12. Where the consistency sheet lives now.
+13. Token warnings: the old rules say never warn, Andy's account preferences say warn before a big read, and in Hermes every token is billed. My pick: read in full, and warn before one read that costs more than an amount Andy sets.
+14. Let Hermes propose clocks, letters and divergences for a tick, like facts. It changes the database, so it goes in before the rebuild. My pick: yes.
+15. The Distill loose ends are tidied while its skill is built. My pick: yes.
+16. Papers that hold outcome money stay behind the Valuation lock. My pick: yes.
+17. Andy's account-level preferences go into the SOUL, and his account notes that bear on the case go into Hermes memory. My pick: yes.
+
+**Next**
+Stage D, the move into Hermes, once question 2 (the off-the-record wall) is answered.
