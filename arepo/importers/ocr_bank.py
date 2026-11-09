@@ -12,7 +12,7 @@ import os
 import re
 import sqlite3
 
-from ..db import ArepoError, audit, connect, now, set_meta, sha256_file
+from ..db import ArepoError, audit, begin_write, connect, now, set_meta, sha256_file
 from ..search import rebuild
 
 FILE_HEAD = re.compile(r"^## FILE: (.+?) \((\d+) pages?\)\s*$")
@@ -89,6 +89,7 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
     index, mismatched_names, short_files = {}, [], []
     n_pages = 0
     try:
+        begin_write(con)
         for k, f in enumerate(files, start=first):
             fid = f"O{k:04d}"
             body = "\n\n".join(f"--- page {p['page']} ---\n{p['text']}" for p in f["pages"])

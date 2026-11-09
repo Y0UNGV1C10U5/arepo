@@ -1,6 +1,7 @@
--- Arepo case database, schema version 2. One database file holds one case.
--- Version 2 adds machine-read OCR text to the bank, document status and where a file is held,
+-- Arepo case database, schema version 3. One database file holds one case.
+-- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
+-- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS documents (
   legacy_ref      TEXT,
   status          TEXT NOT NULL DEFAULT 'in record' CHECK (status IN ('in record','received')),  -- received = arrived, not yet looked at
   held_at         TEXT,              -- where the file sits on disk now, when known
+  held_sha256     TEXT,              -- the fingerprint of the file at held_at when it was located; the checker compares
+  held_how        TEXT,              -- fingerprint | name, not yet confirmed | copied in | confirmed by a person
   UNIQUE (case_id, file_path)
 );
 

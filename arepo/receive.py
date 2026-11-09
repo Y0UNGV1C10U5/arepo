@@ -15,8 +15,11 @@ import shutil
 import zipfile
 from collections import Counter
 
-from .db import ArepoError, audit, connect, next_id, now, sha256_file
+from .db import ArepoError, audit, begin_write, connect, next_id, now, sha256_file
 from .record import raise_item
+
+STAGING_MARK = ".arepo-incoming"
+BY_NAME = "name, not yet confirmed"
 
 ALREADY_HERE = "already in the case folder"
 SAME_IN_BATCH = "same as another file in this delivery"
@@ -82,13 +85,20 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
     if not os.path.isdir(case_folder):
         raise ArepoError(f"There's no case folder at {case_folder}.")
     keep_dir = os.path.join(case_folder, keep_in)
-    if os.path.exists(keep_dir) and os.listdir(keep_dir):
-        raise ArepoError(f"{keep_dir} already has files in it. Pick a new folder name so nothing is overwritten.")
+    if os.path.exists(keep_dir):
+        raise ArepoError(f"{keep_dir} already exists. Pick a new folder name so nothing is overwritten.")
+    # Copies go to a holding folder first and only take their real name once the record has been written.
+    staging = keep_dir + ".incoming"
+    if os.path.exists(staging):
+        if os.path.exists(os.path.join(staging, STAGING_MARK)):
+            shutil.rmtree(staging)   # left by an intake that stopped part way; it only ever holds copies Arepo made
+        else:
+            raise ArepoError(f"{staging} is in the way and wasn't made by Arepo. Move it, then run again.")
     con = connect(db_path)
     if con.execute("SELECT 1 FROM received_files WHERE batch = ?", (batch,)).fetchone():
         raise ArepoError(f"A delivery called '{batch}' is already in the record. Give this one its own name.")
     db_abs = os.path.abspath(db_path)
-    skip = {keep_dir, db_abs, db_abs + "-wal", db_abs + "-shm", db_abs + "-journal"}
+    skip = {keep_dir, staging, db_abs, db_abs + "-wal", db_abs + "-shm", db_abs + "-journal"}
     here, here_names = _index_folder(case_folder, skip)
     record, record_names = {}, {}
     for r in con.execute("SELECT doc_id, file_name, sha256 FROM documents WHERE status = 'in record'"):
@@ -130,6 +140,21 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         return (MEMBER_NEW if inside else COPIED_NEW), None, []
 
     copied = []
+
+    def ensure_staging():
+        if not os.path.exists(staging):
+            os.makedirs(staging)
+            with open(os.path.join(staging, STAGING_MARK), "w", encoding="utf-8") as f:
+                f.write("Arepo is copying files in here. If this folder is still here, the intake stopped part way and can be run again.\n")
+
+    def stage(path, rel, sha):
+        """Copy one file into the holding folder (checked against its fingerprint). Returns where it will finally sit."""
+        if dry_run:
+            return os.path.join(keep_dir, rel)
+        ensure_staging()
+        staged = _copy_new(path, os.path.join(staging, rel), sha)
+        return os.path.join(keep_dir, os.path.relpath(staged, staging))
+
     for p in plain:
         rel = os.path.relpath(p, src)
         size = os.path.getsize(p)
@@ -142,9 +167,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         outcome, matched, doc_ids = place(sha, rel, size)
         kept = None
         if outcome in (COPIED_RECORD, COPIED_VERSION, COPIED_NEW):
-            kept = os.path.join(keep_dir, rel)
-            if not dry_run:
-                kept = _copy_new(p, kept, sha)
+            kept = stage(p, rel, sha)
             copied.append(kept)
         rows.append(dict(source_path=rel, inside_zip=None, file_name=os.path.basename(p), bytes=size, sha256=sha,
                          outcome=outcome, kept_at=kept, matched=matched, doc_ids=doc_ids, note=None))
@@ -185,9 +208,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             continue
         needs = [m for m in members if m["outcome"] in MEMBER_NEEDS]
         if needs:
-            kept = os.path.join(keep_dir, rel)
-            if not dry_run:
-                kept = _copy_new(p, kept, sha)
+            kept = stage(p, rel, sha)
             copied.append(kept)
             for m in needs:
                 m["kept_at"] = kept + " → " + m["source_path"]
@@ -201,19 +222,17 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
 
     counts = Counter(r["outcome"] for r in rows)
     all_docs = [r[0] for r in con.execute("SELECT doc_id FROM documents WHERE status = 'in record' ORDER BY doc_id")]
-    have, have_how = {}, Counter()
+    path_sha = {p: s for s, ps in here.items() for p in ps}
+    have = {}   # record document -> (path in the case folder, how it was matched)
     for sha, ds in record.items():
         if sha in here:
             for d in ds:
-                if d not in have:
-                    have[d] = here[sha][0]
-                    have_how["same fingerprint"] += 1
+                have.setdefault(d, (here[sha][0], "fingerprint"))
     for key, ds in record_names.items():
         if key in here_names:
             for d in ds:
-                if d not in have:
-                    have[d] = here_names[key][0]
-                    have_how["same name"] += 1
+                have.setdefault(d, (here_names[key][0], BY_NAME))
+    have_how = Counter("same fingerprint" if how == "fingerprint" else "same name" for _, how in have.values())
     found_docs = {d for r in rows if r["outcome"] in (COPIED_RECORD, MEMBER_RECORD) for d in r["doc_ids"]} - set(have)
     missing_docs = [d for d in all_docs if d not in have and d not in found_docs]
     report = {"batch": batch, "delivery_folder": src, "case_folder": case_folder, "kept_in": keep_dir, "files_seen": len(rows),
@@ -226,28 +245,42 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         report["rows"] = rows
         return report
 
+    committed = False
     try:
+        begin_write(con)
+        by_name_now = set()
         for r in rows:
             fid = next_id(con, "received_files", "file_id", "RF", 5)
             doc_id = r["doc_ids"][0] if r["doc_ids"] else None
             if r["outcome"] in (COPIED_NEW, COPIED_VERSION, ZIP_COPIED):
                 doc_id = next_id(con, "documents", "doc_id", "DOC", 4)
                 case_id = con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()[0]
-                con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, legacy_ref, status, held_at) "
-                            "VALUES (?,?,?,?,?,?,?,NULL,?,NULL,'received',?)",
+                con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, "
+                            "legacy_ref, status, held_at, held_sha256, held_how) VALUES (?,?,?,?,?,?,?,NULL,?,NULL,'received',?,?,'copied in')",
                             (doc_id, case_id, r["file_name"], r["kept_at"], r["sha256"], os.path.splitext(r["file_name"])[1].lstrip(".").lower() or None,
-                             f"{batch}: {r['source_path']}", t, r["kept_at"]))
+                             f"{batch}: {r['source_path']}", t, r["kept_at"], r["sha256"]))
             elif r["outcome"] in (COPIED_RECORD, MEMBER_RECORD) and r["kept_at"]:
-                con.execute(f"UPDATE documents SET held_at = ? WHERE held_at IS NULL AND doc_id IN ({','.join('?' * len(r['doc_ids']))})",
-                            [r["kept_at"], *r["doc_ids"]])
+                how = BY_NAME if (r["matched"] or "").startswith("record, same name") else "fingerprint"
+                for d in r["doc_ids"]:
+                    n = con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = ? WHERE held_at IS NULL AND doc_id = ?",
+                                    (r["kept_at"], r["sha256"], how, d)).rowcount
+                    if n and how == BY_NAME:
+                        by_name_now.add(d)
             con.execute("INSERT INTO received_files(file_id, batch, source_path, inside_zip, file_name, bytes, sha256, received_at, outcome, kept_at, matched, doc_id, note) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (fid, batch, r["source_path"], r["inside_zip"], r["file_name"], r["bytes"], r["sha256"], t, r["outcome"], r["kept_at"],
                          r["matched"], doc_id, r["note"]))
-        # Record documents already sitting in the case folder: note where.
-        for d, rel in have.items():
-            con.execute("UPDATE documents SET held_at = ? WHERE held_at IS NULL AND doc_id = ?", (os.path.join(case_folder, rel), d))
+        # Record documents already sitting in the case folder: note where, with that file's own fingerprint.
+        for d, (rel, how) in have.items():
+            n = con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = ? WHERE held_at IS NULL AND doc_id = ?",
+                            (os.path.join(case_folder, rel), path_sha[rel], how, d)).rowcount
+            if n and how == BY_NAME:
+                by_name_now.add(d)
         items = []
+        if by_name_now:
+            items.append(raise_item(con, f"{len(by_name_now)} record documents were located by name only, because the old record's fingerprints are of "
+                                         "converted copies. Confirm they're the right files; until then the record treats them as unconfirmed.",
+                                    who=who, area="files"))
         if counts.get(LEFT_ALONE):
             names = sorted({r["file_name"] for r in rows if r["outcome"] == LEFT_ALONE})
             items.append(raise_item(con, f"{counts[LEFT_ALONE]} files in '{batch}' match what you said to leave ({', '.join(names[:4])}"
@@ -262,22 +295,32 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         if counts.get(ZIP_BAD):
             items.append(raise_item(con, f"{counts[ZIP_BAD]} zips in '{batch}' couldn't be opened. See the manifest.", who=who, area="files"))
         report["open_items_raised"] = items
-        report["manifest"] = _write_manifest(con, keep_dir, batch, report, rows, missing_docs) if (copied or rows) else None
+        report["located_by_name_only"] = len(by_name_now)
+        ensure_staging()
+        staged_manifest = _write_manifest(con, staging, batch, report, rows, missing_docs)
+        report["manifest"] = os.path.join(keep_dir, "MANIFEST.md")
         audit(con, who, "receive", batch, {k: report[k] for k in ("files_seen", "outcomes", "copied", "record_documents_found_nowhere")}
-              | {"manifest_sha256": sha256_file(report["manifest"]) if report["manifest"] else None})
+              | {"manifest_sha256": sha256_file(staged_manifest)})
         con.commit()
+        committed = True
+        os.remove(os.path.join(staging, STAGING_MARK))
+        os.makedirs(os.path.dirname(keep_dir), exist_ok=True)
+        os.rename(staging, keep_dir)
     except Exception:
-        con.rollback()
+        if not committed:
+            con.rollback()
+            if os.path.exists(os.path.join(staging, STAGING_MARK)):
+                shutil.rmtree(staging)
         raise
     finally:
         con.close()
     return report
 
 
-def _write_manifest(con, keep_dir: str, batch: str, report: dict, rows: list, missing_docs: list) -> str:
-    os.makedirs(keep_dir, exist_ok=True)
-    md = os.path.join(keep_dir, "MANIFEST.md")
-    with open(os.path.join(keep_dir, "MANIFEST.csv"), "w", newline="", encoding="utf-8") as f:
+def _write_manifest(con, out_dir: str, batch: str, report: dict, rows: list, missing_docs: list) -> str:
+    os.makedirs(out_dir, exist_ok=True)
+    md = os.path.join(out_dir, "MANIFEST.md")
+    with open(os.path.join(out_dir, "MANIFEST.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["source_path", "inside_zip", "file_name", "bytes", "sha256", "outcome", "kept_at", "matched", "record_documents", "note"])
         for r in rows:

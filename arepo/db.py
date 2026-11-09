@@ -8,8 +8,9 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 GENESIS = "0" * 64
+BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
 
 class ArepoError(Exception):
@@ -20,26 +21,110 @@ def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
-def connect(path: str, create: bool = False) -> sqlite3.Connection:
+def connect(path: str, create: bool = False, check_version: bool = True) -> sqlite3.Connection:
     """Open a case database. With create=True a new one is made if it doesn't exist."""
     if not create and not os.path.exists(path):
         raise ArepoError(f"There's no case database at {path}. Check the path, or create one first with 'arepo init'.")
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(path, timeout=BUSY_SECONDS)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON")
+    con.execute(f"PRAGMA busy_timeout = {BUSY_SECONDS * 1000}")
     if create:
         schema = resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8")
         con.executescript(schema)
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()
-    else:
+    elif check_version:
         version = get_meta(con, "schema_version")
         if version is None:
             raise ArepoError(f"{path} isn't an Arepo case database (it has no schema version).")
+        if version == "2" and SCHEMA_VERSION == "3":
+            raise ArepoError(f"{path} was made by the previous Arepo (schema 2). Run 'arepo migrate --db \"{path}\"' once to bring it up to date; nothing in it is lost.")
         if version != SCHEMA_VERSION:
-            raise ArepoError(f"{path} was made by an older Arepo (schema {version}; this one reads schema {SCHEMA_VERSION}). "
+            which = "an older" if version.isdigit() and int(version) < int(SCHEMA_VERSION) else "a different"
+            raise ArepoError(f"{path} was made by {which} Arepo (schema {version}; this one reads schema {SCHEMA_VERSION}). "
                              "While the old files are the master, rebuild it with 'arepo import-legacy' into a new file.")
     return con
+
+
+def begin_write(con: sqlite3.Connection) -> None:
+    """Take the write lock before reading anything a write depends on (the last log entry, the next free id).
+    A second program writing at the same time then waits its turn instead of failing or forking the log."""
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+
+
+def held_file_sha(held_at: str):
+    """The fingerprint of a file the record says it holds, as it is on disk now; None if it isn't there.
+    'zipfile → member' means a file inside a zip."""
+    import zipfile
+    if not held_at:
+        return None
+    if " → " in held_at:
+        zpath, member = held_at.split(" → ", 1)
+        try:
+            with zipfile.ZipFile(zpath) as zf, zf.open(member) as f:
+                h = hashlib.sha256()
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+                return h.hexdigest()
+        except (OSError, KeyError, zipfile.BadZipFile):
+            return None
+    return sha256_file(held_at) if os.path.isfile(held_at) else None
+
+
+def migrate(path: str, who: str = "arepo") -> str:
+    """Bring a schema 2 database up to schema 3 in place: record a fingerprint for every file the record knows the location of."""
+    con = connect(path, check_version=False)
+    try:
+        v = get_meta(con, "schema_version")
+        if v == SCHEMA_VERSION:
+            return f"{path} is already at version {SCHEMA_VERSION}. Nothing to do."
+        if v != "2":
+            raise ArepoError(f"{path} is at schema {v}, which can't be brought up to date in place. Rebuild it with 'arepo import-legacy'.")
+        begin_write(con)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(documents)")}
+        for col in ("held_sha256", "held_how"):
+            if col not in cols:
+                con.execute(f"ALTER TABLE documents ADD COLUMN {col} TEXT")
+        counts = {"by fingerprint": 0, "by name only (to confirm)": 0, "copied in": 0, "file not found": 0}
+        for r in con.execute("SELECT doc_id, sha256, held_at, status FROM documents WHERE held_at IS NOT NULL").fetchall():
+            sha = held_file_sha(r["held_at"])
+            if sha is None:
+                counts["file not found"] += 1
+                continue
+            if r["status"] == "received":
+                how = "copied in"
+            elif sha == (r["sha256"] or "").lower():
+                how = "fingerprint"
+            else:
+                how = "name, not yet confirmed"
+            counts[{"fingerprint": "by fingerprint", "name, not yet confirmed": "by name only (to confirm)"}.get(how, how)] += 1
+            con.execute("UPDATE documents SET held_sha256 = ?, held_how = ? WHERE doc_id = ?", (sha, how, r["doc_id"]))
+        set_meta(con, "schema_version", SCHEMA_VERSION)
+        audit(con, who, "migrate", None, {"from": "2", "to": SCHEMA_VERSION, **counts})
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return (f"Brought {path} up to version {SCHEMA_VERSION}. Files fingerprinted where they sit now: "
+            + "; ".join(f"{v} {k}" for k, v in counts.items()) + ".")
+
+
+def backup(src: str, dst: str) -> str:
+    """A whole, consistent copy of a case database, safe to take while Arepo or the plug is using it."""
+    if os.path.exists(dst):
+        raise ArepoError(f"{dst} already exists. Pick a new name so nothing is overwritten.")
+    source = connect(src, check_version=False)
+    target = sqlite3.connect(dst)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    return f"Backed up {src} to {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)."
 
 
 def next_id(con: sqlite3.Connection, table: str, column: str, prefix: str, width: int = 0) -> str:

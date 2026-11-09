@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import Counter
 
-from .db import verify_audit
+from .db import held_file_sha, verify_audit
 
 SECT = re.compile(r"(6\.\d+[A-Za-z]?(?:\.\d+)?)")
 
@@ -30,8 +30,8 @@ def _corr_resolution(con: sqlite3.Connection):
     return resolved, register_only, unresolved
 
 
-def run_check(con: sqlite3.Connection):
-    """Returns (report_text, blocking_count, summary_dict)."""
+def run_check(con: sqlite3.Connection, files: bool = True):
+    """Returns (report_text, blocking_count, summary_dict). With files=True every file the record holds is fingerprinted again."""
     q = lambda sql, *a: con.execute(sql, a).fetchone()[0]
     lines = []
     say = lines.append
@@ -49,16 +49,25 @@ def run_check(con: sqlite3.Connection):
     say("")
     say("Things that must be right (any problem here turns the strip red):")
 
-    # 1. fact references to the bank
-    bad_fact_bank = con.execute("SELECT f.fact_id, f.title, s.ref_text FROM fact_sources s JOIN facts f USING(fact_id) "
-                                "WHERE s.ref_kind IN ('bank_section','bank_pinpoint') AND s.resolved = 0 AND f.status != 'retired' ORDER BY f.fact_id").fetchall()
-    if bad_fact_bank:
-        blocking += len(bad_fact_bank)
-        say(f"  ✗ {len(bad_fact_bank)} references from facts to the banked text point at entries that don't exist. First ones:")
-        for r in bad_fact_bank[:8]:
+    # 1. every reference a fact makes, of any kind, lands on something real
+    bad_refs = con.execute("SELECT f.fact_id, f.title, s.ref_text, s.ref_kind FROM fact_sources s JOIN facts f USING(fact_id) "
+                           "WHERE s.resolved = 0 AND f.status != 'retired' ORDER BY f.fact_id").fetchall()
+    if bad_refs:
+        blocking += len(bad_refs)
+        say(f"  ✗ {len(bad_refs)} references from facts point at things that aren't in the record. First ones:")
+        for r in bad_refs[:8]:
             say(f"      {r['fact_id']} ('{r['title'][:70]}') cites {r['ref_text']}")
     else:
-        say("  ✓ Every reference a fact makes to the banked text lands on a real entry.")
+        say("  ✓ Every reference a fact makes lands on something real (banked text, a page, a letter or a contradiction).")
+
+    # 1b. a fact ticked in Arepo must stand on at least one real source
+    bare = con.execute("SELECT fact_id, title FROM facts f WHERE status = 'approved' AND NOT EXISTS "
+                       "(SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id AND s.resolved = 1)").fetchall()
+    if bare:
+        blocking += len(bare)
+        say(f"  ✗ {len(bare)} facts ticked in Arepo have no real source: " + ", ".join(r["fact_id"] for r in bare[:10]) + ".")
+    else:
+        say("  ✓ Every fact ticked in Arepo stands on at least one real source.")
 
     # 2. page reviews' internal bank references
     bad_page_bank = con.execute("SELECT r.review_id, p.stamp, d.file_name, p.page_num, r.bank_ref FROM page_reviews r JOIN pages p USING(page_id) JOIN documents d USING(doc_id) "
@@ -116,18 +125,44 @@ def run_check(con: sqlite3.Connection):
         else:
             say(f"  ✓ Every banked letter in section {corr_sec} is listed in the correspondence register.")
 
+    # 7. every file the record holds is still there and unchanged
+    held = con.execute("SELECT doc_id, file_name, held_at, held_sha256, held_how FROM documents WHERE held_at IS NOT NULL").fetchall()
+    unprinted = [r for r in held if not r["held_sha256"]]
+    by_name = [r for r in held if r["held_how"] == "name, not yet confirmed"]
+    reported["documents_held"] = len(held)
+    reported["documents_located_by_name_only"] = len(by_name)
+    reported["documents_held_without_fingerprint"] = len(unprinted)
+    file_problems = 0
+    if files:
+        missing_f, changed_f = [], []
+        for r in held:
+            sha = held_file_sha(r["held_at"])
+            if sha is None:
+                missing_f.append(r)
+            elif r["held_sha256"] and sha != r["held_sha256"]:
+                changed_f.append(r)
+        file_problems = len(missing_f) + len(changed_f)
+        if file_problems:
+            blocking += file_problems
+            say(f"  ✗ {len(missing_f)} files the record holds are missing and {len(changed_f)} have changed since they were taken in. First ones:")
+            for r in (missing_f + changed_f)[:8]:
+                say(f"      {r['doc_id']} {r['file_name']}: {'missing' if r in missing_f else 'changed'} at {r['held_at']}")
+        else:
+            say(f"  ✓ All {len(held)} files the record holds are where it says, and unchanged.")
+    else:
+        say("  • Files on disk weren't checked this time.")
+    reported["file_problems"] = file_problems
+
     say("")
     say("Things to know (they don't turn the strip red):")
 
-    no_ref = q("SELECT count(*) FROM facts f WHERE f.status != 'retired' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
+    no_ref = q("SELECT count(*) FROM facts f WHERE f.status = 'imported' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
     reported["facts_without_any_reference"] = no_ref
-    say(f"  • {no_ref} facts don't point at anything yet (no page, banked entry, letter or contradiction named).")
-
-    loose = con.execute("SELECT ref_kind, count(*) AS n FROM fact_sources s JOIN facts f USING(fact_id) WHERE s.resolved = 0 AND s.ref_kind IN ('correspondence','contradiction') AND f.status != 'retired' GROUP BY ref_kind").fetchall()
-    loose_d = {r["ref_kind"]: r["n"] for r in loose}
-    reported["fact_refs_to_missing_letters"] = loose_d.get("correspondence", 0)
-    reported["fact_refs_to_missing_contradictions"] = loose_d.get("contradiction", 0)
-    say(f"  • {loose_d.get('correspondence', 0)} references from facts name a letter number, and {loose_d.get('contradiction', 0)} name a contradiction number, that isn't in the record.")
+    say(f"  • {no_ref} facts carried over from the old record don't point at anything yet (no page, banked entry, letter or contradiction named).")
+    if by_name:
+        say(f"  • {len(by_name)} documents were located by name only (the old record's fingerprints are of converted copies). A person should confirm they're the right files.")
+    if unprinted:
+        say(f"  • {len(unprinted)} held files have no fingerprint yet, so they can't be checked for changes.")
 
     outside = con.execute("SELECT bank_ref FROM page_reviews WHERE bank_ref_kind = 'outside_ocr' AND bank_id IS NULL").fetchall()
     out_files = Counter(re.sub(r"\s+p\d+\b.*$", "", r[0].split("·", 1)[-1].strip()) for r in outside)
@@ -190,7 +225,8 @@ def run_check(con: sqlite3.Connection):
     verdict = "CLEAN" if blocking == 0 else f"{blocking} blocking"
     summary = (f"RECORD CHECK: {n_facts} facts · {n_pages} pages · {n_docs} documents · {n_bank} bank entries | {verdict} | "
                f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
-               f" · received not looked at {received} · open items {n_items}")
+               f" · received not looked at {received} · open items {n_items}"
+               + (f" · files checked {len(held)}" if files else " · files not checked"))
     say("")
     say(summary)
     summ = {"facts": n_facts, "pages": n_pages, "documents": n_docs, "bank": n_bank, "page_reviews": n_rev,

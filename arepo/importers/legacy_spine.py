@@ -12,7 +12,7 @@ import re
 from collections import OrderedDict, defaultdict
 
 from .. import search
-from ..db import ArepoError, audit, connect, now, set_meta, sha256_file
+from ..db import ArepoError, audit, begin_write, connect, now, set_meta, sha256_file
 
 FACT_HEAD = re.compile(r"^### ([^—]+?) — ([^—]+?) — (.+)$")
 TIER_TAG = re.compile(r"\[(RECORD|TESTIMONY|INFERENCE|ANALYSIS|COMPUTED|FACT)\b")
@@ -158,6 +158,7 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
     t0 = now()
     report = {"build": files["build"], "notes": []}
     try:
+        begin_write(con)
         con.execute("INSERT INTO cases(case_id, title, stamp_prefix, zones, settings_json, created_at) VALUES (?,?,?,?,?,?)",
                     (case_id, title, stamp_prefix, json.dumps(zones or []), json.dumps(settings or {}), t0))
 

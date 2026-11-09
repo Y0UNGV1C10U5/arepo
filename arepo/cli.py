@@ -95,10 +95,22 @@ def cmd_item_close(a):
     return 0
 
 
+def cmd_migrate(a):
+    from .db import migrate
+    print(migrate(a.db, who=a.who))
+    return 0
+
+
+def cmd_backup(a):
+    from .db import backup
+    print(backup(a.db, a.to))
+    return 0
+
+
 def cmd_check(a):
     from .check import run_check
     con = connect(a.db)
-    text, blocking, summ = run_check(con)
+    text, blocking, summ = run_check(con, files=not a.no_files)
     if a.json:
         _print_json(summ)
     else:
@@ -211,10 +223,21 @@ def main(argv=None):
     s.add_argument("--note", default="")
     s.set_defaults(fn=cmd_item_close)
 
-    s = sub.add_parser("check", help="Check the whole record. No AI involved.")
+    s = sub.add_parser("check", help="Check the whole record, including every file it holds. No AI involved.")
     s.add_argument("--db", required=True)
     s.add_argument("--json", action="store_true", help="Print the counts as JSON instead of the plain-English report.")
+    s.add_argument("--no-files", action="store_true", help="Skip re-fingerprinting the files on disk (quicker).")
     s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("migrate", help="Bring a database made by the previous Arepo up to date, in place. Nothing is lost.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--who", default="arepo")
+    s.set_defaults(fn=cmd_migrate)
+
+    s = sub.add_parser("backup", help="Make a whole, consistent copy of a case database, safe while it's in use.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--to", required=True, help="The new file to write. It must not exist yet.")
+    s.set_defaults(fn=cmd_backup)
 
     s = sub.add_parser("search", help="Find things. Results are pointers, not reads.")
     s.add_argument("--db", required=True)

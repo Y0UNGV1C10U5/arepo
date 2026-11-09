@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 
-from .db import ArepoError, audit, now
+from .db import ArepoError, audit, begin_write, now
 
 IMPORTED_NOTE = "Carried over from the old record. Not yet re-ticked in Arepo, so treat it as provisional."
 DEFAULT_MAX_CHARS = 20000
@@ -190,6 +190,7 @@ def raise_item(con: sqlite3.Connection, text: str, *, who: str, area: str = "", 
     from .db import next_id
     if not text.strip():
         raise ArepoError("An open item needs words saying what needs dealing with.")
+    begin_write(con)
     iid = next_id(con, "open_items", "item_id", "OI")
     con.execute("INSERT INTO open_items(item_id, raised_at, raised_by, area, text, status, note) VALUES (?,?,?,?,?, 'open', ?)",
                 (iid, now(), who, area or None, text.strip(), note or None))
@@ -198,6 +199,7 @@ def raise_item(con: sqlite3.Connection, text: str, *, who: str, area: str = "", 
 
 
 def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "") -> str:
+    begin_write(con)
     r = con.execute("SELECT status FROM open_items WHERE item_id = ?", (item_id,)).fetchone()
     if not r:
         raise ArepoError(f"There's no open item {item_id}.")
@@ -249,14 +251,13 @@ def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: s
     sources = [s.strip() for s in (sources or []) if s and s.strip()]
     if not sources:
         raise ArepoError("A proposed fact must cite at least one page stamp or banked entry. Facts without a source don't go in the record.")
-    checked = []
-    for s in sources:
-        ok = bool(con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (s,)).fetchone() or
-                  con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone() or
-                  con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone())
-        checked.append({"source": s, "found": ok})
-    if not any(c["found"] for c in checked):
-        raise ArepoError("None of the cited sources exist in this record. Cite a page stamp (HILL000123), a banked entry (S6.13 or P6.13.2) or a letter (C12).")
+    begin_write(con)
+    checked = [{"source": s, "found": _source_kind(con, s) is not None} for s in sources]
+    missing = [c["source"] for c in checked if not c["found"]]
+    if missing:
+        con.rollback()
+        raise ArepoError(f"These cited sources aren't in this record: {', '.join(missing)}. Every source must be a real page stamp (HILL000123), "
+                         "banked entry (S6.13, P6.13.2, O0012.3) or letter (C12). Nothing was proposed.")
     pid = "PR-" + uuid.uuid4().hex[:10]
     payload = {"date_text": date_text, "title": title, "body": body, "sources": sources, "tier": tier}
     con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
@@ -267,15 +268,36 @@ def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: s
             "message": "Proposed. It is not in the record. It waits for a person's tick."}
 
 
+def _source_kind(con: sqlite3.Connection, s: str):
+    """What a cited source is in this record: (fact_sources ref_kind) or None if it isn't here."""
+    b = con.execute("SELECT kind FROM bank WHERE bank_id = ?", (s,)).fetchone()
+    if b:
+        return "bank_pinpoint" if b["kind"] in ("pinpoint", "ocr_page") else "bank_section"
+    if con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone():
+        return "page"
+    if con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone():
+        return "correspondence"
+    return None
+
+
 def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, who: str, note: str = "") -> str:
     from .importers.legacy_spine import parse_date
-    p = con.execute("SELECT * FROM proposals WHERE proposal_id = ?", (proposal_id,)).fetchone()
-    if not p:
-        raise ArepoError(f"There's no proposal {proposal_id}.")
-    if p["status"] != "pending":
-        raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
     if not who.strip():
         raise ArepoError("Say who is deciding; every tick is signed.")
+    begin_write(con)
+    p = con.execute("SELECT * FROM proposals WHERE proposal_id = ?", (proposal_id,)).fetchone()
+    if not p:
+        con.rollback()
+        raise ArepoError(f"There's no proposal {proposal_id}.")
+    if p["status"] != "pending":
+        con.rollback()
+        raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
+    if accept:
+        gone = [s for s in json.loads(p["payload_json"]).get("sources", []) if _source_kind(con, s) is None]
+        if gone:
+            con.rollback()
+            raise ArepoError(f"Proposal {proposal_id} cites sources that aren't in the record now: {', '.join(gone)}. "
+                             "It can't be ticked in as it stands; reject it, or have it proposed again with real sources.")
     t = now()
     if not accept:
         con.execute("UPDATE proposals SET status='rejected', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
@@ -294,16 +316,8 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
                 (fid, case_id, payload["date_text"], start, end, prec, payload.get("category"), payload["title"], payload["body"],
                  payload.get("tier", "record"), "approved", t, who, f"proposal {proposal_id} by {p['proposed_by']}"))
     for k, s in enumerate(payload["sources"], start=1):
-        if con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (s,)).fetchone():
-            kind = "bank_pinpoint" if s.startswith("P") else "bank_section"; ok = 1
-        elif con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone():
-            kind = "page"; ok = 1
-        elif con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone():
-            kind = "correspondence"; ok = 1
-        else:
-            kind = "external"; ok = 0
-        con.execute("INSERT INTO fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved) VALUES (?,?,?,?,?,?)",
-                    (f"{fid}.{k}", fid, s, kind, s, ok))
+        con.execute("INSERT INTO fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved) VALUES (?,?,?,?,?,1)",
+                    (f"{fid}.{k}", fid, s, _source_kind(con, s), s))
     con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('fact', ?, ?, ?)", (fid, payload["title"], payload["body"]))
     con.execute("UPDATE proposals SET status='accepted', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
     audit(con, who, "accept", proposal_id, {"fact_id": fid, "note": note})
