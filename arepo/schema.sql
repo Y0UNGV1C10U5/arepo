@@ -1,7 +1,8 @@
--- Arepo case database, schema version 3. One database file holds one case.
+-- Arepo case database, schema version 4. One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
+-- Version 4 adds the workbench (working notes, every version kept) and settled statements, which facts can cite.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -117,7 +118,7 @@ CREATE TABLE IF NOT EXISTS fact_sources (
   source_id  TEXT PRIMARY KEY,
   fact_id    TEXT NOT NULL REFERENCES facts(fact_id),
   ref_text   TEXT NOT NULL,                -- the reference as written
-  ref_kind   TEXT NOT NULL CHECK (ref_kind IN ('bank_section','bank_pinpoint','correspondence','contradiction','page','external')),
+  ref_kind   TEXT NOT NULL CHECK (ref_kind IN ('bank_section','bank_pinpoint','correspondence','contradiction','page','statement','external')),
   target_id  TEXT,                         -- filled when it resolves
   resolved   INTEGER NOT NULL DEFAULT 0,
   note       TEXT
@@ -231,6 +232,90 @@ CREATE TABLE IF NOT EXISTS open_items (
   note      TEXT
 );
 
+-- The workbench: working notes. Strategy, theories, loose ideas, leads to chase, memories as they come back, observations,
+-- decisions and their reasons, next steps, standing items and summaries of what moved.
+-- Not part of the record: a note is never a fact, and nothing in the record cites a note.
+-- A note changes only by adding a version. The triggers copy every version into note_versions, which can only be added to.
+CREATE TABLE IF NOT EXISTS notes (
+  note_id    TEXT PRIMARY KEY,                -- 'N1', 'N2', ...
+  kind       TEXT NOT NULL CHECK (kind IN ('strategy','theory','idea','lead','memory','observation','decision','next step','standing','summary','general')),
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  status     TEXT NOT NULL CHECK (status IN ('open','working','parked','dead end','done','in record')),
+  came_from  TEXT,                            -- where it came from: a chat, a call, a reading session, the old timeline
+  jogged_by  TEXT,                            -- what brought it to mind: a page stamp, a letter, a document
+  version    INTEGER NOT NULL,
+  changed_at TEXT NOT NULL,                   -- when this version was written
+  changed_by TEXT NOT NULL,                   -- who wrote this version: a person, or the AI that filed it
+  why        TEXT,                            -- why it changed, in a few words
+  legacy_ref TEXT
+);
+
+CREATE TABLE IF NOT EXISTS note_versions (
+  note_id    TEXT NOT NULL REFERENCES notes(note_id),
+  version    INTEGER NOT NULL,
+  kind       TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  status     TEXT NOT NULL,
+  came_from  TEXT,
+  jogged_by  TEXT,
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  why        TEXT,
+  PRIMARY KEY (note_id, version)
+);
+
+CREATE TRIGGER IF NOT EXISTS notes_start_at_one BEFORE INSERT ON notes WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new working note starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS notes_keep_first AFTER INSERT ON notes
+BEGIN
+  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why)
+  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS notes_one_version_at_a_time BEFORE UPDATE ON notes
+WHEN NEW.version != OLD.version + 1 OR NEW.note_id != OLD.note_id
+BEGIN SELECT RAISE(ABORT, 'A working note changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS notes_keep_each AFTER UPDATE ON notes
+BEGIN
+  INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why)
+  VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS notes_no_delete BEFORE DELETE ON notes
+BEGIN SELECT RAISE(ABORT, 'Working notes are kept. Mark one parked or a dead end instead.'); END;
+CREATE TRIGGER IF NOT EXISTS note_versions_no_update BEFORE UPDATE ON note_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS note_versions_no_delete BEFORE DELETE ON note_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
+
+-- What a note points at: a page stamp, fact, banked entry, letter, contradiction, clock, document, statement or another note.
+CREATE TABLE IF NOT EXISTS note_links (
+  note_id   TEXT NOT NULL REFERENCES notes(note_id),
+  target_id TEXT NOT NULL,
+  added_at  TEXT NOT NULL,
+  added_by  TEXT NOT NULL,
+  PRIMARY KEY (note_id, target_id)
+);
+
+-- Settled statements: what a person has decided to stand behind, in their own words as of the day they settled it.
+-- Part of the record, and only ever made by a person. A fact tagged testimony can cite one.
+-- Kept as written: a correction is a new statement that replaces the old one.
+CREATE TABLE IF NOT EXISTS statements (
+  statement_id TEXT PRIMARY KEY,              -- 'ST1', 'ST2', ...
+  text         TEXT NOT NULL,                 -- the words, exactly as settled
+  given_by     TEXT NOT NULL,                 -- whose account it is
+  settled_at   TEXT NOT NULL,
+  settled_by   TEXT NOT NULL,                 -- the person who settled it
+  from_note    TEXT REFERENCES notes(note_id),
+  from_version INTEGER,
+  replaces     TEXT REFERENCES statements(statement_id),
+  note         TEXT
+);
+CREATE TRIGGER IF NOT EXISTS statements_no_update BEFORE UPDATE ON statements
+BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
+CREATE TRIGGER IF NOT EXISTS statements_no_delete BEFORE DELETE ON statements
+BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
+
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
   seq         INTEGER PRIMARY KEY,
@@ -250,7 +335,7 @@ BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.');
 
 -- Full-text search. These are filled by arepo.search.rebuild().
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
-  kind UNINDEXED,      -- fact | bank | ocr | correspondence | contradiction | legacy
+  kind UNINDEXED,      -- fact | bank | ocr | correspondence | contradiction | legacy | note | statement
   object_id UNINDEXED,
   title,
   text,

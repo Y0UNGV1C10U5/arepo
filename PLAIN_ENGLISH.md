@@ -22,8 +22,12 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Proposal**: something an AI (or a person) suggests. It sits outside the record until someone ticks it.
 - **Imported**: carried over from the old timeline. Counted as provisional until re-ticked in Arepo.
 - **The checker**: a program with no AI in it that checks the whole record and says green or red.
-- **The plug**: the socket an AI (Claude, Hermes, anything else) connects to so it can work the case. It can look and suggest, never change.
+- **The plug**: the socket an AI (Claude, Hermes, anything else) connects to so it can work the case. It can look, suggest facts and keep working notes. It can never change the record.
 - **Search result**: a pointer to where something might be. It is not a read. You open the thing to read it.
+- **Workbench**: the working notes beside the record. Where strategy, theories, leads, memories, decisions and next steps live. Thinking, not facts.
+- **Working note**: one thing on the workbench, like N12. Every version is kept, with who changed it and why. Never a fact, and never cited as one.
+- **Settled statement**: your own account, in your words, as of the day you settle it, like ST3. Only a person settles one. It's part of the record, and a fact can stand on it.
+- **Testimony**: a fact that rests on someone's account rather than on a page. The record shows the difference at a glance.
 - **Contradiction**: two things in the record that don't agree, kept side by side until resolved.
 - **Clock**: a live date: something due, by whom, under which rule.
 - **Red**: the mode that attacks your own case from the other side's seat.

@@ -172,7 +172,7 @@ def cmd_search(a):
 def cmd_open(a):
     from .record import open_any
     con = connect(a.db)
-    obj = open_any(con, a.id)
+    obj = open_any(con, a.id, history=a.history)
     _print_json(obj)
     return 0
 
@@ -204,6 +204,95 @@ def cmd_decide(a, accept: bool):
 def cmd_plug(a):
     from .plug import serve
     serve(a.db, transport=a.transport, host=a.host, port=a.port)
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------- the workbench
+def _text(value, path):
+    if path:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    return value
+
+
+def cmd_notes(a):
+    from .notes import list_notes
+    con = connect(a.db)
+    res = list_notes(con, a.kind, a.status, a.limit, 0)
+    if not res["notes"]:
+        print("No working notes like that." if (a.kind or a.status) else "No working notes yet.")
+        return 0
+    for n in res["notes"]:
+        print(f"{n['note_id']:>6}  [{n['kind']}, {n['status']}]  {n['title'][:90]}")
+    print(f"({len(res['notes'])} of {res['total']}, most recently changed first. Working notes are thinking, not part of the record. "
+          "'arepo open N12' reads one.)")
+    return 0
+
+
+def cmd_note_add(a):
+    from .notes import add_note
+    con = connect(a.db)
+    nid = add_note(con, kind=a.kind, title=a.title, body=_text(a.body, a.body_file), who=a.who, came_from=a.came_from,
+                   jogged_by=a.jogged_by, links=a.link or [])
+    print(f"Filed {nid} ({a.kind}) on the workbench.")
+    return 0
+
+
+def cmd_note_edit(a):
+    from .notes import update_note
+    con = connect(a.db)
+    res = update_note(con, a.note_id, who=a.who, why=a.why, title=a.title, body=_text(a.body, a.body_file), status=a.status,
+                      kind=a.kind, came_from=a.came_from, jogged_by=a.jogged_by, add_links=a.link or [])
+    print(res["message"])
+    return 0
+
+
+def cmd_notes_from_legacy(a):
+    from .notes import notes_from_legacy
+    con = connect(a.db)
+    rep = notes_from_legacy(con, who=a.who, sections=a.section or None, dry_run=a.dry_run)
+    print(("Dry run, nothing changed. " if a.dry_run else "") + f"{rep['notes']} working notes from {len(rep['sections'])} sections of the old timeline (BUILD{rep['build']}):")
+    for s in rep["sections"].values():
+        print(f"  {s['notes']:>4} {s['kind']} notes from {s['heading'][:80]}")
+    if not a.dry_run:
+        print("The sections themselves are kept word for word, out of search so nothing shows twice. Run 'arepo check' next.")
+    return 0
+
+
+def cmd_settle(a):
+    from .notes import settle
+    con = connect(a.db)
+    sid = settle(con, a.note_id, who=a.who, given_by=a.given_by, text=_text(a.text, a.text_file), replaces=a.replaces, note=a.note)
+    con.commit()
+    print(f"Settled {sid} from {a.note_id}: {a.given_by or a.who}'s own account, in these words, as of today. It's in the record now and "
+          "is kept as written; a correction is a new statement that replaces it.")
+    return 0
+
+
+CASE_SETTINGS = {"notes_filing": ("file and tell", "ask first")}
+
+
+def cmd_setting(a):
+    from .db import begin_write
+    if a.name not in CASE_SETTINGS:
+        raise ArepoError(f"There's no setting called {a.name}. Settings: {', '.join(CASE_SETTINGS)}.")
+    con = connect(a.db)
+    row = con.execute("SELECT case_id, settings_json FROM cases LIMIT 1").fetchone()
+    s = json.loads(row["settings_json"] or "{}")
+    if a.value is None:
+        print(f"{a.name}: {s.get(a.name) or 'not set'} (choices: {', '.join(CASE_SETTINGS[a.name])})")
+        return 0
+    if a.value not in CASE_SETTINGS[a.name]:
+        raise ArepoError(f"{a.name} can be: {', '.join(CASE_SETTINGS[a.name])}.")
+    if not a.who.strip():
+        raise ArepoError("Say who is changing the setting.")
+    begin_write(con)
+    old = s.get(a.name)
+    s[a.name] = a.value
+    con.execute("UPDATE cases SET settings_json = ? WHERE case_id = ?", (json.dumps(s, ensure_ascii=False), row["case_id"]))
+    audit(con, a.who, "setting", a.name, {"from": old, "to": a.value})
+    con.commit()
+    print(f"{a.name} is now '{a.value}' (was '{old or 'not set'}'). Restart the plug (in Hermes, /reload-mcp) so the AI picks it up.")
     return 0
 
 
@@ -296,14 +385,78 @@ def main(argv=None):
     s = sub.add_parser("search", help="Find things. Results are pointers, not reads.")
     s.add_argument("--db", required=True)
     s.add_argument("query")
-    s.add_argument("--kind", action="append", choices=["fact", "bank", "ocr", "correspondence", "contradiction", "legacy"])
+    s.add_argument("--kind", action="append", choices=["fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "note", "statement"])
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_search)
 
-    s = sub.add_parser("open", help="Open anything by its id: a fact (F0001), a page stamp, a banked entry (S6.13), a letter (C1), a contradiction (D1), a clock (K1).")
+    s = sub.add_parser("open", help="Open anything by its id: a fact (F0001), a page stamp, a banked entry (S6.13), a letter (C1), a contradiction (D1), a clock (K1), a working note (N12) or a settled statement (ST3).")
     s.add_argument("--db", required=True)
     s.add_argument("id")
+    s.add_argument("--history", action="store_true", help="For a working note: show the words of every earlier version too.")
     s.set_defaults(fn=cmd_open)
+
+    from .notes import KINDS, STATUSES
+    s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--kind", choices=KINDS)
+    s.add_argument("--status", choices=STATUSES)
+    s.add_argument("--limit", type=int, default=100)
+    s.set_defaults(fn=cmd_notes)
+
+    s = sub.add_parser("note-add", help="File a working note: strategy, a theory, an idea, a lead, a memory, an observation, a decision, a next step, a standing item or a summary.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--kind", required=True, choices=KINDS)
+    s.add_argument("--title", required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--body", help="The words of the note.")
+    g.add_argument("--body-file", help="A text file holding the words of the note.")
+    s.add_argument("--who", required=True)
+    s.add_argument("--came-from", default=None, help="Where it came from, e.g. 'call with the mediator, 9 Nov'.")
+    s.add_argument("--jogged-by", default=None, help="For a memory: what brought it back, e.g. a page stamp.")
+    s.add_argument("--link", action="append", help="An id the note relates to (page, fact, letter, statement, note). Repeat as needed.")
+    s.set_defaults(fn=cmd_note_add)
+
+    s = sub.add_parser("note-edit", help="Change a working note. Adds a version; every earlier version is kept.")
+    s.add_argument("--db", required=True)
+    s.add_argument("note_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True, help="A few words on why it changed.")
+    s.add_argument("--title")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--body")
+    g.add_argument("--body-file")
+    s.add_argument("--status", choices=STATUSES)
+    s.add_argument("--kind", choices=KINDS)
+    s.add_argument("--came-from", default=None)
+    s.add_argument("--jogged-by", default=None)
+    s.add_argument("--link", action="append")
+    s.set_defaults(fn=cmd_note_edit)
+
+    s = sub.add_parser("notes-from-legacy", help="Move the old timeline's next actions, standing items, strategy and theory bank onto the workbench, word for word.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--who", required=True)
+    s.add_argument("--section", action="append", help="Only this kept section (e.g. part-4-4d). Repeat as needed. Default: every next-actions, standing, strategy and theory section.")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_notes_from_legacy)
+
+    s = sub.add_parser("settle", help="A person settles their own account from a memory or observation note. It goes into the record, kept as written.")
+    s.add_argument("--db", required=True)
+    s.add_argument("note_id")
+    s.add_argument("--who", required=True, help="The person settling it.")
+    s.add_argument("--given-by", default=None, help="Whose account it is, if not the person settling it.")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--text", help="The words to settle, if not the note's current words.")
+    g.add_argument("--text-file")
+    s.add_argument("--replaces", default=None, help="A statement this one corrects, e.g. ST2.")
+    s.add_argument("--note", default="")
+    s.set_defaults(fn=cmd_settle)
+
+    s = sub.add_parser("setting", help="See or change a case setting. notes_filing: 'file and tell' (the AI files notes and tells you) or 'ask first'.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--name", required=True)
+    s.add_argument("--value", default=None)
+    s.add_argument("--who", default="")
+    s.set_defaults(fn=cmd_setting)
 
     s = sub.add_parser("proposals", help="List proposals.")
     s.add_argument("--db", required=True)

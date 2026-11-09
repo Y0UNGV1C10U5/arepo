@@ -8,7 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
+MIGRATES_FROM = ("2", "3")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -38,8 +39,8 @@ def connect(path: str, create: bool = False, check_version: bool = True) -> sqli
         version = get_meta(con, "schema_version")
         if version is None:
             raise ArepoError(f"{path} isn't an Arepo case database (it has no schema version).")
-        if version == "2" and SCHEMA_VERSION == "3":
-            raise ArepoError(f"{path} was made by the previous Arepo (schema 2). Run 'arepo migrate --db \"{path}\"' once to bring it up to date; nothing in it is lost.")
+        if version in MIGRATES_FROM:
+            raise ArepoError(f"{path} was made by an earlier Arepo (schema {version}). Run 'arepo migrate --db \"{path}\"' once to bring it up to date; nothing in it is lost.")
         if version != SCHEMA_VERSION:
             which = "an older" if version.isdigit() and int(version) < int(SCHEMA_VERSION) else "a different"
             raise ArepoError(f"{path} was made by {which} Arepo (schema {version}; this one reads schema {SCHEMA_VERSION}). "
@@ -73,44 +74,83 @@ def held_file_sha(held_at: str):
     return sha256_file(held_at) if os.path.isfile(held_at) else None
 
 
+def _fingerprint_held(con: sqlite3.Connection) -> dict:
+    """Schema 2 to 3: record a fingerprint for every file the record knows the location of, and how it was matched."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(documents)")}
+    for col in ("held_sha256", "held_how"):
+        if col not in cols:
+            con.execute(f"ALTER TABLE documents ADD COLUMN {col} TEXT")
+    counts = {"by fingerprint": 0, "by name only (to confirm)": 0, "copied in": 0, "file not found": 0}
+    for r in con.execute("SELECT doc_id, sha256, held_at, status FROM documents WHERE held_at IS NOT NULL").fetchall():
+        sha = held_file_sha(r["held_at"])
+        if sha is None:
+            counts["file not found"] += 1
+            continue
+        if r["status"] == "received":
+            how = "copied in"
+        elif sha == (r["sha256"] or "").lower():
+            how = "fingerprint"
+        else:
+            how = "name, not yet confirmed"
+        counts[{"fingerprint": "by fingerprint", "name, not yet confirmed": "by name only (to confirm)"}.get(how, how)] += 1
+        con.execute("UPDATE documents SET held_sha256 = ?, held_how = ? WHERE doc_id = ?", (sha, how, r["doc_id"]))
+    return counts
+
+
+def _allow_statement_sources(con: sqlite3.Connection) -> None:
+    """Schema 3 to 4: let a fact cite a settled statement. SQLite can't change a CHECK in place, so the table is copied."""
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fact_sources'").fetchone()[0]
+    if "'statement'" in sql:
+        return
+    con.execute("""CREATE TABLE fact_sources_v4 (
+  source_id  TEXT PRIMARY KEY,
+  fact_id    TEXT NOT NULL REFERENCES facts(fact_id),
+  ref_text   TEXT NOT NULL,
+  ref_kind   TEXT NOT NULL CHECK (ref_kind IN ('bank_section','bank_pinpoint','correspondence','contradiction','page','statement','external')),
+  target_id  TEXT,
+  resolved   INTEGER NOT NULL DEFAULT 0,
+  note       TEXT
+)""")
+    before = con.execute("SELECT count(*) FROM fact_sources").fetchone()[0]
+    con.execute("INSERT INTO fact_sources_v4(source_id, fact_id, ref_text, ref_kind, target_id, resolved, note) "
+                "SELECT source_id, fact_id, ref_text, ref_kind, target_id, resolved, note FROM fact_sources")
+    if con.execute("SELECT count(*) FROM fact_sources_v4").fetchone()[0] != before:
+        raise ArepoError("Copying the fact sources didn't carry every row across. Nothing was changed.")
+    con.execute("DROP TABLE fact_sources")
+    con.execute("ALTER TABLE fact_sources_v4 RENAME TO fact_sources")
+    con.execute("CREATE INDEX IF NOT EXISTS fact_sources_fact ON fact_sources(fact_id)")
+
+
 def migrate(path: str, who: str = "arepo") -> str:
-    """Bring a schema 2 database up to schema 3 in place: record a fingerprint for every file the record knows the location of."""
+    """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost.
+    2 to 3 records a fingerprint for every file the record knows the location of.
+    3 to 4 adds the workbench (working notes) and settled statements."""
     con = connect(path, check_version=False)
+    counts = {}
     try:
         v = get_meta(con, "schema_version")
         if v == SCHEMA_VERSION:
             return f"{path} is already at version {SCHEMA_VERSION}. Nothing to do."
-        if v != "2":
+        if v not in MIGRATES_FROM:
             raise ArepoError(f"{path} is at schema {v}, which can't be brought up to date in place. Rebuild it with 'arepo import-legacy'.")
+        # Adds any table, trigger or index that's missing. Everything already there is left exactly as it is.
+        con.executescript(resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         begin_write(con)
-        cols = {r[1] for r in con.execute("PRAGMA table_info(documents)")}
-        for col in ("held_sha256", "held_how"):
-            if col not in cols:
-                con.execute(f"ALTER TABLE documents ADD COLUMN {col} TEXT")
-        counts = {"by fingerprint": 0, "by name only (to confirm)": 0, "copied in": 0, "file not found": 0}
-        for r in con.execute("SELECT doc_id, sha256, held_at, status FROM documents WHERE held_at IS NOT NULL").fetchall():
-            sha = held_file_sha(r["held_at"])
-            if sha is None:
-                counts["file not found"] += 1
-                continue
-            if r["status"] == "received":
-                how = "copied in"
-            elif sha == (r["sha256"] or "").lower():
-                how = "fingerprint"
-            else:
-                how = "name, not yet confirmed"
-            counts[{"fingerprint": "by fingerprint", "name, not yet confirmed": "by name only (to confirm)"}.get(how, how)] += 1
-            con.execute("UPDATE documents SET held_sha256 = ?, held_how = ? WHERE doc_id = ?", (sha, how, r["doc_id"]))
+        if v == "2":
+            counts = _fingerprint_held(con)
+        _allow_statement_sources(con)
         set_meta(con, "schema_version", SCHEMA_VERSION)
-        audit(con, who, "migrate", None, {"from": "2", "to": SCHEMA_VERSION, **counts})
+        audit(con, who, "migrate", None, {"from": v, "to": SCHEMA_VERSION, **counts})
         con.commit()
     except Exception:
         con.rollback()
         raise
     finally:
         con.close()
-    return (f"Brought {path} up to version {SCHEMA_VERSION}. Files fingerprinted where they sit now: "
-            + "; ".join(f"{v} {k}" for k, v in counts.items()) + ".")
+    msg = f"Brought {path} up to version {SCHEMA_VERSION}."
+    if counts:
+        msg += " Files fingerprinted where they sit now: " + "; ".join(f"{n} {k}" for k, n in counts.items()) + "."
+    return msg + " The workbench (working notes) and settled statements are ready."
 
 
 def backup(src: str, dst: str) -> str:

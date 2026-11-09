@@ -39,9 +39,21 @@ Dark, calm, dense. A cockpit, not a chatbot.
 - **Tabs across the top**: Contradictions (two things that don't agree, side by side, each with its page), Clocks (every live date, the rule it is counted under, days to go), Correspondence (every letter and email in and out), People, Search.
 - **The intake tray**: drop a document in. The AI looks at every page, then reads the words, banks the text, and proposes facts. You tick, edit or reject each one. Nothing enters without your tick.
 - **The integrity strip**: a thin bar across the top. Green when every fact lands on a real page and every page has been looked at. Red, with a count, when not. Click it for the plain-English list of what is wrong.
+- **The workbench**: the working notes beside the record (A4b). Strategy, theories, leads, memories, decisions, next steps. Thinking, kept and searchable, never mistaken for a fact.
 - **Two modes with names**: **Red** is your own red team: it attacks your case from the other side's seat and logs what it finds. **Blue** shows where every fact came from: the page, the person who ticked it, the date. (In Tenet, Red Team goes forward and Blue Team goes backward. You already had a "red team" command and a "blue" panel before the name was chosen.)
 - **The signature view, Pincer**: the case run forwards and backwards at once, showing where the story from the start meets the proof from the end.
 - **Print**: the chronology as a document, an exhibit list, a trial binder, all made from the record, never typed twice.
+
+### A4b. The workbench
+
+Beside the record sits the workbench: working notes. Strategy, theories, loose ideas, leads to chase, memories as they come back, observations, decisions and their reasons, next steps, standing items, and summaries of what moved in a session. It's where the thinking lives, the way it does in a long chat with an AI that keeps notes as it goes. Built for Andy's case first: a person running their own case is both a witness and their own lawyer, and much of what matters comes straight from them.
+
+- The AI watches the conversation and files what's worth keeping without being asked, then says in one line what it filed (or asks first, if the case is set that way). Much of the best material is the AI's own summary of how things developed. When a thread wraps up it files a short summary of what moved, and at the start of a session it picks up the open strategy, leads and next steps.
+- A note is never a fact and never evidence. Nothing in the record can point at one, and search labels every note as a working note.
+- Every version of every note is kept, with who changed it and why. Notes aren't deleted; a lead that goes nowhere is marked a dead end. (Whether drafts may ever be removed while a case is live is a legal question, asked separately.)
+- A memory note keeps the person's own words and what brought the memory back, such as the page they were reading. Memories come back in pieces as you read; the note grows with them and shows that's how they came back, rather than looking like a story that changed.
+- When the person is sure, they settle a memory or an observation: their words, as of that day, go into the record as a settled statement, signed by them. Only a person can settle one, and the AI never pushes them to. A fact can then stand on it, tagged testimony, so the timeline shows at a glance what a page proves and what someone says happened.
+- The old timeline's next actions, standing items, strategy by front and theory bank move onto the workbench word for word.
 
 ### A5. What gets built, in order
 
@@ -99,7 +111,7 @@ All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text i
 - `page_reviews(review_id, page_id, page_type_seen, render_status, render_dpi, eyes_on_date, eyes_on_note, marks_present, contested_flag, mark_read_primary, mark_read_independent, mark_status, extract_methods, text_bytes_layout, text_bytes_tess, disagreement_note, flag, tool_limitation, bank_ref, bank_ref_kind, bank_id, reviewer, legacy_ref)` — one row per look at a page; a page can be looked at more than once. `bank_ref_kind` ∈ bank_section, bank_pinpoint, outside_ocr, none, unreadable.
 - `bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num)` — the banked text: sections of the old appendix (`kind='section'`, `label='6.13'`), blocks inside them (`kind='block'`), and pinpoints (`kind='pinpoint'`, `label='6.13.2'`), all word for word; and machine-read OCR text, one entry per file (`kind='ocr_file'`, id `O0012`) and one per page (`kind='ocr_page'`, id `O0012.3`), with `grade='machine-read'` because OCR is a finding aid and the page itself is the evidence.
 - `facts(fact_id, case_id, date_text, date_start, date_end, date_precision, category, title, body, tier, status, created_at, created_by, legacy_ref, line_start)` — one row per fact. `tier` ∈ record, testimony, inference, analysis, computed, fact, untagged. `status` ∈ imported (carried from the old record, not yet re-ticked), proposed, approved, retired.
-- `fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved, note)` — every reference a fact makes: `ref_kind` ∈ bank_section, bank_pinpoint, correspondence, contradiction, page, external; `target_id` is filled when it resolves.
+- `fact_sources(source_id, fact_id, ref_text, ref_kind, target_id, resolved, note)` — every reference a fact makes: `ref_kind` ∈ bank_section, bank_pinpoint, correspondence, contradiction, page, statement, external; `target_id` is filled when it resolves.
 - `correspondence(corr_id, date_text, channel, parties, content, status, bank_ref, legacy_ref)` — the register of letters, emails, texts.
 - `contradictions(d_id, title, evidence, why, status, legacy_ref)` — things that don't agree, and their state.
 - `clocks(clock_id, label, due_text, due_second_zone, source_status, legacy_ref)` — live dates as carried; phase 6 adds computed dates and rules.
@@ -108,10 +120,16 @@ All ids are stable strings. All timestamps are ISO 8601 with a zone. Free text i
 - `proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status, decided_by, decided_at, decision_note)` — everything a model or a person suggests. Nothing in a proposal is part of the record until accepted.
 - `received_files(file_id, batch, source_path, inside_zip, file_name, bytes, sha256, received_at, outcome, kept_at, matched, doc_id, note)` — every file seen in a backup or delivery (and every file inside its zips), with what was done with it, in plain English. This is the manifest.
 - `open_items(item_id, raised_at, raised_by, area, text, status, closed_at, closed_by, note)` — things that need a person, raised by the importers, the intake or a person (`OI1`, `OI2`, ...).
+- `notes(note_id, kind, title, body, status, came_from, jogged_by, version, changed_at, changed_by, why, legacy_ref)` — the workbench (A4b), ids `N1`, `N2`, .... `kind` ∈ strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary, general; `status` ∈ open, working, parked, dead end, done, in record. Not part of the record: nothing in `fact_sources` can name a note, and `propose_fact` refuses one with a plain message.
+- `note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why)` — every version of every note. Triggers fill it on every insert and update of `notes`, refuse an update to `notes` that doesn't add exactly one version, and refuse any change or deletion here or of a note. Each version's fingerprint is also written to the audit log (`note-add`, `note-edit`, `notes-from-legacy`).
+- `note_links(note_id, target_id, added_at, added_by)` — what a note points at: a page stamp, fact, banked entry, letter, contradiction, clock, document, statement, proposal or another note. Every target must exist when linked.
+- `statements(statement_id, text, given_by, settled_at, settled_by, from_note, from_version, replaces, note)` — settled statements, ids `ST1`, `ST2`, ...: a person's own account in their words as of the day they settled it, made only by `arepo settle` from a memory or observation note. Part of the record. Kept as written (triggers refuse changes and deletions); a correction is a new statement whose `replaces` names the old one. A fact may cite one (`ref_kind = 'statement'`); a proposal resting only on statements is tagged testimony.
 - `audit(seq, at, actor, action, object_id, detail_json, prev_hash, hash)` — append-only; `hash = sha256(prev_hash + canonical JSON of the row)`. The checker verifies the chain.
-- `meta(key, value)` — schema version (now 3), import provenance (source file names, sizes and sha256), and one entry per OCR bank loaded. A schema 2 database is brought up to date in place with `arepo migrate` (it adds the held-file columns and fingerprints every held file as it is now, and records the step in the audit log); anything older is refused with a plain message and rebuilt.
+- `meta(key, value)` — schema version (now 4), import provenance (source file names, sizes and sha256), and one entry per OCR bank loaded. A schema 2 or 3 database is brought up to date in place with `arepo migrate`: 2 to 3 adds the held-file columns and fingerprints every held file as it is now; 3 to 4 adds the workbench and statement tables and lets a fact cite a statement (SQLite can't change a CHECK in place, so `fact_sources` is copied row for row and the count compared). Each run is recorded in the audit log; anything older is refused with a plain message and rebuilt.
+- Case settings (`cases.settings_json`): `correspondence_section`, and `notes_filing` ∈ "file and tell" (the AI files notes as it goes and says what it filed) or "ask first" (the default for a new case). `arepo setting` changes one and logs it.
 - Writing: every write takes the database's write lock before reading anything it depends on (the last audit entry, the next free id), and a second writer waits up to 15 seconds instead of failing. The journal stays in SQLite's default mode rather than WAL, so read-only opens work and a plain file copy holds every committed change; `arepo backup` makes a whole, consistent copy while the record is in use.
-- Full-text search: one FTS5 index (`search_index`, porter stemming, so "evict" finds "eviction") over facts that aren't retired, bank blocks and pinpoints in full, bank sections by their opening text only (their blocks carry the rest), correspondence, contradictions, and legacy sections not yet converted.
+- Full-text search: one FTS5 index (`search_index`, porter stemming, so "evict" finds "eviction") over facts that aren't retired, bank blocks and pinpoints in full, bank sections by their opening text only (their blocks carry the rest), correspondence, contradictions, legacy sections not yet converted, working notes (their latest version; each hit labelled "a working note: thinking, not a fact") and settled statements.
+- Moving old sections in: `arepo notes-from-legacy` turns the kept next-actions, standing, strategy and theory sections into notes, word for word: one note per `####` block, otherwise one per table row (each cell labelled with its column) or list item, with any loose text as notes of its own. Before writing, it proves every non-blank line of each section (and every cell of every row) reached a note, and refuses otherwise. The sections stay in `legacy_sections`, marked `converted_to = 'notes'` and out of search. On a copy of BUILD39: 156 notes (13 next steps, 40 standing items, 9 strategy, 94 theories), check clean.
 
 ### B3. What the checker enforces
 
@@ -127,17 +145,19 @@ Blocking:
 7. When the case settings name a correspondence section, every pinpoint in that section is cited by at least one correspondence row (no orphan letters).
 8. Every file the record holds is where it says and unchanged: each is fingerprinted again and compared with the fingerprint taken when it was located (`--no-files` skips this for a quick check).
 9. Every intake finished: its holding folder took its real name after the record was written. If not, `arepo finish-intake` completes it; nothing is lost.
+10. Every settled statement, and every version of every working note, is exactly as written: each matches the fingerprint the audit log took when it was written, none is missing, and each note's current version is its latest. A mismatch means the database was changed outside Arepo.
 
 Reported, not blocking:
-10. Facts carried over from the old record with no reference at all (the old record's own gap; a fact ticked in Arepo can't be in this state, see 2).
-11. Documents located by name only, waiting for a person to confirm them (`arepo confirm`); held files with no fingerprint yet. The count also shows in the one-line verdict, e.g. `CLEAN (64 files to confirm)`, so it can't be missed on a green line.
-12. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
-13. Documents whose pages don't cover 1 to the page total.
-14. Pages looked at more than once.
-15. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
-16. Imported facts not yet re-ticked (the record's provisional share).
-17. Facts by tier, open contradictions, proposals waiting for a tick.
-18. Documents received and not yet looked at; open items.
+11. Facts carried over from the old record with no reference at all (the old record's own gap; a fact ticked in Arepo can't be in this state, see 2).
+12. Documents located by name only, waiting for a person to confirm them (`arepo confirm`); held files with no fingerprint yet. The count also shows in the one-line verdict, e.g. `CLEAN (64 files to confirm)`, so it can't be missed on a green line.
+13. Page-looks whose words are machine-read OCR text loaded here, and page-looks still waiting for an outside OCR bank (counted by the bank they wait for).
+14. Documents whose pages don't cover 1 to the page total.
+15. Pages looked at more than once.
+16. Page flags (unassessed, below resolution floor, mark over text, and so on), by flag.
+17. Imported facts not yet re-ticked (the record's provisional share).
+18. Facts by tier, open contradictions, proposals waiting for a tick.
+19. Documents received and not yet looked at; open items.
+20. Settled statements; working notes by kind, and leads still open. Notes are never part of the verdict except through 10.
 
 The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> documents · <bank> bank entries | <CLEAN or n blocking> | <the reported counts>`.
 
@@ -145,12 +165,13 @@ The summary line: `RECORD CHECK: <facts> facts · <pages> pages · <documents> d
 
 Rules, enforced by the code and stated in the server's instructions:
 - A search result is never a read. Search returns ids, titles and a short snippet marked "not a read — open it". Only `open_*` returns full text.
-- The plug never writes to the record. `propose_fact` writes to `proposals` only, and every source it cites must exist in the record; the sources are checked again when a person ticks the proposal.
-- The plug keeps a read log for its session. A proposal can only cite pages the AI opened, banked entries it read from the first character to the last, and letters it listed; anything else is refused with a plain message. A partial read of a long entry is marked PARTIAL READ at the top of its note. Search results stay as short previews marked as pointers, because the AI needs them to choose what to open. What an AI says in conversation can't be enforced by the plug; the independent tests measure it.
+- The plug never writes to the record. `propose_fact` writes to `proposals` only, and every source it cites must exist in the record; the sources are checked again when a person ticks the proposal. The only other writes it can make are to the workbench (`add_note`, `update_note`), which isn't the record.
+- The plug keeps a read log for its session. A proposal can only cite pages the AI opened, banked entries it read from the first character to the last, letters it listed and statements it opened; anything else is refused with a plain message. A partial read of a long entry is marked PARTIAL READ at the top of its note. Search results stay as short previews marked as pointers, because the AI needs them to choose what to open. What an AI says in conversation can't be enforced by the plug; the independent tests measure it.
 - Every response names the case and the database's schema version.
-- Ticks happen outside the plug: `arepo accept` and `arepo reject` on the command line now, on screen from phase 4.
+- Ticks and settling happen outside the plug: `arepo accept`, `arepo reject` and `arepo settle` on the command line now, on screen from phase 4. An agent that also has a shell on the same machine could run those commands itself; the agent's own command approvals have to stop that, and it's on the review list.
+- The workbench rules in the server's instructions (rules 8 to 14): notes are never facts or sources; watch the conversation and capture workbench material without being flagged, then say what was filed (or ask first, per the case's `notes_filing` setting); file a summary when a thread wraps up; list open notes at the start of a session; update rather than duplicate, with a reason; a memory keeps the person's words and what jogged it, and only the person settles it; a lead that pans out becomes a proposal with a real source.
 
-Tools (version 2): `case_info`, `search` (kinds include `ocr`), `open_fact`, `open_bank` (also OCR ids), `open_page` (shows every place a page's words are banked, and their grade), `timeline`, `clocks`, `contradictions`, `correspondence`, `check`, `propose_fact`, `list_proposals`, `list_open_items`.
+Tools (version 4): `case_info`, `search` (kinds include `ocr`, `note`, `statement`), `open_fact`, `open_bank` (also OCR ids), `open_page` (shows every place a page's words are banked, and their grade), `timeline`, `clocks`, `contradictions`, `correspondence`, `open_statement`, `check`, `propose_fact`, `list_proposals`, `list_open_items`, and for the workbench `list_notes`, `open_note` (with every earlier version on request), `add_note`, `update_note`.
 
 Phase 2 adds the machine-read OCR text to what `open_page` and `search` return. Phase 3 (the screen) adds `open_document`, page images, and people and issue filters. Phase 5 adds intake tools.
 
@@ -203,6 +224,7 @@ Planned: Docling (MIT) and OCRmyPDF (MPL) with Tesseract (Apache) for reading do
 
 1. **Foundation (sitting 1, done 9 November 2026).** Schema, BUILD39 importer, checker, search, plug, command line, tests. Accepted: the B5 counts match; the checker runs clean on the import; an agent connected to the plug searched, opened a fact, opened its page, and proposed a fact that landed in proposals only; no case data is inside the repo.
 2. **Working memory in use (Andy's priority; mostly done in sitting 2).** Done: the 31 August OCR bank is loaded; the record lives in the case folder on Sonic (`HILLSIDE_AREPO.db`); the plug is connected to a new Hermes profile, `hillside-arepo`, and answers there; the backup was taken in. Still to do: the photos OCR bank and the photo set; meaning search if needed. The plan as written: (a) Load the two outside OCR text banks (`OCR_TEXT_BANK_2026-08-31.md`, 449 pages across 65 files; `OCR_TEXT_BANK_PHOTOS_2026-09-24.md`, 59 document images) into the bank as machine-read text (`kind='ocr'`), labelled finding-aid grade because looking at the page stays the evidence standard, each page joined to its page row, so every page's words are searchable. (b) Connect the plug to Hermes on Andy's computer (`~/.hermes/config.yaml`, under `mcp_servers`; `/reload-mcp` in a Hermes chat), and to Claude Desktop if wanted, with a one-page plain-English how-to. (c) Settle which record is the master until intake exists (B10). (d) Meaning search (sqlite-vec) is added here if word search falls short in daily use; Andy's call after using it. Accept when: Andy asks Hermes a question about the case and the answer opens the pages and cites their stamps; the checker reports no page-looks whose words are outside the database.
+2b. **The workbench (sitting 3, built 9 November 2026).** Working notes with every version kept, settled statements, the plug's workbench tools and rules, the move of the old timeline's next actions, standing items, strategy and theory bank. Accept when: the old sections move in with every word accounted for and the check stays clean (met on a copy of BUILD39: 156 notes); in Hermes, a working session ends with what moved captured as notes, and the next session picks them up.
 3. **The screen, read-only.** Chronology, document rail, page viewer with the proving words highlighted, contradictions, clocks, correspondence, search, integrity strip. Accept when Andy can find any fact and open its page in two clicks.
 4. **Proposals and ticks.** Approve, edit or reject proposals on screen; audit trail visible (Blue). Imported facts re-ticked in bulk by Andy's choice, with the old record's line as the source.
 5. **Intake.** The tray, eyes-first order enforced, OCR, banking, proposed facts. Accept on a real new document end to end. (Moves ahead of the screen if Andy makes Arepo the master record before intake exists; B10.)
@@ -218,6 +240,13 @@ Many cases per firm; people with roles (operator, reviewer, read-only); every ti
 
 Answered 9 November 2026 (see `SITTINGS.md`): Arepo is plugged into Hermes on Sonic, in a new Hillside profile; the OCR banks come from Andy's backup on Sonic; the old BUILD files stay the master until Arepo is working ("we'll have this up and running before major evidence is in"), with a list of open items kept meanwhile; page stamps start `HILL`; imported facts stay marked not yet re-ticked until Andy ticks them, in bulk by section; the database lives in the case's folder in the CLL on Sonic.
 
+Answered later on 9 November 2026: BUILD40 is the last build of the old record; after it, Arepo is the master and case chats move to Hermes. The workbench is adopted (A4b), with the AI watching the chats and filing as it goes ("probably 50% of the best workbench material comes from you summarising and documenting developments"). Build for Andy's own case first: it must work for Hillside before it's shaped for firms.
+
 Open now:
 1. Whether the old Hermes profile `hillside` stays, now that `hillside-arepo` carries the record.
-2. Whether the BUILD40 ledger in the case folder's archive is the current one (if so, rebuild from it).
+2. What the BUILD40 ledger in the case folder's archive is, before a new BUILD40 reuses the number.
+3. Rebuild Arepo fresh from BUILD40 (re-running the OCR join, the backup intake and the confirmations, with Andy's sign-offs carried over where the file hasn't changed), rather than building a top-up import used once.
+4. Build intake next, ahead of the screen, so Arepo can take new documents after the switch.
+5. Move the old project's operating rules and modules into the Hermes profile.
+6. Whether working notes may ever be overwritten or deleted while the case is live (a legal question; until it's answered, every version is kept).
+7. Before switching, run the same piece of work in the old project and in Hermes and compare, so a weaker setup shows before it costs anything.

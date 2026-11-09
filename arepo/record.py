@@ -35,7 +35,11 @@ def case_info(con: sqlite3.Connection) -> dict:
             "ocr_pages_machine_read": q("SELECT count(*) FROM bank WHERE kind = 'ocr_page'"),
             "documents_received_not_yet_looked_at": q("SELECT count(*) FROM documents WHERE status = 'received'"),
             "open_items": q("SELECT count(*) FROM open_items WHERE status = 'open'"),
+            "settled_statements": q("SELECT count(*) FROM statements"),
+            "working_notes": q("SELECT count(*) FROM notes"),
+            "working_notes_open": q("SELECT count(*) FROM notes WHERE status IN ('open','working')"),
         },
+        "workbench": "Working notes (N1, N2, ...) hold strategy, theories, leads, memories, decisions and next steps. They're not part of the record.",
     }
 
 
@@ -51,6 +55,12 @@ def _target_summary(con, kind, target_id):
     if kind == "contradiction":
         r = con.execute("SELECT d_id, title, status FROM contradictions WHERE d_id = ?", (target_id,)).fetchone()
         return {"open_with": "contradictions", "id": r["d_id"], "title": r["title"], "status": r["status"]} if r else None
+    if kind == "statement":
+        r = con.execute("SELECT statement_id, given_by, settled_at FROM statements WHERE statement_id = ?", (target_id,)).fetchone()
+        return {"open_with": "open_statement", "id": r["statement_id"],
+                "title": f"Settled statement of {r['given_by']}, {r['settled_at'][:10]}"} if r else None
+    if kind == "page":
+        return {"open_with": "open_page", "id": target_id}
     return None
 
 
@@ -238,10 +248,15 @@ def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "
     return f"Closed {item_id}."
 
 
-def open_any(con: sqlite3.Connection, ident: str) -> dict:
+def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict:
+    from .notes import open_note, open_statement
     i = ident.strip()
     if re.match(r"^F\d+$", i):
         return open_fact(con, i)
+    if re.match(r"^N\d+$", i):
+        return open_note(con, i, history=history)
+    if re.match(r"^ST\d+$", i):
+        return open_statement(con, i)
     if re.match(r"^[SPO]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
         return open_bank(con, i)
     if re.match(r"^OI\d+$", i):
@@ -277,22 +292,31 @@ def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: s
         raise ArepoError("The tier must be one of: record, testimony, inference, analysis, computed, fact, untagged.")
     sources = [s.strip() for s in (sources or []) if s and s.strip()]
     if not sources:
-        raise ArepoError("A proposed fact must cite at least one page stamp or banked entry. Facts without a source don't go in the record.")
+        raise ArepoError("A proposed fact must cite at least one page stamp, banked entry, letter or settled statement. Facts without a source don't go in the record.")
     begin_write(con)
+    notes = [s for s in sources if con.execute("SELECT 1 FROM notes WHERE note_id = ?", (s,)).fetchone()]
+    if notes:
+        con.rollback()
+        raise ArepoError(f"{', '.join(notes)} {'is a working note' if len(notes) == 1 else 'are working notes'}. A note is thinking, not a source: "
+                         "cite the page, banked entry, letter or settled statement it rests on. Nothing was proposed.")
     checked = [{"source": s, "found": _source_kind(con, s) is not None} for s in sources]
     missing = [c["source"] for c in checked if not c["found"]]
     if missing:
         con.rollback()
         raise ArepoError(f"These cited sources aren't in this record: {', '.join(missing)}. Every source must be a real page stamp (HILL000123), "
-                         "banked entry (S6.13, P6.13.2, O0012.3) or letter (C12). Nothing was proposed.")
+                         "banked entry (S6.13, P6.13.2, O0012.3), letter (C12) or settled statement (ST3). Nothing was proposed.")
+    retagged = ""
+    if all(_source_kind(con, s) == "statement" for s in sources) and tier in ("record", "fact"):
+        tier = "testimony"
+        retagged = " Tagged testimony: it rests only on a settled statement, not on a page."
     pid = "PR-" + uuid.uuid4().hex[:10]
     payload = {"date_text": date_text, "title": title, "body": body, "sources": sources, "tier": tier}
     con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
                 (pid, "fact", json.dumps(payload, ensure_ascii=False), proposed_by, now()))
     audit(con, proposed_by, "propose", pid, {"kind": "fact", "title": title, "sources": sources})
     con.commit()
-    return {"proposal_id": pid, "status": "pending", "sources_checked": checked,
-            "message": "Proposed. It is not in the record. It waits for a person's tick."}
+    return {"proposal_id": pid, "status": "pending", "sources_checked": checked, "tier": tier,
+            "message": "Proposed. It is not in the record. It waits for a person's tick." + retagged}
 
 
 def _source_kind(con: sqlite3.Connection, s: str):
@@ -304,6 +328,8 @@ def _source_kind(con: sqlite3.Connection, s: str):
         return "page"
     if con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone():
         return "correspondence"
+    if con.execute("SELECT 1 FROM statements WHERE statement_id = ?", (s,)).fetchone():
+        return "statement"
     return None
 
 

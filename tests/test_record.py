@@ -147,12 +147,15 @@ def test_references_are_found_and_ranges_expanded():
     assert not any(l.startswith("583") or l.startswith("7.") for _, _, l in refs)
 
 
-def test_the_plug_offers_the_right_tools_and_never_a_write(sample_db):
+def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db):
     from arepo.plug import build_server
     db, _ = sample_db
     server = build_server(db)
     tools = asyncio.run(server.list_tools())
     names = {t.name for t in tools}
     assert names == {"case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions",
-                     "correspondence", "check", "propose_fact", "list_proposals", "list_open_items"}
-    assert not any(n.startswith(("delete", "update", "edit", "write", "accept")) for n in names)
+                     "correspondence", "check", "propose_fact", "list_proposals", "list_open_items",
+                     "open_statement", "list_notes", "open_note", "add_note", "update_note"}
+    # It can propose facts and keep working notes. Nothing it offers ticks, settles, deletes or edits the record.
+    assert {n for n in names if n.startswith(("add", "update", "propose"))} == {"propose_fact", "add_note", "update_note"}
+    assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick")) for n in names)

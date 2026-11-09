@@ -110,3 +110,36 @@ Andy confirms the 64 documents as they're checked. Cold review by a different AI
 Andy asked whether the 64 documents found by name were an architecture problem. They aren't: they come from moving an old record across, because the old project's fingerprints are of converted copies. Anything that arrives through Arepo's own intake is fingerprinted on arrival and needs no confirming. Any firm moving an old case in will meet the same thing once, during setup.
 
 To clear them, `arepo confirm --by-content` compares each held file's words with the record's own text for that document and confirms the clear matches, leaving the rest for a person with the reason. Pages that fail get a second, higher-resolution reading before anything is decided. A dry run on Hillside matched 51 of the 64 on the first reading; the pages that didn't match were checked for reordering and none had moved, so those documents genuinely read differently and stay with Andy.
+
+## Sitting 3: the workbench — 9 November 2026
+
+**Andy's decisions**
+- BUILD40 is the last build of the old record. After it, Arepo is the master and case chats move to Hermes.
+- Adopt the workbench, with the AI watching the chats and filing what's worth keeping without being asked: "probably 50% of the best workbench material comes from you summarising and documenting developments."
+- Build it for Hillside first. A person running their own case is both a witness and their own lawyer, and the record has to allow for that.
+
+**What changed**
+- The workbench: working notes beside the record, in eleven kinds (strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary, general) and six states (open, working, parked, dead end, done, in record). Every version of every note is kept with who changed it and why. The database refuses deletions and quiet overwrites, and the checker goes red if a version is changed outside Arepo.
+- Settled statements: when Andy is sure of a memory or an observation, `arepo settle` puts his words, as of that day, into the record. A fact can stand on one, tagged testimony. Only a person settles; the AI can't, and never pushes.
+- The plug has five new tools and seven new rules: watch the conversation and file without being flagged; summarise what moved when a thread wraps up; pick up open notes at the start of a session; keep a memory in the person's own words with what brought it back.
+- `arepo notes-from-legacy` moves the old timeline's next actions, standing items, strategy by front and theory bank onto the workbench word for word, and proves no line was dropped before it writes anything.
+- The database format is now version 4. `arepo migrate` brings a version 2 or 3 database up to date in place.
+
+**What works**
+- 51 tests pass, 10 of them new for the workbench.
+- On a copy of the BUILD39 record: 156 notes (13 next steps, 40 standing items, 9 strategy fronts, 94 theories), every line accounted for, and the check runs clean.
+
+**Found along the way**
+- Of the 85 carried-over facts that cite nothing, about 50 are decisions and system entries (Andy's instructions to himself and notes about the record), about 11 are analysis or research, and about 24 are events that probably have a page somewhere and just lack the citation. All of them stay as they are. Sorting them is a later job, with Andy.
+- A ticked fact needs a source, and in a case run by the person it's about, that person is a source. Settled statements are how that's recorded honestly.
+- An agent that also has a shell on Sonic could run `arepo accept` or `arepo settle` itself. Hermes's own command approvals have to stop that. It's on the review list.
+
+**Next**
+When BUILD40 arrives: rebuild the record from it, move the old sections onto the workbench, set the Hillside case to "file and tell", and restart the plug in Hermes.
+
+**Andy to decide** (answer by number)
+1. Rebuild fresh from BUILD40, with your 12 sign-offs carried over, instead of a top-up import?
+2. Build intake next, ahead of the screen?
+3. Move the old project's rules and modules into the Hermes profile?
+4. Ask on the record whether working notes may ever be overwritten or deleted while the case is live.
+5. Before switching, run the same piece of work in both and compare?

@@ -5,6 +5,8 @@ import re
 import sqlite3
 
 NOT_A_READ = "not a read — open it to read it"
+LABELS = {"note": "a working note: thinking, not a fact — open it to read it",
+          "statement": "a settled statement: someone's own account — open it to read it"}
 
 
 def rebuild(con: sqlite3.Connection) -> int:
@@ -20,6 +22,8 @@ def rebuild(con: sqlite3.Connection) -> int:
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'correspondence', corr_id, coalesce(parties,''), coalesce(content,'') FROM correspondence")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'contradiction', d_id, title, coalesce(evidence,'') || ' ' || coalesce(why,'') FROM contradictions")
     con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'note', note_id, title, body FROM notes")
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'statement', statement_id, 'Statement of ' || given_by, text FROM statements")
     return con.execute("SELECT count(*) FROM search_index").fetchone()[0]
 
 
@@ -47,5 +51,5 @@ def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
     args.append(max(1, min(int(limit), 100)))
     out = []
     for r in con.execute(sql, args):
-        out.append({"kind": r["kind"], "id": r["object_id"], "title": r["title"], "snippet": r["snip"], "note": NOT_A_READ})
+        out.append({"kind": r["kind"], "id": r["object_id"], "title": r["title"], "snippet": r["snip"], "note": LABELS.get(r["kind"], NOT_A_READ)})
     return out

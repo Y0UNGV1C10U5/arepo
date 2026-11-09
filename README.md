@@ -12,8 +12,10 @@ A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English 
 - Keep a list of open items: things that need a person.
 - Check the record (no AI involved): a plain-English report and a one-line summary, green or red.
 - Search it, and open any fact, banked entry, page, letter, contradiction or deadline.
-- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look and propose. It can't change the record.
-- Tick proposals in or out from the command line.
+- The workbench: working notes beside the record (strategy, theories, ideas, leads, memories, observations, decisions, next steps, standing items, summaries). Every version is kept. A note is never a fact. The old timeline's next actions, standing items, strategy and theory bank move in word for word.
+- Settled statements: a person's own account, settled by them from a memory or observation note, in their words as of that day. Part of the record; a fact tagged testimony can stand on one.
+- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts and keep the workbench. It can't change the record.
+- Tick proposals in or out, and settle statements, from the command line.
 
 ## Setting it up
 
@@ -40,7 +42,14 @@ arepo confirm --db CASE.db [--list] [DOC0024 ...] --who "Andy"   # sign off docu
 arepo confirm --db CASE.db --by-content [--dry-run] --who "Andy" # confirm the ones whose words match the record's own text
 arepo finish-intake --db CASE.db --batch "NAME"                  # finish an intake that was interrupted
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
-arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, or a page stamp
+arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, N12, ST3, or a page stamp
+arepo notes --db CASE.db [--kind theory] [--status open]          # the workbench, most recently changed first
+arepo note-add --db CASE.db --kind lead --title "..." --body "..." --who "Andy" [--jogged-by HILL000123] [--link C12]
+arepo note-edit --db CASE.db N12 --why "more came back" [--body "..."] [--status "dead end"] --who "Andy"
+arepo open --db CASE.db N12 --history         # a note with the words of every earlier version
+arepo notes-from-legacy --db CASE.db --who "Andy" [--dry-run]    # move the old next actions, standing items, strategy and theories in
+arepo settle --db CASE.db N12 --who "Andy" [--text "..."] [--replaces ST2]   # settle your own account into the record
+arepo setting --db CASE.db --name notes_filing --value "file and tell" --who "Andy"   # or "ask first"
 arepo proposals --db CASE.db                  # what's waiting for a tick
 arepo accept --db CASE.db PR-xxxxxxxxxx --who "Andy"
 arepo reject --db CASE.db PR-xxxxxxxxxx --who "Andy" --note "why"

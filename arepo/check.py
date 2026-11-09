@@ -163,6 +163,40 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say("  ✓ Every intake finished: its files are where the record says.")
 
+    # 10. every settled statement, and every version of every working note, is exactly as it was written
+    from .notes import statement_sha, version_sha
+    logged, st_logged = {}, {}
+    for action, obj, detail in con.execute("SELECT action, object_id, detail_json FROM audit WHERE action IN ('note-add','note-edit','notes-from-legacy','settle') ORDER BY seq"):
+        d = json.loads(detail)
+        if action == "notes-from-legacy":
+            for nid, sha in (d.get("sha256") or {}).items():
+                logged[(nid, 1)] = sha
+        elif action == "settle":
+            st_logged[obj] = d.get("sha256")
+        else:
+            logged[(obj, d.get("version"))] = d.get("sha256")
+    present, altered = set(), []
+    for r in con.execute("SELECT * FROM note_versions ORDER BY note_id, version"):
+        present.add((r["note_id"], r["version"]))
+        if logged.get((r["note_id"], r["version"])) != version_sha(r["kind"], r["title"], r["body"], r["status"], r["came_from"], r["jogged_by"]):
+            altered.append(f"{r['note_id']} version {r['version']}")
+    altered += [f"{nid} version {v} (gone)" for nid, v in logged if (nid, v) not in present]
+    altered += [r["note_id"] for r in con.execute("SELECT n.note_id FROM notes n WHERE n.version != (SELECT max(version) FROM note_versions v WHERE v.note_id = n.note_id)")]
+    present_st = set()
+    for r in con.execute("SELECT statement_id, text, given_by FROM statements"):
+        present_st.add(r["statement_id"])
+        if st_logged.get(r["statement_id"]) != statement_sha(r["text"], r["given_by"]):
+            altered.append(r["statement_id"])
+    altered += [f"{sid} (gone)" for sid in st_logged if sid not in present_st]
+    n_versions, n_st = q("SELECT count(*) FROM note_versions"), q("SELECT count(*) FROM statements")
+    reported["workbench_or_statements_altered"] = len(altered)
+    if altered:
+        blocking += len(altered)
+        say(f"  ✗ {len(altered)} settled statements or working-note versions don't match what the log recorded when they were written: "
+            f"{', '.join(altered[:10])}. The database has been changed outside Arepo.")
+    else:
+        say(f"  ✓ Every settled statement ({n_st}) and every version of every working note ({n_versions}) is exactly as written.")
+
     say("")
     say("Things to know (they don't turn the strip red):")
 
@@ -232,13 +266,23 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     n_items = q("SELECT count(*) FROM open_items WHERE status = 'open'")
     reported["open_items"] = n_items
     say(f"  • {n_items} open items need a person ('arepo items' lists them).")
+    reported["settled_statements"] = n_st
+    if n_st:
+        say(f"  • {n_st} settled statements (someone's own account, in their words) are in the record.")
+    n_notes = q("SELECT count(*) FROM notes")
+    reported["working_notes"] = n_notes
+    if n_notes:
+        kinds = Counter(r[0] for r in con.execute("SELECT kind FROM notes"))
+        leads = q("SELECT count(*) FROM notes WHERE kind = 'lead' AND status IN ('open','working')")
+        say(f"  • The workbench holds {n_notes} working notes (" + ", ".join(f"{v} {k}" for k, v in kinds.most_common())
+            + f"); {leads} leads are still open. Notes are thinking, not part of the record.")
 
     verdict = "CLEAN" if blocking == 0 else f"{blocking} blocking"
     if by_name:
         verdict += f" ({len(by_name)} file{'s' if len(by_name) != 1 else ''} to confirm)"
     summary = (f"RECORD CHECK: {n_facts} facts · {n_pages} pages · {n_docs} documents · {n_bank} bank entries | {verdict} | "
                f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
-               f" · received not looked at {received} · open items {n_items}"
+               f" · received not looked at {received} · open items {n_items} · working notes {n_notes}"
                + (f" · files checked {len(held)}" if files else " · files not checked"))
     say("")
     say(summary)
