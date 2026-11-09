@@ -149,6 +149,50 @@ def _kept_beside_the_record(con: sqlite3.Connection, files: bool):
     return altered, counts, draft_files, gone_or_changed
 
 
+def _intake_problems(con: sqlite3.Connection):
+    """(looks made at intake that don't match the log, how many there are): each look as logged, logged before its machine
+    text, its banked words and its comparison as written."""
+    from .intake import look_sha, text_sha
+    looks, extracts, done, marks = {}, {}, {}, {}
+    for seq, action, detail in con.execute("SELECT seq, action, detail_json FROM audit WHERE action IN "
+                                           "('intake-look', 'intake-extract', 'intake-page-done', 'intake-mark') ORDER BY seq"):
+        d = json.loads(detail)
+        if action == "intake-mark":
+            marks[(d.get("review_id"), d.get("which"))] = d.get("reading_sha256")
+            continue
+        {"intake-look": looks, "intake-extract": extracts, "intake-page-done": done}[action][d.get("review_id")] = (seq, d)
+    bad, seen = [], set()
+    rows = con.execute("SELECT * FROM page_reviews WHERE intake_doc IS NOT NULL ORDER BY review_id").fetchall()
+    for r in rows:
+        rid = r["review_id"]
+        seen.add(rid)
+        lk = looks.get(rid)
+        if not lk:
+            bad.append(f"{rid} (a look not in the log)")
+            continue
+        if lk[1].get("sha256") != look_sha(r):
+            bad.append(f"{rid} (the look isn't as written)")
+        ex = extracts.get(rid)
+        if r["extract_methods"] or ex:
+            if not ex or not r["extract_methods"]:
+                bad.append(f"{rid} (its machine text and the log disagree)")
+            else:
+                b = con.execute("SELECT text FROM bank WHERE bank_id = ?", (ex[1].get("bank_id"),)).fetchone()
+                if ex[0] < lk[0]:
+                    bad.append(f"{rid} (machine text logged before the look)")
+                if r["bank_id"] != ex[1].get("bank_id") or not b or text_sha(b[0]) != ex[1].get("text_sha256"):
+                    bad.append(f"{rid} (its banked words aren't as read)")
+        dn = done.get(rid)
+        if (r["disagreement_note"] is not None) != bool(dn) or (dn and dn[1].get("disagreement_sha256") != text_sha(r["disagreement_note"])):
+            bad.append(f"{rid} (its comparison of text and page isn't as written)")
+        for which, col in (("primary", "mark_read_primary"), ("independent", "mark_read_independent")):
+            reading = re.sub(r"^WITHDRAWN: ", "", r[col]) if r[col] else None
+            if (reading is not None) != ((rid, which) in marks) or (reading is not None and marks[(rid, which)] != text_sha(reading)):
+                bad.append(f"{rid} (its {which} reading of the mark isn't as read)")
+    bad += [f"{rid} (gone)" for rid in looks if rid not in seen]
+    return bad, len(rows)
+
+
 def run_check(con: sqlite3.Connection, files: bool = True):
     """Returns (report_text, blocking_count, summary_dict). With files=True every file the record holds is fingerprinted again."""
     q = lambda sql, *a: con.execute(sql, a).fetchone()[0]
@@ -282,6 +326,23 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say("  ✓ Every intake finished: its files are where the record says.")
 
+    # 9b. eyes first: no look anywhere in the record has machine text without its eyes-on note (the ORDER CHECK); every look
+    #     intake made is as the log recorded it, logged before its machine text, with its banked words as read.
+    order = q("SELECT count(*) FROM page_reviews WHERE (CAST(coalesce(text_bytes_layout, '0') AS INTEGER) > 0 OR "
+              "CAST(coalesce(text_bytes_tess, '0') AS INTEGER) > 0) AND trim(coalesce(eyes_on_note, '')) = ''")
+    intake_bad, n_intake_looks = _intake_problems(con)
+    reported["order_check"] = order
+    reported["intake_looks_altered"] = len(intake_bad)
+    if order or intake_bad:
+        blocking += order + len(intake_bad)
+        if order:
+            say(f"  ✗ ORDER CHECK: {order} looks at pages have machine text but no eyes-on note: their words were read before the page was looked at.")
+        if intake_bad:
+            say(f"  ✗ {len(intake_bad)} looks made at intake don't match the log: {', '.join(intake_bad[:10])}. The database has been changed outside Arepo.")
+    else:
+        say(f"  ✓ Every page was looked at before its words were read (ORDER CHECK 0), and all {n_intake_looks} looks made at intake are as "
+            "logged, each looked at before its machine text, its banked words as read.")
+
     # 10. everything kept beside the record is exactly as written and nothing is missing: every settled statement, and every
     #     version of every working note, front, evidence-wanted item and draft, with who wrote it, when and why; each one's
     #     current row is its latest version; every link the log says was made is there, and no other; every recorded draft
@@ -374,7 +435,18 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     received = q("SELECT count(*) FROM documents WHERE status = 'received'")
     reported["documents_received_not_looked_at"] = received
     if received:
-        say(f"  • {received} documents have arrived and are waiting to be looked at.")
+        say(f"  • {received} documents have arrived and are unread until intake reads them ('arepo tray' lists them).")
+    going = con.execute("SELECT i.doc_id, i.pages, (SELECT count(DISTINCT r.page_id) FROM page_reviews r WHERE r.intake_doc = i.doc_id "
+                        "AND r.disagreement_note IS NOT NULL) AS done FROM intakes i WHERE i.status = 'open'").fetchall()
+    reported["intakes_in_progress"] = len(going)
+    if going:
+        say(f"  • {len(going)} intakes are in progress: " + "; ".join(f"{r['doc_id']} {r['done']} of {r['pages']} pages done" for r in going[:6]) + ".")
+    unresolved = q("SELECT count(*) FROM page_reviews r WHERE r.intake_doc IS NOT NULL AND r.contested_flag = 'yes' AND "
+                   "coalesce(r.mark_status, '') NOT LIKE 'resolved%' AND r.review_id = (SELECT max(x.review_id) FROM page_reviews x "
+                   "WHERE x.page_id = r.page_id AND x.intake_doc IS NOT NULL)")
+    reported["marks_unresolved"] = unresolved
+    if unresolved:
+        say(f"  • MARK CHECK: {unresolved} contested marks on pages being taken in aren't resolved yet.")
     n_items = q("SELECT count(*) FROM open_items WHERE status = 'open'")
     reported["open_items"] = n_items
     say(f"  • {n_items} open items need a person ('arepo items' lists them).")

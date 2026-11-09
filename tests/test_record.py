@@ -158,9 +158,12 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "open_statement", "list_notes", "open_note", "add_note", "update_note", "merge_notes", "review",
                      "list_fronts", "open_front", "add_front", "update_front", "hang_on_front",
                      "list_evidence_wanted", "open_evidence", "add_evidence", "update_evidence",
-                     "list_drafts", "open_draft", "add_draft", "update_draft"}
-    # It can propose facts and keep the workbench and its lanes. Nothing it offers ticks, settles, deletes or edits the record.
+                     "list_drafts", "open_draft", "add_draft", "update_draft",
+                     "intake_tray", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
+                     "extract_page", "page_done", "intake_status", "intake_done"}
+    # It can propose facts, keep the workbench and its lanes, and take in new documents page by page (looks and machine-read
+    # text, never facts). Nothing it offers ticks, settles, deletes or edits the record.
     assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {
         "propose_fact", "add_note", "update_note", "merge_notes", "add_front", "update_front", "hang_on_front",
-        "add_evidence", "update_evidence", "add_draft", "update_draft"}
+        "add_evidence", "update_evidence", "add_draft", "update_draft", "add_document"}
     assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick", "remove")) for n in names)

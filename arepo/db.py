@@ -142,6 +142,11 @@ def _add_column(con, table: str, column: str, decl: str = "TEXT") -> bool:
     return True
 
 
+# Columns a look at a page gained in schema 5 (intake). They're added before schema.sql runs, because its triggers name them.
+PAGE_REVIEW_COLUMNS = (("intake_doc", "TEXT REFERENCES documents(doc_id)"), ("mark_reader_primary", "TEXT"),
+                       ("mark_reader_independent", "TEXT"), ("mark_load_bearing", "TEXT"))
+
+
 def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
     """Schema 4 to 5: the lanes' tables come from schema.sql; this adds a next move to working notes and lets a note be
     marked 'merged', and records when banked text was added. SQLite can't change a CHECK in place, so the notes table is
@@ -176,7 +181,7 @@ def migrate(path: str, who: str = "arepo") -> str:
     goes wrong, the database is exactly as it was.
     2 to 3 records a fingerprint for every file the record knows the location of.
     3 to 4 adds the workbench (working notes) and settled statements.
-    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes."""
+    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake."""
     con = connect(path, check_version=False)
     counts = {}
     try:
@@ -192,7 +197,9 @@ def migrate(path: str, who: str = "arepo") -> str:
         con.execute("PRAGMA foreign_keys = OFF")   # only possible outside a transaction; the check below proves nothing broke
         # Adds any table, trigger or index that's missing, inside the same transaction as everything below, so a refusal
         # leaves nothing behind. Everything already there is left exactly as it is.
-        con.executescript("BEGIN IMMEDIATE;\n" + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
+        have = {r[1] for r in con.execute("PRAGMA table_info(page_reviews)")}
+        columns = "".join(f"ALTER TABLE page_reviews ADD COLUMN {c} {decl};\n" for c, decl in PAGE_REVIEW_COLUMNS if c not in have)
+        con.executescript("BEGIN IMMEDIATE;\n" + columns + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         if v == "2":
             counts = _fingerprint_held(con)
         _allow_statement_sources(con)

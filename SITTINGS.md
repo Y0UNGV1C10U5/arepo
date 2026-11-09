@@ -216,3 +216,37 @@ A separate reviewer that didn't build stage A went over the lanes and the review
 **Andy to decide** (continuing the list above)
 4. A recorded draft file that gets saved over keeps the check red until it's put back from a backup. Keep a copy of each recorded version in Drafts and filings instead, so editing the working file can never lose one? It uses a little more disk. My pick: yes.
 5. Show the log's last fingerprint at the end of every check, so you can keep a copy somewhere else? Anyone with full access to the database file could rebuild the whole log to match their changes; a copy kept outside it would show that. Small.
+
+## Sitting 5: intake — 9 November 2026
+
+**Andy's answers**
+- The BUILD41 appendix is in the case folder in the CLL. A copy was read out of it, with nothing there moved or changed. It's byte for byte the same as the copy in `Outputs/2026-11-09_BUILD41`, and it belongs with the timeline and ledgers already tested. With it, the whole BUILD41 set imports cleanly and the check is clean, so question 2 (the importer stopping on a missing appendix section) doesn't arise with the real file.
+- Go on to stage B.
+
+**What changed**
+- **Intake**: a new document taken in page by page, the INTAKE module's way, with the software holding the order instead of an AI's discipline.
+  - The tray: a new document waits there, unread, until intake reads it. It arrives from a delivery (`arepo receive`) or one file at a time. The same file as one already in the record is refused.
+  - What it really is: its type from its own bytes, not its name (a .pdf that's really a zip of page pictures is taken as one; a Word file is refused with a plain message to save it as a PDF), its fingerprints, size and pages. If it isn't the file that arrived, intake stops. Each page gets its permanent stamp.
+  - Look first: each page is made into a picture (200 dpi; a small phone photo is enlarged), kept in the case folder, and the look is written from the picture alone: what kind of page, which marks, whether anything is contested, and one sentence. The database refuses machine text before the look, and a look can never be changed.
+  - Marks: a mark that decides something (a signature, a tick, a stamp, a handwritten date) is read from a 400-dpi close-up before the machine text. A load-bearing one is read a second time by someone else: you, shown the close-up through Hermes. Two readings that differ wait for a third source, and the losing reading is marked withdrawn.
+  - Machine text: the PDF's own text layer and Tesseract on the picture, both kept, banked as machine-read text (a finding aid; the page is the evidence) and searchable. Then what the text says that the page doesn't, and any flags from the fixed list.
+  - Finish: only when every page passes the module's checks (ORDER CHECK, MARK CHECK, BANK CHECK, and every page's comparison written). Then INTAKE COMPLETE, the document joins the record, and Arepo lists the open leads, theories, fronts and evidence wanted it may bear on, so the AI can propose facts for your tick.
+  - Going back to a page that's already read is refused as RE-SCAN TRIPPED: read the banked words instead.
+- **The check** now proves that no page anywhere in the record had its words read before it was looked at, and that every look made at intake is as logged: looked at before its text, with its words, its comparison and its mark readings as written.
+- **The plug** has 11 intake tools and 5 new rules (19 to 23). It still can't make or change a fact. Through intake it adds looks and machine-read text, all logged and kept.
+- New commands: `tray`, `intake-add`, `intake-start`, `intake-status`, `mark-read`, `intake-done`. (`finish-intake` is still the one for a delivery interrupted while its files were being moved into place.)
+
+**What works**
+- 94 tests pass, 6 of them new for intake, on made-up documents: a typed two-page PDF with a signature, a phone photo, a zip of page pictures named .pdf, a Word file (refused), a file changed after it arrived (refused), a load-bearing mark read twice, two readings that differ, and a version 3 database brought up to date and then used for intake.
+- Nothing was run on a real case document. That's case work, for you on the record.
+
+**Not yet**
+- Intake is accepted when it works end to end on a real new document, run by you on the record in Hermes. That waits for Sonic to be updated (stage F).
+
+**Andy to decide** (3, 4 and 5 above are still open)
+6. Page pictures go in the case folder under `Outputs/Intake renders`. Is that the right place?
+7. Should intake turn Word files into PDFs itself? It would need LibreOffice on Sonic. Today it asks for a PDF.
+8. Have the reviewer go over round 3's fixes and intake together? Its last pass used about 400,000 tokens.
+
+**Next**
+Stage C, the whole-kit review.

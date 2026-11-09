@@ -153,6 +153,35 @@ def new_in_record(con, corpus: Corpus, limit: int = 10) -> dict:
     return {"count": len(matches), "matches": matches[:limit]}
 
 
+def bears_on_document(con, doc_id: str, limit: int = 10) -> dict:
+    """What a newly taken-in document may bear on: live leads, theories, strategy notes and ideas, active fronts, and evidence
+    still wanted, matched with its pages' banked words the way the review matches anything new (they point at the same thing,
+    or share at least three of the open item's rarer words carrying 15% of its word weight). A match is a pointer for the
+    person and the AI to judge, never a finding."""
+    corpus = Corpus(con)
+    pages = con.execute("SELECT p.stamp, b.text FROM pages p JOIN bank b ON b.bank_id = p.bank_id WHERE p.doc_id = ? ORDER BY p.page_num",
+                        (doc_id,)).fetchall()
+    toks = set().union(*(tokens(p["text"]) for p in pages)) if pages else set()
+    anchors = {doc_id} | {p["stamp"] for p in pages}
+    matches = []
+    for w in _watchers(con):
+        shared_anchor = sorted(w["anchors"] & anchors)
+        if shared_anchor:
+            matches.append({"open_item": w["id"], "is": w["what"], "title": w["title"], "score": 100.0,
+                            "why": f"it points at {', '.join(shared_anchor[:3])}"})
+            continue
+        wt = sorted(corpus.rare(tokens(w["text"])), key=lambda t: -corpus.idf(t))[:40]
+        mass = sum(corpus.idf(t) for t in wt) or 1.0
+        shared = [t for t in wt if t in toks]
+        share = sum(corpus.idf(t) for t in shared) / mass
+        if len(shared) >= 3 and share >= 0.15:
+            matches.append({"open_item": w["id"], "is": w["what"], "title": w["title"], "score": round(share * 10, 2),
+                            "why": "shares the words " + ", ".join(shared[:5])})
+    matches.sort(key=lambda m: -m["score"])
+    return {"count": len(matches), "matches": matches[:limit],
+            "what_this_is": "Open work this document may bear on, found by the code. Judge each one by opening the page; it's a pointer, not a finding."}
+
+
 def duplicates(con, corpus: Corpus, limit: int = 10) -> dict:
     """Pairs of live notes that say much the same thing (word weights compared; 0.6 and up)."""
     marks = ",".join("?" * len(DUPLICATE_SKIP))

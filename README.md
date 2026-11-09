@@ -1,6 +1,6 @@
 # Arepo
 
-A case record you can trust. Every fact points at the page that proves it. Nothing enters without a person's tick. A checker with no AI in it can prove the record is whole. Any AI can plug in and work the case, but none of them can change the record.
+A case record you can trust. Every fact points at the page that proves it. Nothing enters without a person's tick. A checker with no AI in it can prove the record is whole. Any AI can plug in and work the case, but none of them can make or change a fact.
 
 A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English rule and glossary in [PLAIN_ENGLISH.md](PLAIN_ENGLISH.md), and what each build sitting did in [SITTINGS.md](SITTINGS.md).
 
@@ -16,8 +16,9 @@ A Provenance Labs project. The plan is in [SPEC.md](SPEC.md), the plain-English 
 - The lanes beside it: fronts (the strategy: aim, where it stands, what would win or lose it, and everything hanging off it), evidence wanted (what's still to come in: held, not held or asked for, and what settles it), and drafts and filings (every version of every paper as a fingerprinted file, with its status and front). Every version kept; never facts.
 - The review: front by front, what's new in the record against open work, what's stalled, what has no next move, what's not on a front, likely duplicates, and the top theories to work. No AI involved; memories are never pushed.
 - Moving the old timeline in: next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, the held vs not-held ledger into evidence wanted, all word for word.
+- Intake: a new document taken in page by page. Each page gets its stamp and is looked at as a picture before its words are read; the database refuses machine text before the look. A mark that decides something is read from a close-up first. The words are banked as machine-read text, and once every page is done the document joins the record with a list of the open work it may bear on, ready for facts to be proposed for your tick.
 - Settled statements: a person's own account, settled by them from a memory or observation note, in their words as of that day. Part of the record; a fact tagged testimony can stand on one.
-- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts, and keep the workbench and its lanes. It can't change the record.
+- The plug: a server any AI agent can connect to (Hermes, Claude Desktop, Claude Code). It can look, propose facts, keep the workbench and its lanes, and take in new documents page by page, eyes first. It can't make or change a fact.
 - Tick proposals in or out, and settle statements, from the command line.
 
 ## Setting it up
@@ -29,6 +30,8 @@ pip install -e .
 ```
 
 To run the tests as well: `pip install -e ".[dev]"`, then `pytest`.
+
+Intake and confirming files by content also need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`) and Tesseract installed on the computer; they run beside Arepo as separate programs. On Ubuntu: `sudo apt install poppler-utils tesseract-ocr`.
 
 ## Commands
 
@@ -43,7 +46,7 @@ arepo backup --db CASE.db --to COPY.db       # a whole, safe copy, even while it
 arepo migrate --db CASE.db                   # bring a database from the previous version up to date, in place
 arepo confirm --db CASE.db [--list] [DOC0024 ...] --who "Andy"   # sign off documents found by name only
 arepo confirm --db CASE.db --by-content [--dry-run] --who "Andy" # confirm the ones whose words match the record's own text
-arepo finish-intake --db CASE.db --batch "NAME"                  # finish an intake that was interrupted
+arepo finish-intake --db CASE.db --batch "NAME"                  # finish moving a delivery's files into place after an interruption
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, N12, ST3, or a page stamp
 arepo notes --db CASE.db [--kind theory] [--status live|all|parked ...] [--front FR2]   # the workbench (live notes by default)
@@ -65,6 +68,12 @@ arepo draft-add --db CASE.db --title "..." --kind motion [--front FR1] [--file P
 arepo draft-file --db CASE.db DR3 --file PATH --label v2 [--status sent] --why "sent 10/22" --who "Andy"
 arepo draft-edit --db CASE.db DR3 --status filed --why "filed 2026-10-22" --who "Andy"
 arepo drafts-plan --from FOLDER --out plan.csv                     # a plan for seeding drafts from old papers; records nothing
+arepo tray --db CASE.db                                            # new documents waiting for intake, and intakes in progress
+arepo intake-add --db CASE.db --file PATH [--source "..."] --who "Andy"   # put a new file in the tray
+arepo intake-start --db CASE.db DOC0412 --who "Hermes"             # what the file really is; a stamp for each page
+arepo intake-status --db CASE.db DOC0412                           # where it stands, page by page, with its check lines
+arepo mark-read --db CASE.db HILL001010 --reading "..." --independent --who "Andy"   # your own reading of a load-bearing mark
+arepo intake-done --db CASE.db DOC0412 --who "Hermes"              # finish: it joins the record, with what it may bear on
 arepo drafts-seed --db CASE.db --plan plan.csv --who "Andy" [--dry-run]   # record the plan once a person has filled it in
 arepo settle --db CASE.db N12 --who "Andy" [--text "..."] [--replaces ST2]   # settle your own account into the record
 arepo setting --db CASE.db --name notes_filing --value "file and tell" --who "Andy"   # or "ask first"

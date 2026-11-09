@@ -4,7 +4,8 @@
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
 -- Version 4 adds the workbench (working notes, every version kept) and settled statements, which facts can cite.
 -- Version 5 adds the lanes beside the workbench: fronts (strategy), evidence wanted, and drafts and filings, each with
--- every version kept; a next move on every note and a 'merged' state for duplicates; and when banked text was added.
+-- every version kept; a next move on every note and a 'merged' state for duplicates; when banked text was added; and
+-- intake: a new document taken in page by page, eyes first, with the order held by the database.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -94,9 +95,86 @@ CREATE TABLE IF NOT EXISTS page_reviews (
   bank_ref_kind         TEXT,                   -- bank_section | bank_pinpoint | outside_ocr | none | unreadable
   bank_id               TEXT REFERENCES bank(bank_id),  -- filled when the reference resolves inside this database
   reviewer              TEXT,
-  legacy_ref            TEXT
+  legacy_ref            TEXT,
+  intake_doc            TEXT REFERENCES documents(doc_id),  -- set when the look was made by Arepo's intake (schema 5)
+  mark_reader_primary   TEXT,                   -- who read the mark from the close-up first
+  mark_reader_independent TEXT,                 -- who read it the second time (a different reader)
+  mark_load_bearing     TEXT                    -- 'yes' when the mark decides something load-bearing (a date, a service box, a signature in dispute)
 );
 CREATE INDEX IF NOT EXISTS page_reviews_page ON page_reviews(page_id);
+
+-- Intake (schema 5): a new document taken in page by page, eyes first. Each look it makes is a row above, marked with
+-- intake_doc. The database itself holds the order: a look's machine text can't be written before its eyes-on note,
+-- a look is never changed once written (a new look is a new row), what the text says that the page doesn't comes only
+-- after the text, and an intake's looks are never removed.
+CREATE TRIGGER IF NOT EXISTS page_reviews_no_replace BEFORE INSERT ON page_reviews
+WHEN EXISTS (SELECT 1 FROM page_reviews WHERE review_id = NEW.review_id)
+BEGIN SELECT RAISE(ABORT, 'A look at a page is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS intake_eyes_first_insert BEFORE INSERT ON page_reviews
+WHEN NEW.intake_doc IS NOT NULL AND (NEW.extract_methods IS NOT NULL OR NEW.disagreement_note IS NOT NULL OR trim(coalesce(NEW.eyes_on_note, '')) = '')
+BEGIN SELECT RAISE(ABORT, 'Look at the page first: an intake look starts with its eyes-on note and nothing else.'); END;
+CREATE TRIGGER IF NOT EXISTS intake_look_kept BEFORE UPDATE ON page_reviews WHEN OLD.intake_doc IS NOT NULL AND (
+  NEW.review_id IS NOT OLD.review_id OR NEW.page_id IS NOT OLD.page_id OR NEW.intake_doc IS NOT OLD.intake_doc OR
+  NEW.page_type_seen IS NOT OLD.page_type_seen OR NEW.render_status IS NOT OLD.render_status OR NEW.render_dpi IS NOT OLD.render_dpi OR
+  NEW.eyes_on_date IS NOT OLD.eyes_on_date OR NEW.eyes_on_note IS NOT OLD.eyes_on_note OR NEW.marks_present IS NOT OLD.marks_present OR
+  NEW.contested_flag IS NOT OLD.contested_flag OR NEW.reviewer IS NOT OLD.reviewer OR
+  (OLD.extract_methods IS NOT NULL AND (NEW.extract_methods IS NOT OLD.extract_methods OR NEW.text_bytes_layout IS NOT OLD.text_bytes_layout OR
+     NEW.text_bytes_tess IS NOT OLD.text_bytes_tess OR NEW.bank_id IS NOT OLD.bank_id)) OR
+  (OLD.disagreement_note IS NOT NULL AND (NEW.disagreement_note IS NOT OLD.disagreement_note OR NEW.flag IS NOT OLD.flag)) OR
+  (OLD.mark_read_primary IS NOT NULL AND NEW.mark_read_primary IS NOT OLD.mark_read_primary AND NEW.mark_read_primary NOT LIKE 'WITHDRAWN: %') OR
+  (OLD.mark_read_independent IS NOT NULL AND NEW.mark_read_independent IS NOT OLD.mark_read_independent AND NEW.mark_read_independent NOT LIKE 'WITHDRAWN: %'))
+BEGIN SELECT RAISE(ABORT, 'A look is kept as it was written: what was seen, the machine text and the reads of a mark never change. Record a new look instead.'); END;
+CREATE TRIGGER IF NOT EXISTS intake_text_after_eyes BEFORE UPDATE ON page_reviews WHEN NEW.intake_doc IS NOT NULL AND (
+  (NEW.extract_methods IS NOT NULL AND trim(coalesce(NEW.eyes_on_note, '')) = '') OR
+  (NEW.extract_methods IS NOT NULL AND NEW.contested_flag = 'yes' AND NEW.mark_read_primary IS NULL) OR
+  (NEW.disagreement_note IS NOT NULL AND NEW.extract_methods IS NULL))
+BEGIN SELECT RAISE(ABORT, 'Eyes first: the look (and, where a mark decides something, its reading from a close-up) comes before the machine text, and what the text says that the page does not comes after it.'); END;
+CREATE TRIGGER IF NOT EXISTS intake_looks_no_delete BEFORE DELETE ON page_reviews WHEN OLD.intake_doc IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'An intake look is kept.'); END;
+
+-- One row per document taken in: what the file really is, and where the intake stands.
+CREATE TABLE IF NOT EXISTS intakes (
+  doc_id       TEXT PRIMARY KEY REFERENCES documents(doc_id),
+  started_at   TEXT NOT NULL,
+  started_by   TEXT NOT NULL,
+  file_type    TEXT NOT NULL,                  -- what the file says it is inside (file(1)), whatever its name says
+  container    TEXT NOT NULL CHECK (container IN ('pdf','image','zip of images')),
+  sha256       TEXT NOT NULL,
+  md5_16       TEXT NOT NULL,                  -- the first sixteen characters of its md5
+  bytes        INTEGER NOT NULL,
+  pages        INTEGER NOT NULL,
+  source       TEXT,
+  bank_file    TEXT REFERENCES bank(bank_id),  -- the machine-read text, file entry; its pages are banked as they're read
+  status       TEXT NOT NULL CHECK (status IN ('open','complete')),
+  completed_at TEXT,
+  completed_by TEXT
+);
+CREATE TRIGGER IF NOT EXISTS intakes_no_delete BEFORE DELETE ON intakes
+BEGIN SELECT RAISE(ABORT, 'An intake is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS intakes_no_replace BEFORE INSERT ON intakes WHEN EXISTS (SELECT 1 FROM intakes WHERE doc_id = NEW.doc_id)
+BEGIN SELECT RAISE(ABORT, 'A document is taken in once.'); END;
+
+-- Every picture made of a page for a look: the whole page at 200 dpi (or a phone photo at its own size, enlarged),
+-- or a close-up of a mark at 400 dpi. Kept in the case folder; never changed.
+CREATE TABLE IF NOT EXISTS renders (
+  render_id  TEXT PRIMARY KEY,                   -- 'R1', 'R2', ...
+  page_id    TEXT NOT NULL REFERENCES pages(page_id),
+  dpi        INTEGER NOT NULL,                   -- dots per inch rendered at (for a photo, what it works out at after enlarging)
+  how        TEXT NOT NULL,                      -- e.g. 'rendered at 200 dpi', 'native 1200 x 1600 px, read at 2x'
+  box        TEXT,                               -- a close-up: left, top, right, bottom as shares of the page
+  why        TEXT NOT NULL,                      -- 'first look', 'mark close-up', 'resolution upgrade'
+  file_path  TEXT NOT NULL,                      -- its place in the case folder
+  sha256     TEXT NOT NULL,
+  width_px   INTEGER NOT NULL,
+  height_px  INTEGER NOT NULL,
+  made_at    TEXT NOT NULL,
+  made_by    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS renders_page ON renders(page_id);
+CREATE TRIGGER IF NOT EXISTS renders_no_update BEFORE UPDATE ON renders BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS renders_no_delete BEFORE DELETE ON renders BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS renders_no_replace BEFORE INSERT ON renders WHEN EXISTS (SELECT 1 FROM renders WHERE render_id = NEW.render_id)
+BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
 
 CREATE TABLE IF NOT EXISTS facts (
   fact_id        TEXT PRIMARY KEY,

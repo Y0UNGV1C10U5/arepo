@@ -1,15 +1,17 @@
-"""The plug: an MCP server that lets any AI work one case. It can look, propose facts, and keep the workbench (working notes).
-It can never change the record: facts and settled statements only ever come from a person's tick."""
+"""The plug: an MCP server that lets any AI work one case. It can look, propose facts, keep the workbench and its lanes, and
+take in new documents page by page, eyes first (intake). It can never make or change a fact: facts and settled statements
+only ever come from a person's tick."""
 from __future__ import annotations
 
 import json
 from typing import Optional
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
 
 from . import drafts as dr
 from . import evidence as ev
 from . import fronts as fr
+from . import intake as ik
 from . import notes as wb
 from . import record
 from .review import review as _review
@@ -37,7 +39,14 @@ The workbench and its lanes (thinking, never facts and never evidence; nothing i
 15. Work the top theories the review names against the record: search and open what bears on each, then update the theory with the page that backs it or the problem you found.
 16. A memory note is the person's own recollection. Keep their words, don't make it firmer than they said it, and put what brought it back in jogged_by (the page or letter they were reading). Memories come back in pieces as the person reads: add to the note as more comes back. A memory goes into the record only when the person settles it themselves. You can't settle one, and you never push them to.
 17. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, mark the note 'in record' and link the fact. When a document arrives that settles an evidence-wanted item, mark it held and name the document or page that settles it.
-18. Each new version of a motion, letter, stipulation, pleading or discovery set is saved as a new file in the case folder and recorded with add_draft or update_draft; when it's sent, served or filed, update its status and put the date in the reason."""
+18. Each new version of a motion, letter, stipulation, pleading or discovery set is saved as a new file in the case folder and recorded with add_draft or update_draft; when it's sent, served or filed, update its status and put the date in the reason.
+
+Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
+19. A new file saved in the case folder goes in the tray with add_document; intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
+20. intake_start says what the file really is and stamps its pages. Then, for each page: render_page and look at the picture; record_look from the picture alone (the page type as seen, the marks, whether anything is contested, and one sentence that says what kind of page it is, never a transcription); only then extract_page for its machine text; then page_done with what the text says that the page doesn't, or the reverse ('none' is an answer), and any flags from the list. A look is kept as written: never revise it to fit the text.
+21. A mark that decides something (a signature, a tick, a stamp, handwriting, a handwritten date, a redaction box) is read from a close-up (render_page with a box) with read_mark, before the machine text, never from it. A load-bearing one (a service date or method, a signature in dispute, a redaction over a term that matters) needs a second reading by someone else: show the person the close-up, ask them what it reads, and record their answer with read_mark independent=true in their name. Below 300 dpi, clean edges or even stroke weight don't show a mark is a placed image.
+22. Intake is silent: no comment on what a page means, no reaction and no comparison with the record, until intake_done prints INTAKE COMPLETE. Then, as analysis: open the pages, tell the person in a few lines what the document is and what intake_done says it may bear on, and propose facts it supports (propose_fact, citing its stamps) for their tick. Mark any evidence-wanted item it settles as held, settled by its stamp.
+23. Going back to a page that's already read means the bank is short: the tool says RE-SCAN TRIPPED. Read the banked words instead, and tell the person."""
 
 FILING = {
     "file and tell": "File notes as you go with add_note without asking first, and tell the person in one line what you filed (its id and kind) so they can correct it.",
@@ -279,6 +288,54 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: ev.update_evidence(con, item_id, who=filed_by, why=why, state=state, coming_from=coming_from, settled_by=settled_by,
                                                   title=title, body=body, add_links=add_links or []))
 
+    # ------------------------------------------------------------------------------------------------------- intake
+    @server.tool(description="The intake tray: new documents waiting to be taken in (unread until then), and intakes in progress with how many pages are done.")
+    def intake_tray() -> dict:
+        return run(ik.tray)
+
+    @server.tool(description="Put a new file in the tray as a document waiting for intake. file_path: a file already saved in the case folder (a path inside it, such as 'Inbox/2026-11-10/letter.pdf', is read from the case folder). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
+    def add_document(file_path: str, filed_by: str, source: Optional[str] = None) -> dict:
+        return run(lambda con: ik.add_document(con, file_path, who=filed_by, source=source))
+
+    @server.tool(description="Start taking in a document from the tray (DOC0412): says what the file really is (its type from its own bytes, its fingerprint, size and pages) and gives each page its permanent stamp. Then work page by page: render_page, record_look, extract_page, page_done. filed_by: your name.")
+    def intake_start(doc_id: str, filed_by: str) -> dict:
+        return run(lambda con: ik.start(con, doc_id, who=filed_by))
+
+    @server.tool(description="See a page of a document being taken in, as a picture: the whole page at 200 dpi (a photo at its own size, enlarged when small), or with box=[left, top, right, bottom] (shares of the page, 0 to 1) a 400-dpi close-up of a mark. Look at it before anything else; no machine text comes with it. filed_by: your name.")
+    def render_page(stamp: str, filed_by: str, box: Optional[list[float]] = None) -> list:
+        out = run(lambda con: ik.render(con, stamp, who=filed_by, box=box))
+        if "result" not in out:
+            return [out]
+        return [out, Image(data=_viewable(out["result"]["on_disk"]), format="jpeg")]
+
+    @server.tool(description="Record the look at a page, from its picture alone, before its machine text: page_type (native_text, scan, hybrid, image_only or blank), marks (any of signature_ink, signature_image, stamp, handwriting, checkbox, tick, circled_token, redaction_box; or none), contested (true when a mark decides something or needs a close-up), and note: one sentence saying what kind of page it is, not what it says. Kept as written. filed_by: your name.")
+    def record_look(stamp: str, page_type: str, marks: list[str], contested: bool, note: str, filed_by: str) -> dict:
+        return run(lambda con: ik.look(con, stamp, who=filed_by, page_type=page_type, marks=marks, contested=contested, note=note))
+
+    @server.tool(description="Record what a contested mark reads, from its close-up alone (render_page with a box first), before the page's machine text. load_bearing: true when it decides a service date or method, a signature in dispute, or a redaction over a term that matters; that needs a second reading by someone else (independent=true, in their name, e.g. the person's answer when you showed them the close-up). filed_by: whose reading it is.")
+    def read_mark(stamp: str, reading: str, filed_by: str, load_bearing: bool = False, independent: bool = False) -> dict:
+        return run(lambda con: ik.read_mark(con, stamp, who=filed_by, reading=reading, load_bearing=load_bearing, independent=independent))
+
+    @server.tool(description="When two readings of a load-bearing mark differ: after comparing it with another instance of the same mark elsewhere in the record (the third source), say which reading stands (keep: primary or independent) and how it was resolved. The other reading is marked withdrawn. filed_by: your name.")
+    def resolve_mark(stamp: str, keep: str, how: str, filed_by: str) -> dict:
+        return run(lambda con: ik.resolve_mark(con, stamp, who=filed_by, keep=keep, how=how))
+
+    @server.tool(description="Read a page's machine text, only after its look (and the reading of any contested mark): its text layer and Tesseract on the picture, banked as machine-read text (a finding aid; the page is the evidence). Returns the text. filed_by: your name.")
+    def extract_page(stamp: str, filed_by: str) -> dict:
+        return run(lambda con: ik.extract(con, stamp, who=filed_by))
+
+    @server.tool(description="Finish a page: disagreement is what the machine text says that the page as you saw it doesn't, or the reverse ('none' is an answer); flags are what's on the page, from the list (signature_line_empty, field_empty, date_inconsistent_on_face, year_mismatch, mark_over_text, duplicate_mark, redaction_present, text_under_redaction, credential_in_plain_text, frame_cutoff, resolution_below_floor, sidecar_zero_bytes, page_will_not_render), or none. filed_by: your name.")
+    def page_done(stamp: str, disagreement: str, filed_by: str, flags: Optional[list[str]] = None) -> dict:
+        return run(lambda con: ik.page_done(con, stamp, who=filed_by, disagreement=disagreement, flags=flags or []))
+
+    @server.tool(description="Where an intake stands, page by page, with its check lines (ORDER CHECK, MARK CHECK, FLAG COUNT, BANK CHECK) and the next step.")
+    def intake_status(doc_id: str) -> dict:
+        return run(lambda con: ik.status(con, doc_id))
+
+    @server.tool(description="Finish taking in a document once every page is done: it checks the order, the marks, every page's comparison and that every page is banked, prints INTAKE COMPLETE, puts the document in the record, and lists the open leads, theories, fronts and evidence wanted it may bear on. Only then say anything about what it means, and propose facts from its pages. filed_by: your name.")
+    def intake_done(doc_id: str, filed_by: str) -> dict:
+        return run(lambda con: ik.finish(con, doc_id, who=filed_by))
+
     # ------------------------------------------------------------------------------------------ drafts and filings
     @server.tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2).")
     def list_drafts(status: Optional[str] = None, front: Optional[str] = None) -> dict:
@@ -305,6 +362,21 @@ def build_server(db_path: str) -> MCPServer:
         return run(_u)
 
     return server
+
+
+def _viewable(path: str, longest: int = 2000) -> bytes:
+    """A page picture made small enough to send to an AI (its eyes downsample anyway); the full render stays on disk."""
+    import io as _io
+
+    from PIL import Image as _Image
+    with _Image.open(path) as im:
+        im = im.convert("RGB")
+        if max(im.size) > longest:
+            k = longest / max(im.size)
+            im = im.resize((int(im.size[0] * k), int(im.size[1] * k)), _Image.LANCZOS)
+        buf = _io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        return buf.getvalue()
 
 
 def serve(db_path: str, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8765) -> None:

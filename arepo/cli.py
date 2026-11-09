@@ -423,6 +423,68 @@ def cmd_drafts_seed(a):
     return 0
 
 
+def cmd_tray(a):
+    from .intake import tray
+    t = tray(connect(a.db))
+    for d in t["waiting"]:
+        print(f"{d['doc_id']:>8}  waiting   {d['file_name'][:80]}  ({d['source_location'] or 'source not recorded'})")
+    for d in t["in_progress"]:
+        print(f"{d['doc_id']:>8}  {d['pages_done']} of {d['pages']} pages done   {d['file'][:80]}")
+    if not (t["waiting"] or t["in_progress"]):
+        print("The tray is empty: nothing is waiting to be taken in.")
+    print("(New documents are unread until intake reads them, page by page, eyes first.)")
+    return 0
+
+
+def cmd_intake_add(a):
+    from .intake import add_document
+    print(add_document(connect(a.db), os.path.abspath(os.path.expanduser(a.file)), who=a.who, allow_outside=True, source=a.source)["message"])
+    return 0
+
+
+def cmd_intake_start(a):
+    from .intake import start
+    res = start(connect(a.db), a.doc_id, who=a.who)
+    print(res["container_line"])
+    stamped = res["stamps"][0] if len(res["stamps"]) == 1 else f"{res['stamps'][0]} to {res['stamps'][-1]}"
+    print(f"Stamped {stamped}. {res['next']}")
+    return 0
+
+
+def cmd_intake_status(a):
+    from .intake import status
+    st = status(connect(a.db), a.doc_id)
+    if "pages" not in st:
+        print(f"{st['doc_id']} ({st['file']}): {st['note']}")
+        return 0
+    print(f"{st['doc_id']} ({st['file']}): intake {st['intake']}.")
+    for p in st["pages"]:
+        print(f"  {p['stamp']}  page {p['page']}: {p['step']}" + (f"; mark {p['mark']}" if p["mark"] else "") + (f"; flags {p['flags']}" if p["flags"] else ""))
+    for key in ("order", "mark", "flags", "bank"):
+        print(st["lines"][key])
+    print(f"Next: {st['next']}")
+    return 0
+
+
+def cmd_mark_read(a):
+    from .intake import read_mark
+    con = connect(a.db)
+    res = read_mark(con, a.stamp, who=a.who, reading=a.reading, load_bearing=a.load_bearing, independent=a.independent)
+    print(f"{a.stamp}: mark {res['mark_status']}. {res['next']}")
+    return 0
+
+
+def cmd_intake_done(a):
+    from .intake import finish
+    res = finish(connect(a.db), a.doc_id, who=a.who)
+    for line in res["lines"]:
+        print(line)
+    for m in res["bears_on"]["matches"]:
+        print(f"  may bear on {m['open_item']} ({m['is']}): {m['why']}")
+    print(res["next"])
+    return 0
+
+
 CASE_SETTINGS = {"notes_filing": ("file and tell", "ask first")}
 
 
@@ -731,6 +793,43 @@ def main(argv=None):
     s.add_argument("--from", dest="src", required=True)
     s.add_argument("--out", required=True, help="The plan to write (a .csv file that doesn't exist yet).")
     s.set_defaults(fn=cmd_drafts_plan)
+
+    s = sub.add_parser("tray", help="The intake tray: new documents waiting to be taken in, and intakes in progress.")
+    s.add_argument("--db", required=True)
+    s.set_defaults(fn=cmd_tray)
+
+    s = sub.add_parser("intake-add", help="Put one new file in the tray. A file from outside the case folder is copied into its Inbox, never over anything.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--file", required=True)
+    s.add_argument("--source", default=None, help="Where it came from, e.g. 'emailed by opposing counsel 10 Nov 2026'.")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_intake_add)
+
+    s = sub.add_parser("intake-start", help="Start taking in a document from the tray: what it really is, and a stamp for each page.")
+    s.add_argument("--db", required=True)
+    s.add_argument("doc_id")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_intake_start)
+
+    s = sub.add_parser("intake-status", help="Where an intake stands, page by page, with its check lines.")
+    s.add_argument("--db", required=True)
+    s.add_argument("doc_id")
+    s.set_defaults(fn=cmd_intake_status)
+
+    s = sub.add_parser("mark-read", help="A person's own reading of a contested mark, from its close-up (the second reading of a load-bearing mark).")
+    s.add_argument("--db", required=True)
+    s.add_argument("stamp")
+    s.add_argument("--reading", required=True)
+    s.add_argument("--who", required=True)
+    s.add_argument("--load-bearing", action="store_true")
+    s.add_argument("--independent", action="store_true", help="This is the second, independent reading.")
+    s.set_defaults(fn=cmd_mark_read)
+
+    s = sub.add_parser("intake-done", help="Finish taking in a document once every page is done: it joins the record, and what it may bear on is listed.")
+    s.add_argument("--db", required=True)
+    s.add_argument("doc_id")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_intake_done)
 
     s = sub.add_parser("drafts-seed", help="Record drafts from a plan made by drafts-plan and filled in by a person. All or nothing.")
     s.add_argument("--db", required=True)

@@ -22,7 +22,7 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Proposal**: something an AI (or a person) suggests. It sits outside the record until someone ticks it.
 - **Imported**: carried over from the old timeline. Counted as provisional until re-ticked in Arepo.
 - **The checker**: a program with no AI in it that checks the whole record and says green or red.
-- **The plug**: the socket an AI (Claude, Hermes, anything else) connects to so it can work the case. It can look, suggest facts and keep working notes. It can never change the record.
+- **The plug**: the socket an AI (Claude, Hermes, anything else) connects to so it can work the case. It can look, suggest facts, keep working notes and take in new documents page by page. It can never make or change a fact.
 - **Search result**: a pointer to where something might be. It is not a read. You open the thing to read it.
 - **Workbench**: the working notes beside the record. Where strategy, theories, leads, memories, decisions and next steps live. Thinking, not facts.
 - **Working note**: one thing on the workbench, like N12. Every version is kept, with who changed it and why. Never a fact, and never cited as one.
@@ -38,6 +38,12 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Stalled**: hasn't moved in three weeks. It comes to you as a one-line call: push it forward, park it, or call it a dead end.
 - **Settled statement**: your own account, in your words, as of the day you settle it, like ST3. Only a person settles one. It's part of the record, and a fact can stand on it.
 - **Testimony**: a fact that rests on someone's account rather than on a page. The record shows the difference at a glance.
+- **Intake**: taking a new document into the record, page by page. Each page is looked at as a picture first, then its words are read by machine and banked. Until intake finishes, a new document is unread.
+- **The tray**: where new documents wait for intake.
+- **Look**: what the eyes saw on a page, written from the picture alone before any machine text: what kind of page it is, its marks, and whether anything is contested. Kept as written.
+- **Close-up**: an enlarged picture of one mark (a signature, a tick, a stamp, a handwritten date), read before the machine text. A mark that decides something important is read a second time by someone else.
+- **Machine-read text**: words a program read off a page. A finding aid for searching; the page itself is the evidence.
+- **Flag**: a plain noun for something on a page, from a fixed list, like "signature line empty". Never a judgment about what it means.
 - **Contradiction**: two things in the record that don't agree, kept side by side until resolved.
 - **Clock**: a live date: something due, by whom, under which rule.
 - **Red**: the mode that attacks your own case from the other side's seat.
