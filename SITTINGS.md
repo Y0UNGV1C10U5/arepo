@@ -500,3 +500,36 @@ Andy asked not to have to ask about the guard's approval cards, and said the tec
 - Found while checking the review: a helper agent of the review ran in a sandbox labelled for the default profile, with Hillside's case folder mounted read-write. Hermes keeps plugins per profile, so such a helper runs without Hillside's guard (inferred from the container and the code; not reproduced). Helpers are switched off for Hillside until they can be shown to stay in their profile. The review's "/root: Permission denied" fits a helper whose command ran on the host.
 - Not a finding after all: the 59 general skills the review counted are already disabled in Hillside's settings, which it couldn't see. The terminal's refusal of the case folder as a working folder is Hermes's own character allowlist (the long dash); the SOUL now says to cd in the command.
 - SOUL v1.8.
+
+## Sitting 12: the structural build (both reviews' shared findings) — 10 November 2026, plan
+
+Andy: "make all the changes". Hermes's own feedback and the outside review (Astra) found the same gaps: the record holds the
+pieces of a calendar and a strategy but nothing joins them, lists arrive cut short, and nothing says how fresh the record's
+view of the world is. The record (ticked) and the workbench (thinking, versioned, no ticks) stay apart throughout.
+
+**Schema 8** (`arepo migrate` brings 7 up, all or nothing; Andy runs it, it's a tick):
+- clocks (record, changed only by a ticked change): `kind` (date, window or condition; empty means date), `starts_on` and
+  `ends_on` for a window, `condition_text` for a condition, `owner` (whose move). The tick trigger covers the new columns.
+- contradictions (record): `side` — "our record" (a defect to fix), "their evidence" (an asset), or empty (not sorted yet,
+  counted as a defect). The footer counts defects only.
+- New workbench lanes, built like fronts (a table, its versions, the same triggers, fingerprints in the log, the checker
+  covering them): rulings (RU1…: the words, when, where from, status in force / superseded / waiting on Andy, superseded by,
+  the fronts it governs) and decisions owed (DO1…: the question, what it blocks, the front, status open / answered / dropped,
+  the answer).
+- `depends`: typed links on the workbench, kept as made: X "waits on" Y, X "follows" Y, with who and why.
+- `channel_reads`: when each outside channel (Gmail, the court portal, e-filing, paper mail, Proton) was last read in full,
+  by whom and how, kept as made.
+
+**Tools**: open_clock, open_letter, open_contradiction by number; search finds any id; hang_on_front takes clocks, letters
+and contradictions; propose_clock and propose_change carry the new clock fields and a contradiction's side; add_dependency;
+the two new lanes (add, update, list, open); record_channel_read; open_register's footer counts defects and gains a freshness
+line; every list in review and open_register says "shown of total" and how to get the rest.
+
+**The brief**: one call giving, per active front, its aim, where it stands, its next dated events with whose move, its live
+next steps, what it waits on, decisions Andy owes, rulings governing it and its papers; then the order check: wherever A waits
+on B and C follows A, and C's date falls before B's, it says so. Session start uses it.
+
+**Then**: a source card on document-backed reads (held path, file type, how the words were read); acceptance tests built from
+the two real misses (the mediation order, the stale courtroom); the SOUL and the plug's rules for the new tools; deploy on a
+copy first, then Andy's migrate. The record's own tidy-up (filling the new fields, splitting multi-date clocks, sorting
+contradictions, hanging things on fronts) is on-the-record work for Andy with Hermes, with prompts written for him.
