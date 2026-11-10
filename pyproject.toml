@@ -15,5 +15,13 @@ dev = ["pytest>=8", "reportlab>=4"]
 [project.scripts]
 arepo = "arepo.cli:main"
 
+# Named, so the hermes/ kit beside the package (the guard, the jobs, the box launcher) is never taken for a second
+# package: without this a fresh install stops with "Multiple top-level packages discovered".
+[tool.setuptools]
+packages = ["arepo", "arepo.importers"]
+
+[tool.setuptools.package-data]
+arepo = ["schema.sql"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

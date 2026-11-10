@@ -1,0 +1,6 @@
+#!/bin/sh
+# Arepo's command line inside Hermes's box (a sandboxed terminal), where it isn't installed.
+# The box mounts this checkout read-only, sets PYTHONPATH to it and AREPO_DB to the record the
+# profile's plug reads (config.yaml: terminal → docker_volumes and docker_env), and mounts this
+# file as /usr/local/bin/arepo. The box's own python3 runs it.
+exec python3 -m arepo "$@"

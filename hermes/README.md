@@ -16,7 +16,11 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
   exact command at a time, so "always" can never cover the next tick. Wherever Hermes would answer
   its own approval (approvals switched off, `--yolo`, a chat's `/yolo`, or a one-shot `-z` run,
   which approves everything by design) these are refused instead, and the AI can't start such a
-  run itself. A scheduled job has nobody to ask, so Hermes refuses them there too.
+  run itself. A scheduled job has nobody to ask, so Hermes refuses them there too. A tick goes only
+  into the record the profile's plug reads (`config.yaml`, `mcp_servers` → `arepo` → `--db`): a
+  command that names another database, or points `AREPO_DB` anywhere, is refused, and so is every
+  tick while the box's `AREPO_DB` and the plug's `--db` disagree. A rebuilt record can sit beside
+  the one it replaced, and an old one tells the AI to run `arepo migrate`; neither gets a tick.
 - **Nothing in a case folder is deleted, moved or overwritten.** New work goes into new files.
   Python's file writes are followed back to where they land: a new file at a plain path goes ahead,
   a file already there is refused, and a name worked out as the code runs (a date, a counter, a
@@ -73,6 +77,29 @@ new chat (or restart the WebUI and the gateway) so Hermes picks it up.
 
 When it can't tell which folder a chat's terminal is in, a name that exists in a case folder is
 treated as that file: `rm notes.md` is refused if a case folder holds a `notes.md`. Use a full path.
+
+## Ticks from inside the box (`box/arepo`)
+
+A sandboxed profile's terminal runs in a Docker box where Arepo isn't installed, so a tick ("tick P12")
+would have nothing to run. The box gets Arepo's command line from the profile's `config.yaml`:
+
+```yaml
+terminal:
+  docker_volumes:
+  - /path/to/arepo:/path/to/arepo:ro                          # Arepo's code, read-only, at its own path
+  - /path/to/arepo/hermes/box/arepo:/usr/local/bin/arepo:ro   # the launcher, on the box's PATH
+  docker_env:
+    PYTHONPATH: /path/to/arepo
+    PYTHONDONTWRITEBYTECODE: '1'
+    AREPO_DB: /the/same/database/as/the/plug.db               # mcp_servers → arepo → --db
+```
+
+The box's own Python runs it (3.11 or later; the command line needs only the standard library, and
+Pillow for the mark close-ups). With `AREPO_DB` set, `arepo accept P12 P13 --who Andy` needs no `--db`;
+several proposals in one command go in together or not at all. Switching to a new database means
+changing both settings, then restarting the WebUI and the gateway: until they agree, the guard
+refuses every tick. A changed mount list starts a new box for each chat; with `container_persistent`
+the old ones are only stopped when idle, never deleted.
 
 ## The cost line (`cost_report.py`)
 

@@ -244,3 +244,69 @@ def test_every_document_read_carries_a_source_card(sample_db, tmp_path):
     b = record.open_bank(con, bank)
     assert b["how_read"].startswith(("word for word", "machine-read")) and "documents" in b["source_cards"]
     con.rollback()
+
+
+def test_one_tick_can_cover_a_list_all_or_none(sample_db, capsys):
+    """The tidy-up means many proposals; one tick (one approval card) can cover a list Hermes has shown Andy. All go in,
+    or none: if one can't be ticked, the ones before it are undone too."""
+    from arepo.cli import main
+    db, _ = sample_db
+    con = connect(db)
+    pids = [proposals.propose_change(con, row_id=r, changes={"side": "their evidence"}, why="made up", sources=["C1"],
+                                     proposed_by="m")["proposal_id"] for r in ("D1", "D2")]
+    con.close()
+    assert main(["accept", "--db", db, *pids, "--who", "Andy"]) == 0
+    assert "Accepted 2 proposals in one tick" in capsys.readouterr().out
+    con = connect(db)
+    assert [r[0] for r in con.execute("SELECT side FROM contradictions WHERE d_id IN ('D1','D2') ORDER BY d_id")] == ["their evidence"] * 2
+    fresh = proposals.propose_change(con, row_id="K1", changes={"owner": "Andy"}, why="made up", sources=["C1"], proposed_by="m")["proposal_id"]
+    con.close()
+    with pytest.raises(ArepoError, match="already accepted.*undone too|undone too"):
+        from arepo.cli import cmd_decide
+        import argparse
+        cmd_decide(argparse.Namespace(db=db, proposal_id=[fresh, pids[0]], who="Andy", note=""), True)
+    con = connect(db)
+    assert con.execute("SELECT owner FROM clocks WHERE clock_id = 'K1'").fetchone()[0] is None       # the good one didn't go in alone
+    assert con.execute("SELECT status FROM proposals WHERE proposal_id = ?", (fresh,)).fetchone()[0] == "pending"
+    assert run_check(con)[1] == 0
+
+
+def test_in_the_box_arepo_opens_the_record_the_plug_reads(sample_db, tmp_path, monkeypatch, capsys):
+    """Arepo isn't installed in Hermes's box. The box mounts the code read-only, runs it through a small launcher
+    (hermes/box/arepo, mounted as /usr/local/bin/arepo) and sets AREPO_DB to the record the plug reads, so
+    'arepo accept P1 P2 --who Andy' needs no --db. A brand-new database is always named in full."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from arepo.cli import main
+    db, _ = sample_db
+    con = connect(db)
+    pids = [proposals.propose_change(con, row_id=r, changes={"side": "their evidence"}, why="made up", sources=["C1"],
+                                     proposed_by="m")["proposal_id"] for r in ("D1", "D2")]
+    con.close()
+    monkeypatch.setenv("AREPO_DB", db)
+    assert main(["accept", pids[0], "--who", "Andy"]) == 0
+    assert "Accepted" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["import-legacy", "--src", "x", "--tag", "T", "--case", "c", "--title", "t", "--prefix", "P"])  # needs --db
+    assert "--db" in capsys.readouterr().err
+    monkeypatch.delenv("AREPO_DB")
+    with pytest.raises(SystemExit):
+        main(["accept", pids[1], "--who", "Andy"])                   # nothing names a record: arepo asks which
+    capsys.readouterr()
+    # The launcher itself, run the way the box runs it: the box's own python3, the code on PYTHONPATH.
+    repo = Path(__file__).resolve().parent.parent
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").symlink_to(sys.executable)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "PYTHONPATH": str(repo), "AREPO_DB": db, "PYTHONDONTWRITEBYTECODE": "1",
+           "HOME": str(tmp_path)}
+    r = subprocess.run([str(repo / "hermes" / "box" / "arepo"), "accept", pids[1], "--who", "Andy"], env=env,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    con = connect(db)
+    assert [x[0] for x in con.execute("SELECT side FROM contradictions WHERE d_id IN ('D1','D2') ORDER BY d_id")] == ["their evidence"] * 2
+    assert run_check(con)[1] == 0
+    assert os.access(repo / "hermes" / "box" / "arepo", os.X_OK)

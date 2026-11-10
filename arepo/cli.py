@@ -217,11 +217,27 @@ def cmd_proposals(a):
 
 
 def cmd_decide(a, accept: bool):
+    """Tick (or reject) one proposal, or several in one go: all of them or none. If one can't be decided, nothing is,
+    and it says which and why."""
     from .record import decide_proposal
     con = connect(a.db)
-    result = decide_proposal(con, a.proposal_id, accept=accept, who=a.who, note=a.note)
-    con.commit()
-    print(result)
+    ids = list(dict.fromkeys(a.proposal_id))
+    results = []
+    try:
+        for pid in ids:
+            try:
+                results.append(decide_proposal(con, pid, accept=accept, who=a.who, note=a.note))
+            except ArepoError as e:
+                if con.in_transaction:
+                    con.rollback()
+                done = f" Nothing was ticked: the {len(results)} before it are undone too." if results else ""
+                raise ArepoError(f"{pid}: {e}{done}") from None
+        con.commit()
+    finally:
+        con.close()
+    print("\n".join(results))
+    if len(ids) > 1:
+        print(f"{'Accepted' if accept else 'Rejected'} {len(ids)} proposals in one tick, signed by {a.who}.")
     return 0
 
 
@@ -618,6 +634,14 @@ def cmd_setting(a):
     return 0
 
 
+def _db_arg(s):
+    """--db: the case database. It may be left out where AREPO_DB names it: a sandbox that runs
+    arepo for an AI (Hermes's box) sets AREPO_DB to the record that AI's plug reads."""
+    named = os.environ.get("AREPO_DB") or None
+    s.add_argument("--db", default=named, required=named is None,
+                   help="The case database" + (f" (default: AREPO_DB, {named})." if named else "."))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="arepo", description="Arepo: a case record where every fact is pinned to the page that proves it.")
     p.add_argument("--version", action="version", version=f"arepo {__version__}")
@@ -636,13 +660,13 @@ def main(argv=None):
     s.set_defaults(fn=cmd_import)
 
     s = sub.add_parser("import-ocr", help="Load a machine-read OCR text bank and join it to the pages that point at it.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--bank", required=True, help="The OCR bank file (markdown with '## FILE:' and '### … — PAGE n' headings).")
     s.add_argument("--actor", default="importer")
     s.set_defaults(fn=cmd_import_ocr)
 
     s = sub.add_parser("receive", help="Take in a backup or delivery folder: match every file, copy in what's missing, write a manifest.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--from", dest="src", required=True, help="The delivery folder. It is only read, never changed.")
     s.add_argument("--case-folder", required=True, help="The case folder. Nothing already in it is touched.")
     s.add_argument("--batch", required=True, help="A name for this delivery, e.g. 'HILLSIDE BACKUP 2026-11-09'.")
@@ -653,32 +677,32 @@ def main(argv=None):
     s.set_defaults(fn=cmd_receive)
 
     s = sub.add_parser("items", help="List the open items: things that need a person.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--status", default="open", choices=["open", "closed", "all"])
     s.set_defaults(fn=cmd_items)
 
     s = sub.add_parser("item-add", help="Raise an open item.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--who", required=True)
     s.add_argument("--area", default="")
     s.add_argument("text")
     s.set_defaults(fn=cmd_item_add)
 
     s = sub.add_parser("item-close", help="Close an open item.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("item_id")
     s.add_argument("--who", required=True)
     s.add_argument("--note", default="")
     s.set_defaults(fn=cmd_item_close)
 
     s = sub.add_parser("check", help="Check the whole record, including every file it holds. No AI involved.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--json", action="store_true", help="Print the counts as JSON instead of the plain-English report.")
     s.add_argument("--no-files", action="store_true", help="Skip re-fingerprinting the files on disk (quicker).")
     s.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("confirm", help="Sign off that a document found by name is the right file. With no ids (or --list), lists what's waiting.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("doc_ids", nargs="*", help="Document ids, e.g. DOC0024.")
     s.add_argument("--list", action="store_true", help="List the documents waiting to be confirmed.")
     s.add_argument("--all", action="store_true", help="Confirm every document on the list (only after checking them).")
@@ -689,46 +713,46 @@ def main(argv=None):
     s.set_defaults(fn=cmd_confirm)
 
     s = sub.add_parser("finish-intake", help="Finish an intake whose record was written but whose files weren't moved into place.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--batch", required=True)
     s.add_argument("--who", default="arepo")
     s.set_defaults(fn=cmd_finish_intake)
 
     s = sub.add_parser("migrate", help="Bring a database made by the previous Arepo up to date, in place. Nothing is lost.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--who", default="arepo")
     s.set_defaults(fn=cmd_migrate)
 
     s = sub.add_parser("carry-signoffs", help="Carry a person's sign-offs from an earlier database of this case (the rebuild), only "
                                              "where the very same file (by fingerprint) is waiting here. The old database is only read.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--old", required=True, help="The earlier database.")
     s.add_argument("--person", default="Andy")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_carry_signoffs)
 
     s = sub.add_parser("backup", help="Make a whole, consistent copy of a case database, safe while it's in use.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--to", required=True, help="The new file to write. It must not exist yet.")
     s.set_defaults(fn=cmd_backup)
 
     from .search import KINDS as SEARCH_KINDS
     s = sub.add_parser("search", help="Find things. Results are pointers, not reads.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("query")
     s.add_argument("--kind", action="append", choices=SEARCH_KINDS)
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(fn=cmd_search)
 
     s = sub.add_parser("open", help="Open anything by its id: a fact (F0001), a page stamp, a banked entry (S6.13), a letter (C1), a contradiction (D1), a clock (K1), a working note (N12), a settled statement (ST3), a front (FR2), an evidence-wanted item (L22) or a draft (DR3).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("id")
     s.add_argument("--history", action="store_true", help="For a working note, front, evidence item or draft: show every earlier version too.")
     s.set_defaults(fn=cmd_open)
 
     from .notes import KINDS, STATUSES
     s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first (live ones by default).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--kind", choices=KINDS)
     s.add_argument("--status", default="live", choices=("live", "all") + STATUSES, help="live (open or working, the default), all, or one status.")
     s.add_argument("--front", default=None, help="Only notes hung on this front, e.g. FR2.")
@@ -736,7 +760,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_notes)
 
     s = sub.add_parser("note-add", help="File a working note: strategy, a theory, an idea, a lead, a memory, an observation, a decision, a next step, a standing item or a summary.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--kind", required=True, choices=KINDS)
     s.add_argument("--title", required=True)
     g = s.add_mutually_exclusive_group(required=True)
@@ -750,7 +774,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_note_add)
 
     s = sub.add_parser("note-edit", help="Change a working note. Adds a version; every earlier version is kept.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("note_id")
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True, help="A few words on why it changed.")
@@ -767,7 +791,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_note_edit)
 
     s = sub.add_parser("note-merge", help="Fold a duplicate note into the note it repeats. The spare is marked merged, never deleted; its links carry over.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("spare", help="The duplicate, e.g. N40.")
     s.add_argument("into", help="The note it goes into, e.g. N12.")
     s.add_argument("--who", required=True)
@@ -775,13 +799,13 @@ def main(argv=None):
     s.set_defaults(fn=cmd_note_merge)
 
     s = sub.add_parser("move-in", help="Move the old timeline's working sections in, word for word: next actions, standing items and the theory bank onto the workbench, strategy by front into the fronts, held vs not held into evidence wanted.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--who", required=True)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_move_in)
 
     s = sub.add_parser("review", help="The workbench review: front by front, what's new in the record, what's stalled, what has no next move, what's not on a front, likely duplicates.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--stalled-days", type=int, default=21, help="How long without a change counts as stalled (default 21 days).")
     s.add_argument("--limit", type=int, default=10, help="How many of each to list (the counts are always whole).")
     s.add_argument("--memories", action="store_true", help="Also list open memories (left out unless asked).")
@@ -790,11 +814,11 @@ def main(argv=None):
 
     from .fronts import STATES as FRONT_STATES
     s = sub.add_parser("fronts", help="The strategy lane: the top of the lane, then each front.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.set_defaults(fn=cmd_fronts)
 
     s = sub.add_parser("front-add", help="Open a front (or, with --top, add an entry at the top of the lane).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--title", required=True)
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--position", help="Where it stands now.")
@@ -809,7 +833,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_front_add)
 
     s = sub.add_parser("front-edit", help="Change a front: its position, aim, what would win or lose it, or state. Adds a version; every earlier one is kept.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("front_id")
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True)
@@ -825,7 +849,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_front_edit)
 
     s = sub.add_parser("hang", help="Hang notes, evidence-wanted items and drafts on a front (facts and pages become what it rests on).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("front_id")
     s.add_argument("ids", nargs="+")
     s.add_argument("--who", required=True)
@@ -833,12 +857,12 @@ def main(argv=None):
 
     from .evidence import STATES as EV_STATES
     s = sub.add_parser("evidence", help="The evidence-wanted list (what's still to come in, by default).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--state", default="live", choices=("live", "all") + EV_STATES)
     s.set_defaults(fn=cmd_evidence)
 
     s = sub.add_parser("evidence-add", help="Put an item on the evidence-wanted list.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--title", required=True)
     s.add_argument("--body", default=None)
     s.add_argument("--state", default="not held", choices=EV_STATES)
@@ -849,7 +873,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_evidence_add)
 
     s = sub.add_parser("evidence-edit", help="Change an evidence-wanted item: its state, where it's coming from, or what settles it.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("item_id")
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True)
@@ -863,13 +887,13 @@ def main(argv=None):
 
     from .drafts import KINDS as DRAFT_KINDS, STATUSES as DRAFT_STATUSES
     s = sub.add_parser("drafts", help="Drafts and filings: every motion, letter, stipulation, pleading and discovery set.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--status", choices=DRAFT_STATUSES)
     s.add_argument("--front", default=None)
     s.set_defaults(fn=cmd_drafts)
 
     s = sub.add_parser("draft-add", help="Record a new draft or filing, with its first file (copied into the case folder if it's outside it).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--title", required=True)
     s.add_argument("--kind", default="not sorted", choices=DRAFT_KINDS)
     s.add_argument("--status", default="draft", choices=DRAFT_STATUSES)
@@ -881,7 +905,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_draft_add)
 
     s = sub.add_parser("draft-file", help="Record a new version of a draft as a new file (copied into the case folder if it's outside it).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("draft_id")
     s.add_argument("--file", required=True)
     s.add_argument("--label", default=None)
@@ -892,7 +916,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_draft_file)
 
     s = sub.add_parser("draft-edit", help="Change a draft: its status (sent, served, filed; put the date in --why), kind, front, title, or which file it's about.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("draft_id")
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True)
@@ -909,18 +933,18 @@ def main(argv=None):
     s.set_defaults(fn=cmd_drafts_plan)
 
     s = sub.add_parser("tray", help="The intake tray: new documents waiting to be taken in, and intakes in progress.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.set_defaults(fn=cmd_tray)
 
     s = sub.add_parser("intake-add", help="Put one new file in the tray. A file from outside the case folder is copied into its Inbox, never over anything.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--file", required=True)
     s.add_argument("--source", default=None, help="Where it came from, e.g. 'emailed by opposing counsel 10 Nov 2026'.")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_add)
 
     s = sub.add_parser("arrive", help="Put anything that has arrived in the tray as a PDF: an email (.eml) and its attachments, a web page, a text or data file, a recording with its transcript. The original is kept.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--file", required=True)
     s.add_argument("--source", default=None, help="Where it came from.")
     s.add_argument("--transcript", default=None, help="For a recording: a text file of its words.")
@@ -929,18 +953,18 @@ def main(argv=None):
     s.set_defaults(fn=cmd_arrive)
 
     s = sub.add_parser("intake-start", help="Start taking in a document from the tray: what it really is, and a stamp for each page.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("doc_id")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_start)
 
     s = sub.add_parser("intake-status", help="Where an intake stands, page by page, with its check lines.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("doc_id")
     s.set_defaults(fn=cmd_intake_status)
 
     s = sub.add_parser("mark-read", help="A person's own reading of a contested mark, from its close-up (the second reading of a load-bearing mark).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("stamp")
     s.add_argument("--reading", required=True)
     s.add_argument("--who", required=True)
@@ -949,12 +973,12 @@ def main(argv=None):
     s.set_defaults(fn=cmd_mark_read)
 
     s = sub.add_parser("mark-candidates", help="The third source: pages elsewhere in the record whose looks record the same kind of mark as a contested one.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("stamp")
     s.set_defaults(fn=cmd_mark_candidates)
 
     s = sub.add_parser("mark-compare", help="The third source: measure a contested mark against another instance of it (ink boxes, shapes, ink counts, best overlap).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("stamp", help="The page with the contested mark.")
     s.add_argument("--with", dest="other", required=True, help="The page with the other instance.")
     s.add_argument("--box", default=None, help="The other mark's box: left,top,right,bottom as shares of the page (leave out to see the page small first).")
@@ -962,27 +986,27 @@ def main(argv=None):
     s.set_defaults(fn=cmd_mark_compare)
 
     s = sub.add_parser("intake-done", help="Finish taking in a document once every page is done: it joins the record, and what it may bear on is listed.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("doc_id")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_done)
 
     s = sub.add_parser("drafts-seed", help="Record drafts from a plan made by drafts-plan and filled in by a person. All or nothing.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--plan", required=True)
     s.add_argument("--who", required=True)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_drafts_seed)
 
     s = sub.add_parser("notes-from-legacy", help="Move the old timeline's next actions, standing items and theory bank onto the workbench, word for word (move-in does this and the lanes).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--who", required=True)
     s.add_argument("--section", action="append", help="Only this kept section (e.g. part-4-4e). Repeat as needed. Default: every next-actions, standing and theory section. Strategy by front and the held vs not-held ledger move into their lanes with move-in.")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_notes_from_legacy)
 
     s = sub.add_parser("settle", help="A person settles their own account from a memory or observation note. It goes into the record, kept as written.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("note_id")
     s.add_argument("--who", required=True, help="The person settling it.")
     s.add_argument("--given-by", default=None, help="Whose account it is, if not the person settling it.")
@@ -994,7 +1018,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_settle)
 
     s = sub.add_parser("progress", help="What's moved since the last progress update: what entered the record, what's waiting, which fronts moved, what's new or stalled, and the clocks coming up. Moves the bookmark to now.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--who", default="", help="Who it's given to (signs the bookmark).")
     s.add_argument("--no-mark", action="store_true", help="Look without moving the bookmark.")
     s.add_argument("--clock-days", type=int, default=21)
@@ -1004,39 +1028,39 @@ def main(argv=None):
     s.set_defaults(fn=cmd_progress)
 
     s = sub.add_parser("register", help="The open register and its footer: arrivals, unsent drafts, live defects, the next clock, and what's with you.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--clock-days", type=int, default=14)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_register)
 
     s = sub.add_parser("clocks", help="The clocks as written; with --within N, those falling due in the next N days, in both time zones.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--within", type=int, default=None)
     s.set_defaults(fn=cmd_clocks)
 
     s = sub.add_parser("setting", help="See or change a case setting. notes_filing: 'file and tell' (the AI files notes and tells you) or 'ask first'.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--name", required=True)
     s.add_argument("--value", default=None)
     s.add_argument("--who", default="")
     s.set_defaults(fn=cmd_setting)
 
     s = sub.add_parser("proposals", help="List proposals: facts, clocks, letters and contradictions waiting for a tick (or decided).")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--status", default="pending", choices=["pending", "accepted", "rejected"])
     s.add_argument("--kind", default=None, choices=["fact", "clock", "letter", "contradiction"])
     s.set_defaults(fn=cmd_proposals)
 
     for name, accept in (("accept", True), ("reject", False)):
         s = sub.add_parser(name, help=f"{name.title()} a proposal (a person's tick).")
-        s.add_argument("--db", required=True)
-        s.add_argument("proposal_id")
+        _db_arg(s)
+        s.add_argument("proposal_id", nargs="+", help="One proposal, or several: all are decided, or none.")
         s.add_argument("--who", required=True, help="The person making the decision.")
         s.add_argument("--note", default="")
         s.set_defaults(fn=lambda a, accept=accept: cmd_decide(a, accept))
 
     s = sub.add_parser("plug", help="Run the plug so an AI can work the case.")
-    s.add_argument("--db", required=True)
+    _db_arg(s)
     s.add_argument("--transport", default="stdio", choices=["stdio", "streamable-http"])
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8765)

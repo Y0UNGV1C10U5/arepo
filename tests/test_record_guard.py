@@ -24,7 +24,9 @@ def world(tmp_path):
     (profile / "agent-hooks").mkdir(parents=True)
     (profile / "skills" / "intake").mkdir(parents=True)
     (profile / "workspace").mkdir()
-    (profile / "config.yaml").write_text("model:\n  default: x\napprovals:\n  mode: smart\n  cron_mode: deny\n", encoding="utf-8")
+    (profile / "config.yaml").write_text(
+        "model:\n  default: x\napprovals:\n  mode: smart\n  cron_mode: deny\n"
+        f"mcp_servers:\n  arepo:\n    command: arepo\n    args: [plug, --db, {json.dumps(str(case / 'CASE.db'))}]\n", encoding="utf-8")
     (profile / "SOUL.md").write_text("rules", encoding="utf-8")
     settings = tmp_path / "guard.json"
     settings.write_text(json.dumps({
@@ -69,7 +71,7 @@ def test_a_tick_asks_first_one_exact_command_at_a_time(world):
     for cmd in (f'arepo accept P12 --by Andy --db "{case}/CASE.db"',
                 f'/home/x/APPS/arepo/.venv/bin/arepo settle ST3 --db "{case}/CASE.db"',
                 "cd /tmp && sudo -u me arepo item-close OI2",
-                "python3 -m arepo.cli migrate --db x.db",
+                f'python3 -m arepo.cli migrate --db "{case}/CASE.db"',
                 "bash -c 'arepo mark-read HILL000123 --reading Smith'",
                 "echo y | arepo drafts-seed plan.csv"):
         a = ask("terminal", {"command": cmd})
@@ -89,7 +91,7 @@ def test_a_tick_is_refused_when_nobody_would_be_asked(world):
     ask = world["ask"]
     assert action(ask("terminal", {"command": "arepo accept P1"}, env={"HERMES_YOLO_MODE": "1"})) == "block"
     cfg = world["profile"] / "config.yaml"
-    cfg.write_text("approvals:\n  mode: off\n", encoding="utf-8")
+    cfg.write_text(cfg.read_text(encoding="utf-8").replace("mode: smart", "mode: off"), encoding="utf-8")
     a = ask("terminal", {"command": "arepo reject P1"})
     assert action(a) == "block" and "approvals are switched off" in a["message"]
     assert action(ask("terminal", {"command": "ls"})) == "go"
@@ -369,6 +371,55 @@ def test_python_writes_are_judged_by_where_they_land(world):
     assert code(f"import fitz\ndoc = fitz.open({C + '/letter.pdf'!r})\ndoc.saveIncr()") == "block"
     assert code(f"from pypdf import PdfWriter\nw = PdfWriter()\nw.write({C + '/letter.pdf'!r})") == "block"
     assert code("p = '/tmp/a'\np = p + p\np = p + p\nopen(p, 'w').write('x')") == "go"          # names that refer to themselves
+
+
+def test_a_tick_goes_only_into_the_record_the_plug_reads(world):
+    """Two databases can sit side by side in a case folder (a rebuild beside the one it replaced). A tick, a
+    migration or any other change goes only into the one the plug reads, however the command names it."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    (case / "OLD.db").write_bytes(b"")
+    plug = str(case / "CASE.db")
+
+    def card(cmd, session="s1"):
+        a = ask("terminal", {"command": cmd}, session=session)
+        assert action(a) == "approve", (cmd, a)
+
+    def refused(cmd, *words, session="s1"):
+        a = ask("terminal", {"command": cmd}, session=session)
+        assert action(a) == "block", (cmd, a)
+        for w in words:
+            assert w in a["message"], (cmd, a["message"])
+
+    card(f'arepo accept P1 --who Andy --db "{plug}"')
+    card("arepo accept P1 --who Andy --db CASE.db", session="fresh")     # a bare name from a folder it can't see
+    refused("arepo accept P1 --who Andy --db OLD.db", "OLD.db", "CASE.db", session="fresh2")
+    card(f'cd "{case}" && arepo accept P1 P2 --who Andy --db CASE.db')
+    card("arepo accept P1 --who Andy")              # no AREPO_DB anywhere: arepo stops by itself and asks which
+    refused(f'arepo accept P1 --who Andy --db "{case}/OLD.db"', "OLD.db", "CASE.db")
+    refused(f'cd "{case}" && arepo accept P1 --who Andy --db=OLD.db', "OLD.db")
+    refused("arepo migrate --db OLD.db", "OLD.db")   # what an old database tells the AI to run
+    refused(f'python3 -m arepo reject P1 --who Andy --db "{case}/OLD.db"', "OLD.db")
+    refused(f'AREPO_DB="{case}/OLD.db" arepo accept P1 --who Andy', "AREPO_DB")
+    refused("export AREPO_DB=/tmp/other.db", "AREPO_DB")
+    refused("""python3 -c "import os; os.environ['AREPO_DB'] = 'x'" """, "AREPO_DB")
+    assert action(ask("execute_code", {"code": "import os\nos.environ['AREPO_DB'] = '/tmp/x.db'"})) == "block"
+    assert action(ask("terminal", {"command": "echo $AREPO_DB"})) == "go"
+    assert action(ask("terminal", {"command": f'arepo check --db "{case}/OLD.db"'})) == "go"     # reading is fine
+    assert action(ask("terminal", {"command": f'arepo open F1 --db "{case}/OLD.db"'})) == "go"
+    # The box: arepo opens AREPO_DB when no --db is given, so the profile's two settings must agree.
+    cfg = profile / "config.yaml"
+    base = cfg.read_text(encoding="utf-8")
+    cfg.write_text(base + f"terminal:\n  backend: docker\n  docker_env:\n    AREPO_DB: {json.dumps(plug)}\n", encoding="utf-8")
+    card("arepo accept P1 --who Andy")
+    cfg.write_text(base + f"terminal:\n  backend: docker\n  docker_env:\n    AREPO_DB: {json.dumps(str(case / 'OLD.db'))}\n",
+                   encoding="utf-8")
+    refused("arepo accept P1 --who Andy", "box's arepo would open OLD.db", "build session")
+    card(f'arepo accept P1 --who Andy --db "{plug}"')      # naming the plug's own record still works
+    assert action(ask("terminal", {"command": "arepo search heater"})) == "go"
+    # Without the plug in the profile the guard can't tell which record is live, so no tick goes through.
+    cfg.write_text("model:\n  default: x\napprovals:\n  mode: smart\n", encoding="utf-8")
+    refused(f'arepo accept P1 --who Andy --db "{plug}"', "can't tell which record")
+    assert action(ask("terminal", {"command": f'arepo check --db "{plug}"'})) == "go"
 
 
 def test_every_ask_and_refusal_is_logged(world):

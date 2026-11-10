@@ -13,6 +13,7 @@ What it holds, in plain English:
      the record, Arepo's own code run directly, or a case database opened outside Arepo, asks the
      person first, one exact command at a time. With approvals switched off, or Hermes started
      with --yolo, those are refused instead, so nothing reaches the record without the person.
+     A tick goes only into the record the profile's plug reads, never into another database.
   2. Nothing in a case folder is deleted, moved or overwritten. New work goes into new files.
   3. Email goes out only from the person. Sending, replying and forwarding are refused; drafts are fine.
   4. A paper behind the Valuation lock opens only when the person says so.
@@ -133,6 +134,12 @@ class Settings:
                     return True
         return False
 
+    def records(self) -> tuple[str | None, str | None]:
+        """The case database the profile's Arepo plug reads (config.yaml: mcp_servers → arepo → --db), and
+        the one Arepo's command line opens by itself in the terminal's box (terminal → docker_env →
+        AREPO_DB). Read afresh each time: it's only asked for a tick, and the profile may have moved on."""
+        return _records(self.profile_dir)
+
     def is_case_db(self, path: str) -> bool:
         return path in self.case_dbs or (path.lower().endswith((".db", ".sqlite", ".sqlite3")) and self.in_case(path))
 
@@ -157,6 +164,32 @@ class Settings:
 
 def _real(p: str) -> str:
     return os.path.realpath(os.path.expanduser(p))
+
+
+def _db_flag(words: list[str]) -> str | None:
+    """The database a command names with --db (or --db=), if it names one."""
+    for i, w in enumerate(words):
+        if w == "--db" and i + 1 < len(words):
+            return words[i + 1]
+        if w.startswith("--db="):
+            return w[len("--db="):]
+    return None
+
+
+def _records(profile_dir: str | None) -> tuple[str | None, str | None]:
+    """See Settings.records. (None, None) when the profile's config can't be read, so ticks are refused."""
+    if not profile_dir:
+        return None, None
+    try:
+        import yaml     # Hermes's own settings reader; config.yaml is written by Hermes and may wrap long lines
+        cfg = yaml.safe_load(Path(profile_dir, "config.yaml").read_text(encoding="utf-8")) or {}
+        plug = ((cfg.get("mcp_servers") or {}).get("arepo") or {}).get("args") or []
+        env = (cfg.get("terminal") or {}).get("docker_env") or {}
+    except Exception:
+        return None, None
+    db = _db_flag([str(a) for a in plug]) if isinstance(plug, list) else None
+    box = env.get("AREPO_DB") if isinstance(env, dict) else None
+    return (_real(db) if db else None), (_real(str(box)) if box else None)
 
 
 def _under(path: str, root: str) -> bool:
@@ -239,6 +272,8 @@ class Shell:
             self.blocks.append("The AI can't start a Hermes run that answers its own approvals (-z or --yolo).")
         if PANERELAY.search(flat):
             self.asks.append(_PANERELAY)
+        if AREPO_DB_SET.search(flat):
+            self.blocks.append(_AREPO_DB_SET)
         word = self.s.locked_word(flat)
         if word:
             self.asks.append(_locked(word))
@@ -284,9 +319,14 @@ class Shell:
             self.run(" ".join(args), depth + 1)
             return
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
-            sub = _subcommand(args if prog == "arepo" else args[args.index("-m") + 2:])
+            rest = args if prog == "arepo" else args[args.index("-m") + 2:]
+            sub = _subcommand(rest)
             if sub in TICKS:
-                self.asks.append(_tick(sub))
+                other = self._other_record(rest)
+                if other:
+                    self.blocks.append(other)
+                else:
+                    self.asks.append(_tick(sub))
             return
         if prog.startswith("python") and "-c" in args and depth < 3:
             i = args.index("-c")
@@ -401,12 +441,42 @@ class Shell:
         elif os.path.exists(p):
             self.blocks.append(_KEEP)
 
+    def _other_record(self, args: list[str]) -> str | None:
+        """A command that changes a record runs only on the record the plug reads. Why not, or None."""
+        plug, box = self.s.records()
+        if plug is None:
+            return _NO_PLUG
+        named = _db_flag(args)
+        if named is not None:
+            target = self.path(named)
+            if target is None:      # a bare name, from a folder the guard can't see: it must be the plug's file
+                target = plug if os.path.basename(named) == os.path.basename(plug) else named
+        else:
+            target = box or (_real(os.environ["AREPO_DB"]) if os.environ.get("AREPO_DB") else None)
+            if target is None:
+                return None         # arepo stops by itself and asks which database
+            if target != plug:
+                return (f"The box's arepo would open {os.path.basename(target)}, but the record Hermes reads is "
+                        f"{os.path.basename(plug)}. No tick can go through until the profile is fixed: tell Andy "
+                        "it needs a build session.")
+        if target != plug:
+            return (f"This would change {os.path.basename(named)}, but the record Hermes reads is "
+                    f"{os.path.basename(plug)}. A tick goes only into that record: leave --db out (the box's "
+                    "arepo opens it) or name that file. Anything done to another database is a build-session job.")
+        return None
+
     def _overwrite_dir(self, word: str, how: str) -> None:
         p = self.path(word)
         if p and self.s.in_case(p):
             self.asks.append(f"This unpacks into the case folder ({how}) and may save over files already there. "
                              "Deny, and tell Hermes to unpack into a new folder.")
 
+
+_NO_PLUG = ("The guard can't tell which record the plug reads (the profile's config.yaml: mcp_servers → arepo → "
+            "--db), so no tick can go through. Tell Andy it needs a build session.")
+AREPO_DB_SET = re.compile(r"\bAREPO_DB['\"]?\s*\]?\s*\+?=(?!=)|['\"]AREPO_DB['\"]\s*:|\b(putenv|setdefault)\(\s*['\"]AREPO_DB")
+_AREPO_DB_SET = ("Which database arepo opens is set by the profile (the box's AREPO_DB); a command can't point "
+                 "it anywhere else. Leave AREPO_DB alone.")
 
 _KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your work as a new file "
          "(a new name, or a new version in the drafts lane) instead.")
@@ -814,6 +884,8 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
     flat = _flatten_home(code, s.home)
     if MAIL_PY.search(flat):
         blocks.append("Email goes out only from Andy: save it as a draft instead. Sending is blocked.")
+    if AREPO_DB_SET.search(flat):
+        blocks.append(_AREPO_DB_SET)
     if re.search(r"^\s*(import\s+arepo|from\s+arepo\b)", flat, re.M) or re.search(r"\b__import__\(\s*['\"]arepo", flat):
         asks.append(_AREPO_CODE)
     names_case = s.names_case(flat)

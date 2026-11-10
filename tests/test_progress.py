@@ -61,7 +61,10 @@ def test_progress_reports_what_moved_since_last_time_and_moves_the_bookmark(lane
     con = connect(db)
     move_in(con, who="Andy")
     first = pg.progress(con, who="Andy")
-    assert first["since"] == get_meta(con, "imported_at")
+    # Before the first update it starts at the import's log entry (written as the import ends, so it can be a second or
+    # more after imported_at, which is when the import began).
+    assert first["since"] == con.execute("SELECT at FROM audit WHERE action = 'import' ORDER BY seq LIMIT 1").fetchone()[0]
+    assert first["since"] >= get_meta(con, "imported_at")
     assert first["workbench"]["new_notes"]["count"] > 0          # everything the move-in filed
     assert json.loads(get_meta(con, pg.BOOKMARK))["by"] == "Andy"
     again = pg.progress(con, who="Andy")
