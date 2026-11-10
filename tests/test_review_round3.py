@@ -231,9 +231,9 @@ def test_recorded_draft_files_raise_no_false_alarms(lanes_db):
     text, blocking, _ = run_check(con)
     assert blocking == 0, text                                        # an arrow in a name doesn't make it a zip
     open(p, "w").write("Dear manager, edited in place.")
-    with pytest.raises(ArepoError, match="already recorded as"):
-        dr.add_draft_file(con, did, file_path=p, who="Andy", why="edited")       # a new version is a new file
-    open(p, "w").write("Dear manager.")                               # put back as it was recorded
+    assert run_check(con)[1] == 0                                     # the record holds its own copy: editing the working file loses nothing
+    second = dr.add_draft_file(con, did, file_path=p, who="Andy", why="edited")  # since 10 Nov 2026 the edited file is simply the next version
+    assert second["file_no"] == 2 and second["file"] != dr.open_draft(con, did)["files"][0]["file_path"]
     con.close()
     moved = folder + " moved"
     shutil.move(folder, moved)

@@ -518,6 +518,12 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                f" · received not looked at {received} · open items {n_items} · working notes {n_notes}"
                f" · fronts {n_fronts} · evidence still to come {reported['evidence_still_to_come']} · drafts {reported['drafts']}"
                + (f" · files checked {len(held)}" if files else " · files not checked"))
+    last = con.execute("SELECT seq, at, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    if last:
+        reported["log_fingerprint"] = {"entry": last[0], "at": last[1], "hash": last[2]}
+        say("")
+        say(f"The log's latest fingerprint: {last[2]} (entry {last[0]}, {last[1]}). Keep a copy of this line somewhere else: "
+            "if anyone ever rebuilt the log to hide a change, it would no longer match.")
     say("")
     say(summary)
     summ = {"facts": n_facts, "pages": n_pages, "documents": n_docs, "bank": n_bank, "page_reviews": n_rev,

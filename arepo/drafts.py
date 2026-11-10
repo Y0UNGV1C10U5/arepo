@@ -159,26 +159,36 @@ def take_back(copies: list) -> None:
     copies.clear()
 
 
+def _own_folder(draft_id: str, kept: str) -> bool:
+    """Is this place already one of the draft's own kept copies ('Drafts and filings/DR3 …/…')?"""
+    parts = kept.split("/")
+    return len(parts) >= 3 and parts[0] == FOLDER and parts[1].startswith(f"{draft_id} ")
+
+
 def _record_file(con, draft_id, title, src, who, label, note, allow_outside, copies):
     real, kept = locate(con, src, allow_outside)
     sha = sha256_file(real)
     same = con.execute("SELECT file_no FROM draft_files WHERE draft_id = ? AND sha256 = ?", (draft_id, sha)).fetchone()
     if same:
         raise ArepoError(f"That exact file is already recorded as file {same[0]} of {draft_id}. Nothing was added.")
-    if kept is not None:
+    source = kept
+    if kept is not None and _own_folder(draft_id, kept):
         was = _recorded_at(con, kept)
         if was:
             raise ArepoError(f"{kept} is already recorded as {was[0]} file {was[1]}. A new version is a new file: save it under a new name "
                              "(with v2 in it, say) and record that one. If the recorded one was saved over, put it back from a backup.")
-    copied = kept is None
-    if copied:
+        copied = False
+    else:
+        # Every recorded version is kept as its own copy in 'Drafts and filings', so editing or saving over the working file
+        # can never lose a version the record holds (Andy, 10 November 2026). The working file stays where it is.
         kept = _copy_in(con, draft_id, title, real, sha, copies)
+        copied = True
     file_no = 1 + (con.execute("SELECT max(file_no) FROM draft_files WHERE draft_id = ?", (draft_id,)).fetchone()[0] or 0)
     con.execute("INSERT INTO draft_files(draft_id, file_no, label, file_path, sha256, bytes, added_at, added_by, note) VALUES (?,?,?,?,?,?,?,?,?)",
                 (draft_id, file_no, clean(label), kept, sha, os.path.getsize(real), now(), who, clean(note)))
     row = con.execute("SELECT * FROM draft_files WHERE draft_id = ? AND file_no = ?", (draft_id, file_no)).fetchone()
     audit(con, who, "draft-file", draft_id, {"file_no": file_no, "file_sha256": sha, "sha256": lanes.file_sha(row),
-                                             "stamp": lanes.file_stamp(row), "copied_in": copied})
+                                             "stamp": lanes.file_stamp(row), "copied_in": copied, "from": source})
     return file_no, kept
 
 

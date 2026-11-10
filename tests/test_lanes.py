@@ -176,7 +176,7 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
     open(v1, "w").write("Dear manager, version one.")
     res = dr.add_draft(con, title="Letter to the manager", kind="letter", who="Andy", file_path=v1, label="v1")
     did = res["draft_id"]
-    assert res["file"] == "Drafts/letter v1.txt"                     # already in the case folder: recorded where it is, by its place there
+    assert res["file"] == f"{dr.FOLDER}/{did} Letter to the manager/letter v1.txt"   # kept as its own copy; the working file stays put
     outside = tmp_path / "elsewhere" / "letter v1.txt"
     outside.parent.mkdir()
     outside.write_text("Dear manager, version two.")
@@ -186,7 +186,7 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
     assert out["file"].startswith(f"{dr.FOLDER}/{did} Letter to the manager/") and out["file_no"] == 2
     outside.write_text("Dear manager, version three.")               # same name again: copied beside it, never over it
     third = dr.add_draft_file(con, did, file_path=str(outside), who="Andy", why="final", label="v3", allow_outside=True)
-    assert third["file"].endswith("letter v1 (2).txt") and open(dr.on_disk(con, out["file"])).read() == "Dear manager, version two."
+    assert third["file"].endswith("letter v1 (3).txt") and open(dr.on_disk(con, out["file"])).read() == "Dear manager, version two."
     with pytest.raises(ArepoError, match="already recorded"):
         dr.add_draft_file(con, did, file_path=third["file"], who="Andy", why="again")
     with pytest.raises(ArepoError, match="isn't a front"):
@@ -205,6 +205,25 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
     assert blocking == 1 and f"{did} file 2 (changed" in text and "A new version is a new file" in text
     os.remove(dr.on_disk(con, out["file"]))
     assert "missing" in run_check(con)[0] and run_check(con, files=False)[1] == 0
+
+
+def test_editing_the_working_file_never_loses_a_recorded_version(lanes_db):
+    con = connect(lanes_db)
+    work = os.path.join(dr.case_folder(con), "Drafts", "reply.txt")
+    os.makedirs(os.path.dirname(work), exist_ok=True)
+    open(work, "w").write("First go.")
+    did = dr.add_draft(con, title="Reply", kind="letter", who="Andy", file_path=work, label="v1")["draft_id"]
+    open(work, "w").write("Second go, saved over the first.")
+    assert _blocking(con) == 0                                         # the recorded copy is untouched
+    second = dr.add_draft_file(con, did, file_path=work, who="Andy", why="edited", label="v2")
+    files = dr.open_draft(con, did)["files"]
+    assert [open(f["on_disk"]).read() for f in files] == ["First go.", "Second go, saved over the first."] and second["file_no"] == 2
+    assert all(f["file_path"].startswith(f"{dr.FOLDER}/{did} Reply/") for f in files)
+    with pytest.raises(ArepoError, match="already recorded as file 2"):
+        dr.add_draft_file(con, did, file_path=work, who="Andy", why="again")    # the same words again: nothing added
+    text, _, summ = run_check(con, files=False)                        # the check ends with the log's fingerprint
+    last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    assert f"The log's latest fingerprint: {last[1]} (entry {last[0]}," in text and summ["log_fingerprint"]["hash"] == last[1]
 
 
 def test_drafts_are_seeded_from_a_plan_a_person_fills_in(lanes_db, tmp_path):
