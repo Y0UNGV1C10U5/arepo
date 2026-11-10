@@ -71,6 +71,38 @@ def _target_summary(con, kind, target_id):
     return None
 
 
+def source_card(con: sqlite3.Connection, doc_id: str) -> dict:
+    """Where a document's original is and whether it's the same file: what Gate 2 asks before the first claim about it.
+    held: 'held, the same file' (its fingerprint matches), 'held, but the file has changed' (it doesn't), 'located by name
+    only, not confirmed', or 'not held on this computer'."""
+    import os
+    from .db import held_file_sha
+    d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if not d:
+        return {"doc_id": doc_id, "held": "no such document in the record"}
+    want = d["held_sha256"] or d["sha256"]
+    now_sha = held_file_sha(d["held_at"]) if d["held_at"] else None
+    if not d["held_at"] or now_sha is None:
+        held = "not held on this computer"
+    elif want and now_sha != want:
+        held = "held, but the file has changed since it was located"
+    elif (d["held_how"] or "").startswith("name"):
+        held = "located by name only, not confirmed"
+    else:
+        held = "held, the same file"
+    ext = os.path.splitext(d["file_name"] or "")[1].lstrip(".").lower() or None
+    return {"doc_id": d["doc_id"], "file": d["file_name"], "held": held, "held_at": d["held_at"] if now_sha else None,
+            "file_type": d["container_type"] or ext, "pages": d["page_total"], "fingerprint": (d["sha256"] or "")[:16] or None}
+
+
+def _cards_for(con, doc_ids, limit: int = 10) -> dict:
+    ids = list(dict.fromkeys(i for i in doc_ids if i))
+    out = {"documents": [source_card(con, i) for i in ids[:limit]]}
+    if len(ids) > limit:
+        out["more"] = f"{len(ids) - limit} more documents not shown"
+    return out
+
+
 def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
     f = con.execute("SELECT * FROM facts WHERE fact_id = ?", (fact_id,)).fetchone()
     if not f:
@@ -81,6 +113,19 @@ def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
         out["sources"].append({"as_written": s["ref_text"], "kind": s["ref_kind"], "resolves": bool(s["resolved"]),
                                "target": _target_summary(con, s["ref_kind"], s["target_id"]) if s["resolved"] else None,
                                "wanted": None if s["resolved"] else s["target_id"]})
+    docs = []
+    for s_ in out["sources"]:
+        t = s_["target"] or {}
+        if t.get("open_with") == "open_page":
+            r = con.execute("SELECT doc_id FROM pages WHERE stamp = ?", (t["id"],)).fetchone()
+            docs += [r[0]] if r else []
+        elif t.get("open_with") == "open_bank":
+            docs += [r[0] for r in con.execute("SELECT DISTINCT doc_id FROM pages WHERE bank_id = ?", (t["id"],))]
+    out["source_cards"] = {**_cards_for(con, docs),
+                           "how_read": "The fact's words are the record's; each source is opened with its own tool. A source "
+                                       "card says where the original is and whether it's the same file."}
+    if not out["sources"]:
+        out["source_cards"]["note"] = "This fact cites nothing in the record."
     if f["status"] == "imported":
         out["note"] = IMPORTED_NOTE
     return out
@@ -108,6 +153,9 @@ def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_ch
     out["inside"] = [{"id": r["bank_id"], "kind": r["kind"], "title": r["title"]}
                      for r in con.execute("SELECT bank_id, kind, title FROM bank WHERE parent_id = ? ORDER BY line_start", (bank_id,))]
     out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? ORDER BY stamp", (bank_id,))]
+    out["how_read"] = ("machine-read (OCR): a finding aid, not the page's exact words" if b["grade"] == "machine-read"
+                       else "word for word, as banked from the old appendix")
+    out["source_cards"] = _cards_for(con, [r[0] for r in con.execute("SELECT DISTINCT doc_id FROM pages WHERE bank_id = ?", (bank_id,))])
     return out
 
 
@@ -128,7 +176,8 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
         raise ArepoError(f"I can't find the page '{ref}'. Use its stamp (like HILL000123), or the file name and page number ('file.pdf page 3').")
     d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (p["doc_id"],)).fetchone()
     out = {"stamp": p["stamp"], "page_id": p["page_id"], "document": d["file_name"], "doc_id": d["doc_id"],
-           "page": p["page_num"], "of": d["page_total"], "document_sha256": d["sha256"], "legacy_ref": p["legacy_ref"]}
+           "page": p["page_num"], "of": d["page_total"], "document_sha256": d["sha256"], "legacy_ref": p["legacy_ref"],
+           "source_card": source_card(con, d["doc_id"])}
     out["looks"] = []
     for r in con.execute("SELECT * FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)):
         out["looks"].append({k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
@@ -146,7 +195,13 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
             out["also_banked_in"] = [entry(i) for i in ids[1:]]
         if out["words_banked_in"] and out["words_banked_in"]["grade"] == "machine-read":
             out["note"] = "This page's words here are machine-read (OCR): a finding aid. Look at the page itself before relying on the exact words."
-    else:
+    looks = out["looks"]
+    out["how_read"] = {"looks": len(looks), "eyes_on": sum(1 for x in looks if x.get("eyes_on_date")),
+                       "made_at_intake_here": con.execute("SELECT count(*) FROM page_reviews WHERE page_id = ? AND intake_doc IS NOT NULL",
+                                                          (p["page_id"],)).fetchone()[0],
+                       "note": ("Looks carried over from the old record are kept as they were made; a look made at intake here is "
+                                "counted apart. Where looks disagree, each says so.")}
+    if not ids:
         kinds = {r["bank_ref_kind"] for r in con.execute("SELECT bank_ref_kind FROM page_reviews WHERE page_id = ?", (p["page_id"],))}
         out["words_banked_in"] = None
         out["note"] = ("This page's words are in an outside OCR bank that isn't loaded into this record yet."

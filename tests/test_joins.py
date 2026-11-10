@@ -217,3 +217,30 @@ def test_the_plug_opens_by_number_finds_ids_and_records_channel_reads(sample_db)
     assert gm["channel"] == "Gmail" and gm["by"] == "Hermes" and gm["last_read"]
     one = _call(srv, "session_start", given_to="Andy", mark=False)["result"]
     assert "order" in one["brief"] and "fronts" in one["brief"]
+
+
+def test_every_document_read_carries_a_source_card(sample_db, tmp_path):
+    """Gate 2 asks where the original is, what kind of file it is and how its words were read before the first claim about
+    it. The reads now say so themselves (the outside review's H11)."""
+    import hashlib
+    db, _ = sample_db
+    con = connect(db)
+    page = con.execute("SELECT stamp, doc_id FROM pages ORDER BY stamp LIMIT 1").fetchone()
+    card = record.open_page(con, page["stamp"])["source_card"]
+    assert card["doc_id"] == page["doc_id"] and card["held"] in ("not held on this computer", "held, the same file")
+    f = tmp_path / "original.pdf"
+    f.write_bytes(b"%PDF made up")
+    sha = hashlib.sha256(f.read_bytes()).hexdigest()
+    con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = 'fingerprint' WHERE doc_id = ?", (str(f), sha, page["doc_id"]))
+    assert record.source_card(con, page["doc_id"])["held"] == "held, the same file"
+    f.write_bytes(b"%PDF made up, then changed")
+    assert record.source_card(con, page["doc_id"])["held"] == "held, but the file has changed since it was located"
+    f.unlink()
+    assert record.source_card(con, page["doc_id"])["held"] == "not held on this computer"
+    assert "how_read" in record.open_page(con, page["stamp"])
+    fact = con.execute("SELECT fact_id FROM facts ORDER BY fact_id LIMIT 1").fetchone()[0]
+    assert "source_cards" in record.open_fact(con, fact)
+    bank = con.execute("SELECT bank_id FROM bank WHERE kind = 'section' LIMIT 1").fetchone()[0]
+    b = record.open_bank(con, bank)
+    assert b["how_read"].startswith(("word for word", "machine-read")) and "documents" in b["source_cards"]
+    con.rollback()
