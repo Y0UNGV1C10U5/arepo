@@ -47,8 +47,14 @@ STYLE = ("body{font-family:'DejaVu Sans','Liberation Sans',Arial,sans-serif;font
 
 
 # ------------------------------------------------------------------------------------------------ making the PDF
+# The page's own rule, which every browser keeps: no script runs and nothing is fetched (offline() has already taken
+# them out; this holds even if something got past it). Styles written in the page and pictures already here still work.
+NOTHING_FETCHED = "default-src 'none'; style-src 'unsafe-inline'; img-src data: file:; font-src data: file:"
+
+
 def _page(title: str, made: str, body: str) -> str:
-    return (f'<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title><style>{STYLE}</style></head>'
+    return (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{NOTHING_FETCHED}">'
+            f'<title>{html.escape(title)}</title><style>{STYLE}</style></head>'
             f'<body><div class="made">{made}</div>{body}</body></html>')
 
 
@@ -88,6 +94,21 @@ def _with_libreoffice(src: str, work: str) -> str:
     exe = shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
         return ""
+    if exe.startswith("/snap/"):
+        # A snap has its own /tmp and can't see this one: it works in its own folder in the home folder, and the PDF
+        # comes back here.
+        own = os.path.expanduser(f"~/snap/{os.path.basename(exe).split('.')[0]}/common")
+        try:
+            os.makedirs(own, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=own) as snap_work:
+                made = _libreoffice(exe, shutil.copy(src, snap_work), snap_work)
+                return shutil.copy(made, work) if made else ""
+        except OSError:
+            return ""
+    return _libreoffice(exe, src, work)
+
+
+def _libreoffice(exe: str, src: str, work: str) -> str:
     profile = os.path.join(work, "lo-profile")
     # Opened as a Writer document, not a web page: LibreOffice 7.4's web-page route leaves page 1 blank and drops the
     # first lines, which are the ones saying what the PDF was made from.
@@ -103,8 +124,10 @@ def _with_chrome(src: str, work: str) -> str:
     if not exe:
         return ""
     out = os.path.join(work, "chrome.pdf")
+    # No --blink-settings=scriptEnabled=false: Chrome 157 silently makes no PDF with it. The page's own rule
+    # (NOTHING_FETCHED) keeps every script from running instead.
     args = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--disable-component-update",
-            "--disable-sync", "--no-pdf-header-footer", "--blink-settings=scriptEnabled=false", f"--user-data-dir={os.path.join(work, 'chrome-profile')}",
+            "--disable-sync", "--no-pdf-header-footer", f"--user-data-dir={os.path.join(work, 'chrome-profile')}",
             f"--print-to-pdf={out}", "file://" + os.path.abspath(src)]
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         args.insert(1, "--no-sandbox")          # Chrome won't start as the administrator without it

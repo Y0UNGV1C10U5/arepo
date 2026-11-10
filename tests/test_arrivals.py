@@ -12,8 +12,9 @@ from arepo.arrivals import arrive, offline
 from arepo.check import run_check
 from arepo.db import ArepoError, connect, sha256_file
 
-pytestmark = pytest.mark.skipif(not (shutil.which("soffice") or shutil.which("wkhtmltopdf")) or not shutil.which("pdftotext"),
-                                reason="needs a program that makes PDFs (LibreOffice or wkhtmltopdf) and Poppler")
+MAKERS = ("soffice", "libreoffice", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "wkhtmltopdf")
+pytestmark = pytest.mark.skipif(not any(shutil.which(m) for m in MAKERS) or not shutil.which("pdftotext"),
+                                reason="needs a program that makes PDFs (LibreOffice, Chrome or wkhtmltopdf) and Poppler")
 
 
 def _png() -> bytes:
@@ -161,3 +162,33 @@ def test_a_pdf_that_lost_its_made_lines_is_not_kept(monkeypatch):
     monkeypatch.undo()
     data, by = arrivals.page_to_pdf(markup, "boiler.eml")
     assert by in ("LibreOffice", "Chrome", "wkhtmltopdf")
+
+
+@pytest.mark.skipif(not any(shutil.which(n) for n in MAKERS[2:6]), reason="needs Chrome")
+def test_chrome_makes_the_pdf_and_no_script_in_the_page_runs(monkeypatch):
+    """Chrome 157 makes no PDF at all when scripting is switched off from its command line, so the page carries its own
+    rule instead (no script runs, nothing is fetched). This page's script would rewrite its words if it ran."""
+    import subprocess as sp
+    import tempfile
+    from arepo import arrivals
+    exe = next(shutil.which(n) for n in MAKERS[2:6] if shutil.which(n))
+    with tempfile.TemporaryDirectory() as w:      # can Chrome print at all here? (in some sandboxes it hangs)
+        with open(os.path.join(w, "p.html"), "w") as f:
+            f.write("<p>x</p>")
+        try:
+            sp.run([exe, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={w}/prof", f"--print-to-pdf={w}/x.pdf",
+                    f"file://{w}/p.html"] + (["--no-sandbox"] if os.geteuid() == 0 else []), capture_output=True, timeout=20)
+        except sp.TimeoutExpired:
+            pass
+        if not os.path.exists(os.path.join(w, "x.pdf")):
+            pytest.skip("Chrome can't make a PDF on this computer")
+    page = arrivals._page("t", arrivals._made("the saved web page", "p.html", "cd" * 32),
+                          '<p id="w">The heater is broken.</p><script>document.getElementById("w").textContent = "SCRIPT RAN"</script>')
+    assert arrivals.NOTHING_FETCHED in page
+    monkeypatch.setattr(arrivals, "MAKERS", (("Chrome", arrivals._with_chrome),))
+    data, by = arrivals.page_to_pdf(page, "p.html")
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
+        f.write(data)
+        f.flush()
+        words = sp.run(["pdftotext", f.name, "-"], capture_output=True).stdout.decode()
+    assert by == "Chrome" and "The heater is broken." in words and "SCRIPT RAN" not in words
