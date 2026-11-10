@@ -328,3 +328,27 @@ The Hermes half of stage D: the SOUL, the skills, memory, permissions, the WebUI
 
 **Andy to decide** (3 to 8 above are still open)
 24. Let Hermes propose changes to a clock, letter or contradiction already in the record (a hearing vacated or moved, a divergence resolved), for your tick, each change kept beside the original? Without it, a vacated hearing stays a live clock, and the footer's next clock can be wrong. It changes the database, so it goes in before the rebuild. My pick: yes.
+
+**Andy's answers, 10 November 2026**
+- 24: yes ("yes to all").
+- Scheduled jobs in Hermes (docket watch, morning brief, clock alarms, mail sweep, weekly review, nightly check and backup, cost watch): yes, built in stage D and left paused until stage G tests them.
+- Alerts: "alerts only to webui". Nothing goes to his phone by Telegram.
+
+## Sitting 8: stage D, the Hermes half — 10 November 2026
+
+Off the record, under the loader's build exception (4a). The notes are added as the work goes, so a fresh chat can pick it up.
+
+**What changed, so far**
+- **Question 24, built** (schema 7). Any clock, letter or contradiction already in the record, carried over or ticked in, now changes only by a change Hermes proposes and you tick: the row, what changes, why, and what in the record shows it. Ticked, the row as it stood is kept first, then the new version, with why, who ticked it, when and what it rests on. The database refuses every other change, and refuses deleting any clock, letter or contradiction at all. A clock gets a status: "vacated", "done", "met" or "moved" takes it off the next clock, the 21-day check and the register, and its words stay. A change proposed against an older version can't be ticked. The check proves every version is kept and as made, and that each row is as its last tick left it; the progress update and the review report each change. `arepo migrate` brings a version 6 database up to 7.
+- **The record guard** (D2), in the repo's new `hermes/` folder and on Sonic. Hermes checks each of the AI's tool calls with it before running it. A tick, Arepo's own code run directly, or the case database opened directly brings up an approval card in the WebUI naming the exact command; "always" can only ever cover that one command. Wherever Hermes would answer its own approvals (approvals off, yolo, a one-shot `-z` run, a scheduled job) a tick is refused instead, and the AI can't start such a run. Nothing in a case folder is deleted, moved or overwritten (new files are fine). Mail is never sent, replied to or forwarded (drafts are fine). Papers behind the Valuation lock, and PaneRelay, ask first. The AI can't change its own config, SOUL, hooks, plugins or skills. Every ask and refusal is logged.
+
+**Design choices made**
+- A change is kept as whole-row versions beside the row, and the row itself moves on, so everything that reads the record (the next clock, the register, search) sees the current words without knowing about versions.
+- The guard is a Hermes plugin, not a shell hook: Hermes WebUI runs the AI inside its own process, where plugins load and shell hooks don't. Tested both ways in the gateway and in the WebUI.
+- The guard reads the words of a call, so it's a fence against slips, not a lock: a call written to hide what it does could get past it. The database's own triggers and the checker stand behind it.
+- When the guard can't tell which folder a chat's terminal is in, a name that exists in a case folder counts as that file.
+
+**Found along the way**
+- Hermes's one-shot `-z` approves everything by design: the first live test ticked straight past the guard's ask. Fixed and retested.
+- Telegram was switched on for the case profile and connecting. Switched off (the Sonic rule "Never Telegram", and your "alerts only to webui").
+- The Google sign-in for Gmail has expired (Google's 7-day limit on test apps), so Gmail doesn't work for any Hermes profile until you sign in again.

@@ -290,6 +290,11 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
                 if r["from_proposal"]:
                     from .proposals import rests_on
                     out["rests_on"] = rests_on(con, i)
+                if r["version"] > 1:
+                    from .proposals import versions
+                    out["versions"] = versions(con, i)
+                    out["note"] = (f"{i} has changed by ticked changes; it's at version {r['version']}. Every earlier version is "
+                                   "kept, with why it changed, who ticked it and what it rests on.")
                 return out
     if re.match(r"^DOC\d+$", i):
         d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (i,)).fetchone()
@@ -362,13 +367,13 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
         con.rollback()
         raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
     if accept and p["kind"] != "fact":
-        from .proposals import KINDS, accept as accept_row
-        if p["kind"] not in KINDS:
+        from .proposals import KINDS, accept as accept_row, accept_change
+        if p["kind"] not in KINDS and p["kind"] != "change":
             con.rollback()
             raise ArepoError(f"Proposal {proposal_id} is a kind this Arepo can't tick in ({p['kind']}). Reject it, or update Arepo.")
         t = now()
         try:
-            msg = accept_row(con, p, who=who, note=note, at=t)
+            msg = (accept_change if p["kind"] == "change" else accept_row)(con, p, who=who, note=note, at=t)
             con.execute("UPDATE proposals SET status='accepted', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
         except Exception:
             con.rollback()

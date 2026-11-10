@@ -26,7 +26,7 @@ RULES = """You are connected to an Arepo case record, its workbench and the lane
 1. A search result is never a read. It is a pointer. Before you say what a document, page, fact, note, front or statement says, open it.
 2. A banked entry can be long. open_bank returns it in parts; keep calling with start_char=next_start until next_start is empty. Only then has it been read in full.
 3. Facts marked 'imported' were carried over from the old record and haven't been re-ticked yet. Say so when you rely on one.
-4. You cannot change the record. To add a fact, use propose_fact with at least one source: a page stamp, a banked entry, a letter or a settled statement. To add a clock (a live date), a letter to the register, or a contradiction (two things that don't agree), use propose_clock, propose_letter or propose_contradiction, resting each on what's in the record. A person ticks each one in or out. The plug keeps track of what you've read: a proposal can only cite pages you've opened, banked entries you've read to the end, letters you've listed, statements and facts you've opened, and clocks and contradictions you've listed.
+4. You cannot change the record. To add a fact, use propose_fact with at least one source: a page stamp, a banked entry, a letter or a settled statement. To add a clock (a live date), a letter to the register, or a contradiction (two things that don't agree), use propose_clock, propose_letter or propose_contradiction, resting each on what's in the record. To change one already in the record (a hearing vacated or moved, a deadline met, a contradiction resolved), use propose_change with what shows it changed; every earlier version stays. A person ticks each one in or out. The plug keeps track of what you've read: a proposal can only cite pages you've opened, banked entries you've read to the end, letters you've listed, statements and facts you've opened, and clocks and contradictions you've listed.
 5. Cite what you rely on by its id: fact (F0001), page stamp (HILL000123), banked entry (S6.13 or P6.13.2), machine-read OCR text (O0012.3), letter (C12), contradiction (D4), settled statement (ST3), working note (N12), front (FR2), evidence-wanted item (L22), draft (DR3).
 6. Banked text from the appendix is word for word. OCR text (ids starting with O) is machine-read: use it to find things, and say so when you quote it.
 7. Write to the person in plain English.
@@ -265,11 +265,16 @@ def build_server(db_path: str) -> MCPServer:
         return _proposal(lambda con: _proposals.propose_contradiction(con, title=title, evidence=evidence, why=why, sources=sources,
                                                                       proposed_by=proposed_by), sources)
 
+    @server.tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
+    def propose_change(row_id: str, changes: dict, why: str, sources: list[str], proposed_by: str) -> dict:
+        return _proposal(lambda con: _proposals.propose_change(con, row_id=row_id, changes=changes, why=why, sources=sources,
+                                                               proposed_by=proposed_by), list(sources or []) + [row_id])
+
     @server.tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
     def list_open_items(status: str = "open") -> dict:
         return run(lambda con: record.open_items(con, status))
 
-    @server.tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter or contradiction (all kinds if left out).")
+    @server.tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out).")
     def list_proposals(status: str = "pending", kind: Optional[str] = None) -> dict:
         def _l(con):
             return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}

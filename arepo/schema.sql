@@ -1,4 +1,4 @@
--- Arepo case database, schema version 6. One database file holds one case.
+-- Arepo case database, schema version 7. One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
@@ -8,6 +8,9 @@
 -- intake: a new document taken in page by page, eyes first, with the order held by the database.
 -- Version 6 lets new clocks, letters and contradictions be proposed and ticked in like facts: who ticked each one in, when
 -- and from which proposal, what each rests on in the record, and the day a clock falls due, worked out from its words.
+-- Version 7 lets a clock, letter or contradiction already in the record be changed, by a proposal ticked like any other:
+-- every version of the row is kept, with why it changed, who ticked it and what the change rests on; a clock gets a
+-- status (a vacated hearing stops being live); and no clock, letter or contradiction is ever deleted.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -222,7 +225,8 @@ CREATE TABLE IF NOT EXISTS correspondence (
   legacy_ref    TEXT,
   added_at      TEXT,                      -- when it was ticked in (NULL: carried over from the old record)
   added_by      TEXT,                      -- who ticked it in
-  from_proposal TEXT                       -- the proposal it came from
+  from_proposal TEXT,                      -- the proposal it came from
+  version       INTEGER NOT NULL DEFAULT 1 -- 1 as first recorded; each ticked change adds one (row_versions keeps them all)
 );
 
 CREATE TABLE IF NOT EXISTS contradictions (
@@ -234,7 +238,8 @@ CREATE TABLE IF NOT EXISTS contradictions (
   legacy_ref    TEXT,
   added_at      TEXT,
   added_by      TEXT,
-  from_proposal TEXT
+  from_proposal TEXT,
+  version       INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS clocks (
@@ -248,27 +253,61 @@ CREATE TABLE IF NOT EXISTS clocks (
   due_time        TEXT,                    -- the time it falls due (HH:MM, 24-hour, first zone), when its words give one
   added_at        TEXT,
   added_by        TEXT,
-  from_proposal   TEXT
+  from_proposal   TEXT,
+  status          TEXT,                    -- NULL or 'open': live. Anything else (vacated, done, met, moved) as written: not live
+  version         INTEGER NOT NULL DEFAULT 1
 );
 
--- A clock, letter or contradiction ticked in from a proposal is kept as written: a change is a new proposal, and nothing is
--- removed. Writing a row over another with the same number is refused for every row, old or new.
-CREATE TRIGGER IF NOT EXISTS clocks_ticked_kept BEFORE UPDATE ON clocks WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A clock ticked in from a proposal is kept as written.'); END;
-CREATE TRIGGER IF NOT EXISTS clocks_ticked_no_delete BEFORE DELETE ON clocks WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A clock ticked in from a proposal is kept as written.'); END;
+-- Every version of a clock, letter or contradiction, once it has changed: version 1 is the row as first recorded, each
+-- later one the row after a ticked change, with why, who ticked it, when, from which proposal and what it rests on.
+CREATE TABLE IF NOT EXISTS row_versions (
+  row_id        TEXT NOT NULL,              -- the clock (K3), letter (C12) or contradiction (D4)
+  version       INTEGER NOT NULL,
+  fields_json   TEXT NOT NULL,              -- the whole row at this version
+  sha256        TEXT NOT NULL,              -- fingerprint of fields_json
+  why           TEXT,                       -- why it changed (version 1: none)
+  sources_json  TEXT,                       -- what the change rests on in the record (version 1: none)
+  made_at       TEXT NOT NULL,
+  made_by       TEXT NOT NULL,
+  from_proposal TEXT,                       -- the change proposal ticked (version 1: none)
+  PRIMARY KEY (row_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS row_versions_no_update BEFORE UPDATE ON row_versions
+BEGIN SELECT RAISE(ABORT, 'Every version is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS row_versions_no_delete BEFORE DELETE ON row_versions
+BEGIN SELECT RAISE(ABORT, 'Every version is kept as made.'); END;
+
+-- A clock, letter or contradiction is never deleted, and changes only by a ticked change: the row moves to its next version,
+-- and that version is kept in row_versions first. A clock carried over from the old record may still have its due day
+-- worked out from its words; one ticked in, or already changed, keeps the day its tick gave it. A row is never written
+-- over another with the same number.
+CREATE TRIGGER IF NOT EXISTS clocks_changed_by_tick BEFORE UPDATE OF clock_id, label, due_text, due_second_zone, source_status,
+  legacy_ref, added_at, added_by, from_proposal, status, version ON clocks
+WHEN NOT (NEW.version = OLD.version + 1 AND NEW.clock_id = OLD.clock_id
+          AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.clock_id AND version = NEW.version))
+BEGIN SELECT RAISE(ABORT, 'A clock changes only by a ticked change, and every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS clocks_due_day_kept BEFORE UPDATE OF due_date, due_time ON clocks
+WHEN (OLD.from_proposal IS NOT NULL OR OLD.version > 1)
+ AND NOT (NEW.version = OLD.version + 1 AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.clock_id AND version = NEW.version))
+BEGIN SELECT RAISE(ABORT, 'A clock changes only by a ticked change, and every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS clocks_no_delete BEFORE DELETE ON clocks
+BEGIN SELECT RAISE(ABORT, 'A clock is never deleted. One that no longer counts gets a status, by a ticked change.'); END;
 CREATE TRIGGER IF NOT EXISTS clocks_no_replace BEFORE INSERT ON clocks WHEN EXISTS (SELECT 1 FROM clocks WHERE clock_id = NEW.clock_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a clock with that number; a new clock takes the next number.'); END;
-CREATE TRIGGER IF NOT EXISTS correspondence_ticked_kept BEFORE UPDATE ON correspondence WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A letter ticked in from a proposal is kept as written.'); END;
-CREATE TRIGGER IF NOT EXISTS correspondence_ticked_no_delete BEFORE DELETE ON correspondence WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A letter ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS correspondence_changed_by_tick BEFORE UPDATE ON correspondence
+WHEN NOT (NEW.version = OLD.version + 1 AND NEW.corr_id = OLD.corr_id
+          AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.corr_id AND version = NEW.version))
+BEGIN SELECT RAISE(ABORT, 'A letter changes only by a ticked change, and every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS correspondence_no_delete BEFORE DELETE ON correspondence
+BEGIN SELECT RAISE(ABORT, 'A letter is never deleted. A change to it is ticked in, and every version is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS correspondence_no_replace BEFORE INSERT ON correspondence WHEN EXISTS (SELECT 1 FROM correspondence WHERE corr_id = NEW.corr_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a letter with that number; a new letter takes the next number.'); END;
-CREATE TRIGGER IF NOT EXISTS contradictions_ticked_kept BEFORE UPDATE ON contradictions WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A contradiction ticked in from a proposal is kept as written.'); END;
-CREATE TRIGGER IF NOT EXISTS contradictions_ticked_no_delete BEFORE DELETE ON contradictions WHEN OLD.from_proposal IS NOT NULL
-BEGIN SELECT RAISE(ABORT, 'A contradiction ticked in from a proposal is kept as written.'); END;
+CREATE TRIGGER IF NOT EXISTS contradictions_changed_by_tick BEFORE UPDATE ON contradictions
+WHEN NOT (NEW.version = OLD.version + 1 AND NEW.d_id = OLD.d_id
+          AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.d_id AND version = NEW.version))
+BEGIN SELECT RAISE(ABORT, 'A contradiction changes only by a ticked change, and every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS contradictions_no_delete BEFORE DELETE ON contradictions
+BEGIN SELECT RAISE(ABORT, 'A contradiction is never deleted. One that is resolved gets a status, by a ticked change.'); END;
 CREATE TRIGGER IF NOT EXISTS contradictions_no_replace BEFORE INSERT ON contradictions WHEN EXISTS (SELECT 1 FROM contradictions WHERE d_id = NEW.d_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a contradiction with that number; a new one takes the next number.'); END;
 
@@ -326,7 +365,7 @@ CREATE TABLE IF NOT EXISTS fact_issues (
 -- Everything a model or a person suggests. None of it is part of the record until ticked.
 CREATE TABLE IF NOT EXISTS proposals (
   proposal_id   TEXT PRIMARY KEY,
-  kind          TEXT NOT NULL,              -- fact | clock | letter | contradiction
+  kind          TEXT NOT NULL,              -- fact | clock | letter | contradiction | change (to a clock, letter or contradiction)
   payload_json  TEXT NOT NULL,
   proposed_by   TEXT NOT NULL,
   proposed_at   TEXT NOT NULL,

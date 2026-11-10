@@ -69,10 +69,10 @@ def test_a_clock_proposal_changes_nothing_until_ticked_then_is_kept_as_written(s
     assert blocking == 0, text
     assert s["ticked_in"]["clock"] == 1
     assert verify_audit(con)[1] is None
-    # Kept as written: no change, no removal, no writing over its number.
-    with pytest.raises(sqlite3.DatabaseError, match="kept as written"):
+    # Kept as written: no change but a ticked one, no removal, no writing over its number.
+    with pytest.raises(sqlite3.DatabaseError, match="changes only by a ticked change"):
         con.execute("UPDATE clocks SET due_date = '2026-12-04' WHERE clock_id = 'K3'")
-    with pytest.raises(sqlite3.DatabaseError, match="kept as written"):
+    with pytest.raises(sqlite3.DatabaseError, match="never deleted"):
         con.execute("DELETE FROM clocks WHERE clock_id = 'K3'")
     with pytest.raises(sqlite3.DatabaseError, match="next number"):
         con.execute("INSERT OR REPLACE INTO clocks(clock_id, label) VALUES ('K3', 'something else')")
@@ -88,7 +88,7 @@ def test_the_checker_catches_a_ticked_in_row_changed_outside_arepo(sample_db):
     record.decide_proposal(con, pid, accept=True, who="Andy")
     con.commit()
     assert run_check(con)[1] == 0
-    con.execute("DROP TRIGGER correspondence_ticked_kept")
+    con.execute("DROP TRIGGER correspondence_changed_by_tick")
     con.execute("UPDATE correspondence SET content = 'Something else' WHERE corr_id = 'C3'")
     con.commit()
     text, blocking, _ = run_check(con)
@@ -150,7 +150,10 @@ def test_a_proposal_whose_source_went_away_can_t_be_ticked(sample_db):
     con = connect(db)
     pid = proposals.propose_letter(con, date="2026-11-10", channel="text", parties="a → b", content="c", status="sent", sources=["C2"],
                                    proposed_by="m")["proposal_id"]
-    con.execute("DELETE FROM correspondence WHERE corr_id = 'C2'")       # a carried-over row: nothing stops this today
+    with pytest.raises(sqlite3.DatabaseError, match="never deleted"):       # schema 7: no row is ever deleted
+        con.execute("DELETE FROM correspondence WHERE corr_id = 'C2'")
+    con.execute("DROP TRIGGER correspondence_no_delete")                      # someone with the database file in hand
+    con.execute("DELETE FROM correspondence WHERE corr_id = 'C2'")
     con.commit()
     with pytest.raises(ArepoError, match="aren't in the record now: C2"):
         record.decide_proposal(con, pid, accept=True, who="Andy")
@@ -190,7 +193,7 @@ def test_a_version_5_database_comes_up_to_6_with_its_clocks_dated(sample_db, tmp
     assert "due_date" not in {r[1] for r in raw.execute("PRAGMA table_info(clocks)")}
     raw.close()
     msg = migrate(old, who="test")
-    assert "up to version 6" in msg and "2 clocks dated from their words" in msg
+    assert "up to version 7" in msg and "2 clocks dated from their words" in msg
     con = connect(old)
     assert con.execute("SELECT due_date FROM clocks WHERE clock_id = 'K1'").fetchone()[0] == "2025-01-10"
     pid = proposals.propose_clock(con, label="New date", due_date="2026-12-03", sources=["K1"], proposed_by="m")["proposal_id"]

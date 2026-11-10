@@ -114,7 +114,7 @@ def _since(con) -> tuple:
 def _what_moved(con, seq: int) -> dict:
     """Everything the log has written after entry seq, sorted by what it is. The log, not the clock, decides what's new:
     it's exact even when two things happen in the same second."""
-    m = {"facts": [], "letter": [], "clock": [], "contradiction": [], "statements": [], "taken_in": [], "arrived": [], "rejected": 0,
+    m = {"facts": [], "letter": [], "clock": [], "contradiction": [], "changes": [], "statements": [], "taken_in": [], "arrived": [], "rejected": 0,
          "notes_new": [], "notes_changed": [], "fronts": set(), "evidence": [], "drafts": [], "raised": [], "closed": []}
     keys = lambda d: list((d.get("sha256") or {}).keys())
     for e in con.execute("SELECT action, object_id, detail_json FROM audit WHERE seq > ? ORDER BY seq", (seq,)):
@@ -124,6 +124,8 @@ def _what_moved(con, seq: int) -> dict:
                 m["facts"].append(d["fact_id"])
             elif d.get("row_id") and d.get("kind") in ("letter", "clock", "contradiction"):
                 m[d["kind"]].append(d["row_id"])
+            elif d.get("row_id") and d.get("kind") == "change":
+                m["changes"].append({"row_id": d["row_id"], "version": d.get("version"), "why": d.get("why", "")})
         elif a == "reject":
             m["rejected"] += 1
         elif a == "settle":
@@ -161,7 +163,7 @@ def _what_moved(con, seq: int) -> dict:
         elif a == "close-item":
             m["closed"].append(obj)
     for k, v in m.items():
-        if isinstance(v, list):
+        if isinstance(v, list) and k != "changes":       # each ticked change is its own entry, never folded together
             m[k] = list(dict.fromkeys(x for x in v if x))
     new = set(m["notes_new"])
     m["notes_changed"] = [n for n in m["notes_changed"] if n not in new]
@@ -205,6 +207,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "letters_ticked_in": listing(pick("correspondence", "corr_id", "date_text, parties, content", m["letter"])),
         "clocks_ticked_in": listing(pick("clocks", "clock_id", "label, due_text", m["clock"])),
         "contradictions_ticked_in": listing(pick("contradictions", "d_id", "title", m["contradiction"])),
+        "changes_ticked": listing(m["changes"]),
     }
     entered["total"] = sum(v["count"] for v in entered.values())
 
@@ -290,7 +293,9 @@ def render_progress(p: dict) -> str:
                                 ("documents_taken_in", "document taken in", "documents taken in", lambda x: f"{x['doc_id']} {x['file_name'][:80]} ({x['pages']} pages)"),
                                 ("letters_ticked_in", "letter ticked in", "letters ticked in", lambda x: f"{x['corr_id']} {x['date_text']} {x['parties'][:60]}"),
                                 ("clocks_ticked_in", "clock ticked in", "clocks ticked in", lambda x: f"{x['clock_id']} {x['label'][:70]}: {x['due_text']}"),
-                                ("contradictions_ticked_in", "contradiction ticked in", "contradictions ticked in", lambda x: f"{x['d_id']} {x['title'][:90]}")):
+                                ("contradictions_ticked_in", "contradiction ticked in", "contradictions ticked in", lambda x: f"{x['d_id']} {x['title'][:90]}"),
+                                ("changes_ticked", "change ticked", "changes ticked",
+                                 lambda x: f"{x['row_id']} is now version {x['version']}: {x['why'][:90]}")):
         if e[key]["count"]:
             L.append(f"  {_n(e[key]['count'], one, many)}:")
             L += [f"    {fmt(x)}" for x in e[key]["items"]]

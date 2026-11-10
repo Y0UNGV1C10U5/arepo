@@ -156,7 +156,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
             raise ArepoError("Within how many days is a whole number.") from None
         if not 0 <= within_days <= 3650:
             raise ArepoError("Within how many days is a whole number from 0 to 3650.")
-    rows = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND due_date >= ? ORDER BY due_date, clock_id", (today.isoformat(),)).fetchall()
+    rows = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND due_date >= ? AND " + LIVE + " ORDER BY due_date, clock_id", (today.isoformat(),)).fetchall()
     out = []
     for r in rows:
         days = (dt.date.fromisoformat(r["due_date"]) - today).days
@@ -168,17 +168,22 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
                     **both_zones(r["due_date"], due_time, zones), "source_status": r["source_status"]})
     out.sort(key=lambda c: (c["due_date"], c["clock_id"]))
     undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"])
-               for r in con.execute("SELECT clock_id, label, due_text FROM clocks WHERE due_date IS NULL ORDER BY clock_id")]
+               for r in con.execute("SELECT clock_id, label, due_text FROM clocks WHERE due_date IS NULL AND " + LIVE + " ORDER BY clock_id")]
     return {"today": say_day(today), "first_zone": zone_label(zones[0]), "within_days": within_days, "clocks": out,
             "no_plain_date": {"count": len(undated), "items": undated},
             "note": ("Clocks whose words don't name a plain day aren't placed in order: read them as written. "
                      "A clock that has passed drops off this list but stays in the record.")}
 
 
+# A clock counts (for the next clock, the 21-day check and the register) while its status is empty or 'open'. Any other
+# status (vacated, done, met, moved), set by a ticked change, takes it off; its words and every version stay in the record.
+LIVE = "(status IS NULL OR lower(trim(status)) IN ('', 'open', 'live'))"
+
+
 def fill_due_dates(con) -> dict:
     """Work out the due day of every clock that doesn't have one yet (carried-over clocks), from its words. Returns counts."""
     done = left = 0
-    for r in con.execute("SELECT clock_id, due_text FROM clocks WHERE due_date IS NULL AND from_proposal IS NULL").fetchall():
+    for r in con.execute("SELECT clock_id, due_text FROM clocks WHERE due_date IS NULL AND from_proposal IS NULL AND version = 1").fetchall():
         day, time = parse_due(r["due_text"])
         if day:
             con.execute("UPDATE clocks SET due_date = ?, due_time = ? WHERE clock_id = ?", (day, time, r["clock_id"]))

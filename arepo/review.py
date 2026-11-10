@@ -90,6 +90,18 @@ def _since_items(con, since: str) -> list:
             anchors = {r["id"]} | {t[0] for t in con.execute("SELECT target_id FROM row_sources WHERE row_id = ?", (r["id"],))}
             anchors |= {t[0] for t in con.execute("SELECT p.doc_id FROM pages p JOIN row_sources s ON s.target_id = p.stamp WHERE s.row_id = ?", (r["id"],))}
             out.append({"id": r["id"], "what": what, "at": r["added_at"], "title": r["title"], "text": f"{r['title']} {r['text']}", "anchors": anchors})
+    # A ticked change to a clock, letter or contradiction is news too: a hearing vacated, a date moved, a divergence resolved.
+    import json as _json
+    for v in con.execute("SELECT row_id, version, fields_json, why, sources_json, made_at FROM row_versions WHERE version > 1 AND made_at > ?",
+                         (since,)):
+        f = _json.loads(v["fields_json"])
+        what = {"K": "clock", "C": "letter", "D": "contradiction"}.get(v["row_id"][:1], "row")
+        title = f.get("label") or f.get("title") or f.get("parties") or v["row_id"]
+        src = set(_json.loads(v["sources_json"] or "[]"))
+        anchors = {v["row_id"]} | src
+        anchors |= {t[0] for t in con.execute(f"SELECT doc_id FROM pages WHERE stamp IN ({','.join('?' * len(src)) or 'NULL'})", tuple(src))}
+        out.append({"id": v["row_id"], "what": f"{what} changed (version {v['version']})", "at": v["made_at"], "title": title,
+                    "text": f"{title} {v['why'] or ''}", "anchors": anchors})
     for b in con.execute("SELECT bank_id, kind, title, text, parent_id, added_at FROM bank WHERE added_at > ? AND kind != 'section'", (since,)):
         pages = con.execute("SELECT stamp, doc_id FROM pages WHERE bank_id = ?", (b["bank_id"],)).fetchall()
         anchors = {b["bank_id"], b["parent_id"]} - {None}

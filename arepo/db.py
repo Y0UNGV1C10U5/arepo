@@ -8,8 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "6"
-MIGRATES_FROM = ("2", "3", "4", "5")   # versions 'arepo migrate' brings up to date in place
+SCHEMA_VERSION = "7"
+MIGRATES_FROM = ("2", "3", "4", "5", "6")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -150,7 +150,12 @@ EARLY_COLUMNS = (("page_reviews", "intake_doc", "TEXT REFERENCES documents(doc_i
                  ("clocks", "due_date", "TEXT"), ("clocks", "due_time", "TEXT"), ("clocks", "added_at", "TEXT"), ("clocks", "added_by", "TEXT"),
                  ("clocks", "from_proposal", "TEXT"), ("correspondence", "added_at", "TEXT"), ("correspondence", "added_by", "TEXT"),
                  ("correspondence", "from_proposal", "TEXT"), ("contradictions", "added_at", "TEXT"),
-                 ("contradictions", "added_by", "TEXT"), ("contradictions", "from_proposal", "TEXT"))
+                 ("contradictions", "added_by", "TEXT"), ("contradictions", "from_proposal", "TEXT"),
+                 ("clocks", "status", "TEXT"), ("clocks", "version", "INTEGER NOT NULL DEFAULT 1"),
+                 ("correspondence", "version", "INTEGER NOT NULL DEFAULT 1"), ("contradictions", "version", "INTEGER NOT NULL DEFAULT 1"))
+# Schema 6's triggers kept a ticked-in row as written; schema 7 lets any row change by a ticked change, every version kept.
+OLD_TRIGGERS = ("clocks_ticked_kept", "clocks_ticked_no_delete", "correspondence_ticked_kept", "correspondence_ticked_no_delete",
+                "contradictions_ticked_kept", "contradictions_ticked_no_delete")
 
 
 def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
@@ -188,7 +193,8 @@ def migrate(path: str, who: str = "arepo") -> str:
     2 to 3 records a fingerprint for every file the record knows the location of.
     3 to 4 adds the workbench (working notes) and settled statements.
     4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake.
-    5 to 6 lets new clocks, letters and contradictions be proposed and ticked in, and works out each clock's due day."""
+    5 to 6 lets new clocks, letters and contradictions be proposed and ticked in, and works out each clock's due day.
+    6 to 7 lets one already in the record change by a ticked change, every version kept, and gives a clock a status."""
     con = connect(path, check_version=False)
     counts = {}
     try:
@@ -206,7 +212,8 @@ def migrate(path: str, who: str = "arepo") -> str:
         # leaves nothing behind. Everything already there is left exactly as it is.
         have = {t: {r[1] for r in con.execute(f"PRAGMA table_info({t})")} for t in {t for t, _, _ in EARLY_COLUMNS}}
         columns = "".join(f"ALTER TABLE {t} ADD COLUMN {c} {decl};\n" for t, c, decl in EARLY_COLUMNS if c not in have[t])
-        con.executescript("BEGIN IMMEDIATE;\n" + columns + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
+        drops = "".join(f"DROP TRIGGER IF EXISTS {t};\n" for t in OLD_TRIGGERS)
+        con.executescript("BEGIN IMMEDIATE;\n" + columns + drops + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         if v == "2":
             counts = _fingerprint_held(con)
         _allow_statement_sources(con)
@@ -232,8 +239,8 @@ def migrate(path: str, who: str = "arepo") -> str:
     dated = {k: n for k, n in counts.items() if k.startswith("clocks")}
     if dated:
         msg += " Due days: " + "; ".join(f"{n} {k}" for k, n in dated.items()) + " (their words are kept as written)."
-    return msg + (" The workbench, the fronts, evidence wanted, drafts and filings, and proposals for new clocks, letters and "
-                  "contradictions are ready.")
+    return msg + (" The workbench, the fronts, evidence wanted, drafts and filings, proposals for new clocks, letters and "
+                  "contradictions, and ticked changes to those already in the record, are ready.")
 
 
 def backup(src: str, dst: str) -> str:

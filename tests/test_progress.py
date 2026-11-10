@@ -41,7 +41,10 @@ def test_the_open_register_states_the_state_and_its_footer_drops_empty_fields(sa
     assert r["footer"].endswith("(5 days)")
     assert r["live_defects"]["items"][0]["d_id"] == "D1"            # D2 is closed
     assert r["clocks_inside_14_days"]["count"] == 1
-    con.execute("UPDATE contradictions SET status = 'resolved'")
+    from arepo.proposals import propose_change
+    pid = propose_change(con, row_id="D1", changes={"status": "resolved"}, why="Made up: the two sides now agree.",
+                         sources=["SMP000004"], proposed_by="Hermes")["proposal_id"]
+    record.decide_proposal(con, pid, accept=True, who="Andy")       # a contradiction is resolved by a ticked change
     con.commit()
     assert pg.open_register(con, as_of="2026-11-10T00:00:00+00:00")["footer"] == "open: none"   # every clock has passed
     _arrive(db)

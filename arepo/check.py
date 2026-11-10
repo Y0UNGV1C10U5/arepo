@@ -287,6 +287,19 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say(f"  ✓ Every clock, letter and contradiction ticked in from a proposal ({n_ticked}) is as written and rests on things in the record.")
 
+    # 5c. clocks, letters and contradictions changed by a tick: every version kept and as made, the row as its last ticked
+    #     change left it, each change in the log from an accepted proposal, resting on things still in the record.
+    from .proposals import changed_rows
+    changed_bad, n_changes = changed_rows(con)
+    reported["changes_ticked"] = n_changes
+    reported["changes_altered"] = len(changed_bad)
+    if changed_bad:
+        blocking += len(changed_bad)
+        say(f"  ✗ {len(changed_bad)} changed clocks, letters or contradictions don't match their kept versions or the log: "
+            f"{', '.join(changed_bad[:12])}{' …' if len(changed_bad) > 12 else ''}.")
+    elif n_changes:
+        say(f"  ✓ Every change ticked to a clock, letter or contradiction ({n_changes}) is kept, as made, with every earlier version.")
+
     # 6. banked letters nobody lists in the register (the case names the banked section that holds its letters)
     settings = json.loads(con.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
     corr_sec = settings.get("correspondence_section")

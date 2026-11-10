@@ -47,6 +47,7 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Contradiction** (also a divergence, or a D-item): two things in the record that don't agree, kept side by side until resolved. A new one is proposed resting on both sides, and ticked in like a fact.
 - **Clock**: a live date: something due, by whom, under which rule. Its words are kept as written; the day it falls due is worked out from them only when they name one day plainly, and it's always shown in both time zones.
 - **Ticked in**: a clock, letter or contradiction that came from a proposal a person ticked. Kept as written, with who ticked it, when, and what it rests on.
+- **Ticked change**: a change to a clock, letter or contradiction already in the record (a hearing vacated, a date moved, a divergence resolved), proposed with why and what shows it, and ticked by a person. The row moves to its next version; every earlier version is kept.
 - **Record behind**: the line that says what's waiting to get into the record: documents in the tray, and proposals waiting for your tick. Nothing waiting, no line.
 - **Progress update**: what's moved since the last one: what entered the record, what's waiting, which fronts moved, what's new or stalled, and the clocks coming up. Giving it moves a bookmark, so the next one starts there.
 - **The open register**: what's open right now, in five parts: arrivals not taken in, papers drafted and not sent, live defects, clocks inside two weeks, and what's with you. Its one-line summary is the footer ("open: none" when it's all clear).

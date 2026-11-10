@@ -1,10 +1,16 @@
-"""Proposals for new clocks, letters and contradictions, ticked in like facts (schema 6).
+"""Proposals for new clocks, letters and contradictions, ticked in like facts (schema 6), and for changes to those already
+in the record (schema 7).
 
 A model or a person suggests one; it waits outside the record until a person ticks it in or out. Each must rest on
 something already in the record: at least one thing for a clock or a letter, and two for a contradiction (two things that
 don't agree). What it rests on is checked when it's proposed and again at the tick. Once ticked in, the row is kept as
 written, with who ticked it in, when and from which proposal; its fingerprint goes in the log, so the checker can prove it
-wasn't changed afterwards. A change to it is a new proposal, never an edit."""
+wasn't changed afterwards. A change to it is a new proposal, never an edit.
+
+A change names the row (K3, C12, D4), the fields it changes with their new words, why, and what in the record it rests on.
+Ticked, the row moves to its next version: the row as it stood is kept first (version 1, then each later one) in
+row_versions, with the reason, who ticked it, when and what it rests on, and the new version's fingerprint goes in the
+log. The database itself refuses any other change to the row, and any deletion."""
 from __future__ import annotations
 
 import datetime as dt
@@ -21,7 +27,12 @@ KINDS = {"clock": ("clocks", "clock_id", "K"), "letter": ("correspondence", "cor
 FIELDS = {"clock": ("label", "due_text", "due_second_zone", "source_status", "due_date", "due_time"),
           "letter": ("date_text", "channel", "parties", "content", "status", "bank_ref"),
           "contradiction": ("title", "evidence", "why", "status")}
-NAMES = {"clock": "a clock", "letter": "a letter", "contradiction": "a contradiction"}
+NAMES = {"clock": "a clock", "letter": "a letter", "contradiction": "a contradiction", "change": "a change"}
+# What a ticked change may alter. A clock's status ('vacated', 'done', 'met') takes it off the live clocks; its words stay.
+CHANGEABLE = {"clock": ("label", "due_text", "due_date", "due_time", "due_second_zone", "status"),
+              "letter": ("date_text", "channel", "parties", "content", "status"),
+              "contradiction": ("title", "evidence", "why", "status")}
+BY_LETTER = {"K": "clock", "C": "letter", "D": "contradiction"}
 SOURCES = ("a page stamp (HILL000123), banked entry (P6.13.2, O0012.3), letter (C12), fact (F0040), settled statement (ST3), "
            "clock (K4) or contradiction (D9)")
 
@@ -184,7 +195,7 @@ def ticked_rows(con: sqlite3.Connection):
     logged = {}
     for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'accept' ORDER BY seq"):
         d = json.loads(detail)
-        if d.get("row_id"):
+        if d.get("row_id") and d.get("kind") in KINDS:      # ticked in; a change to it is checked by changed_rows
             logged[d["row_id"]] = d
     problems, counts, seen = [], {k: 0 for k in KINDS}, set()
     for kind, (table, idcol, _) in KINDS.items():
@@ -196,7 +207,11 @@ def ticked_rows(con: sqlite3.Connection):
             if not lg or lg.get("kind") != kind:
                 problems.append(f"{rid} (not in the log)")
                 continue
-            if lg.get("sha256") != row_sha(kind, r):
+            as_ticked = r
+            if r["version"] > 1:      # changed since: compare the version it was ticked in as
+                first = con.execute("SELECT fields_json FROM row_versions WHERE row_id = ? AND version = 1", (rid,)).fetchone()
+                as_ticked = json.loads(first[0]) if first else r
+            if lg.get("sha256") != row_sha(kind, as_ticked):
                 problems.append(f"{rid} (not as written)")
             have = [t for (t,) in con.execute("SELECT target_id FROM row_sources WHERE row_id = ? ORDER BY rowid", (rid,))]
             if set(have) != set(lg.get("sources") or []):
@@ -208,3 +223,174 @@ def ticked_rows(con: sqlite3.Connection):
     stray = [r[0] for r in con.execute("SELECT DISTINCT row_id FROM row_sources") if r[0] not in seen and r[0] not in logged]
     problems += [f"{rid} (rests on things, but there's no such row ticked in)" for rid in stray]
     return problems, counts
+
+
+# ---------------------------------------------------------------- changes to a row already in the record (schema 7)
+
+def _row(con: sqlite3.Connection, row_id: str):
+    rid = (row_id or "").strip().upper()
+    m = re.fullmatch(r"([KCD])\d+", rid)
+    if not m:
+        raise ArepoError(f"'{row_id}' isn't a clock (K3), letter (C12) or contradiction (D4). Nothing was proposed.")
+    kind = BY_LETTER[m.group(1)]
+    table, idcol, _ = KINDS[kind]
+    row = con.execute(f"SELECT * FROM {table} WHERE {idcol} = ?", (rid,)).fetchone()
+    if not row:
+        raise ArepoError(f"There's no {NAMES[kind].split(' ', 1)[1]} {rid} in the record. Nothing was proposed.")
+    return kind, rid, row
+
+
+def snapshot(row) -> dict:
+    """The whole row, as kept in row_versions (its version number is the key, so it isn't in here)."""
+    return {k: row[k] for k in row.keys() if k != "version"}
+
+
+def snapshot_sha(snap: dict) -> str:
+    return hashlib.sha256(canonical(snap).encode("utf-8")).hexdigest()
+
+
+def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: str, sources, proposed_by: str) -> dict:
+    """A change to a clock, letter or contradiction already in the record: the fields it changes and their new words,
+    why, and what in the record it rests on. It waits for a person's tick, like any proposal."""
+    from .clocks import check_date, check_time, parse_due
+    kind, rid, row = _row(con, row_id)
+    if not isinstance(changes, dict) or not changes:
+        raise ArepoError("Say what changes: each field and its new words. Nothing was proposed.")
+    bad = [f for f in changes if f not in CHANGEABLE[kind]]
+    if bad:
+        raise ArepoError(f"{', '.join(bad)} can't be changed on {NAMES[kind]}. What can: {', '.join(CHANGEABLE[kind])}. Nothing was proposed.")
+    new = {f: (None if v is None else (re.sub(r"[ \t]+", " ", str(v).strip()) or None)) for f, v in changes.items()}
+    if kind == "clock":
+        if new.get("due_date") is not None:
+            new["due_date"] = check_date(new["due_date"])
+        if new.get("due_time") is not None:
+            new["due_time"] = check_time(new["due_time"])
+        if new.get("due_text") is not None:
+            said_day, said_time = parse_due(new["due_text"])
+            if said_day:
+                if "due_date" in new and new["due_date"] != said_day:
+                    raise ArepoError(f"The words '{new['due_text']}' name {said_day}, not {new['due_date']}. Make them agree. Nothing was proposed.")
+                new["due_date"] = said_day
+                if said_time:
+                    if new.get("due_time") and new["due_time"] != said_time:
+                        raise ArepoError(f"The words '{new['due_text']}' give the time {said_time}, not {new['due_time']}. Make them agree. "
+                                         "Nothing was proposed.")
+                    new["due_time"] = said_time
+            elif "due_date" not in new:
+                raise ArepoError(f"The words '{new['due_text']}' don't name a plain day. Say the day it now falls due (due_date), "
+                                 "or that it has none (due_date empty). Nothing was proposed.")
+    unchanged = [f for f, v in new.items() if row[f] == v]
+    if len(unchanged) == len(new):
+        raise ArepoError(f"{rid} already says that. Nothing was proposed.")
+    why = _words(why, "Why it changes")
+    src = _sources(con, sources, 1)
+    if rid in src:
+        raise ArepoError(f"A change to {rid} can't rest on {rid} itself: cite what shows it changed. Nothing was proposed.")
+    payload = {"row_id": rid, "kind": kind, "changes": new, "why": why, "sources": src, "from_version": row["version"]}
+    return _propose(con, "change", payload, proposed_by, f"{rid}: {why}")
+
+
+def accept_change(con: sqlite3.Connection, p, *, who: str, note: str, at: str) -> str:
+    """Tick a change in: keep the row as it stood, then move it to its next version. Inside decide_proposal's transaction."""
+    from .clocks import both_zones, case_zones, say_day
+    payload = json.loads(p["payload_json"])
+    kind, rid, row = _row(con, payload["row_id"])
+    if row["version"] != payload["from_version"]:
+        raise ArepoError(f"{rid} has changed since this was proposed (it was version {payload['from_version']}, it's now version "
+                         f"{row['version']}). Reject it, and have it proposed again against {rid} as it stands.")
+    gone = [s for s in payload.get("sources", []) if source_kind(con, s) is None]
+    if gone:
+        raise ArepoError(f"Proposal {p['proposal_id']} rests on things that aren't in the record now: {', '.join(gone)}. "
+                         "It can't be ticked in as it stands; reject it, or have it proposed again with real sources.")
+    table, idcol, _ = KINDS[kind]
+    v = row["version"]
+    if not con.execute("SELECT 1 FROM row_versions WHERE row_id = ? AND version = ?", (rid, v)).fetchone():
+        if v != 1:
+            raise ArepoError(f"{rid} is at version {v}, but that version isn't kept. Run the check; nothing was changed.")
+        first = snapshot(row)
+        con.execute("INSERT INTO row_versions(row_id, version, fields_json, sha256, why, sources_json, made_at, made_by, from_proposal) "
+                    "VALUES (?,1,?,?,NULL,NULL,?,?,?)",
+                    (rid, canonical(first), snapshot_sha(first), row["added_at"] or at,
+                     row["added_by"] or "carried over from the old record (kept as it stood at its first change)", row["from_proposal"]))
+    new = dict(payload["changes"])
+    if kind == "clock" and ("due_date" in new or "due_time" in new):
+        day = new.get("due_date", row["due_date"])
+        time = new.get("due_time", row["due_time"])
+        if day and "due_text" not in new:
+            when = both_zones(day, time, case_zones(con))
+            new["due_text"] = when["in_first_zone"] if time else say_day(dt.date.fromisoformat(day))
+        if day and "due_second_zone" not in new:
+            new["due_second_zone"] = both_zones(day, time, case_zones(con)).get("in_second_zone")
+    after = {**snapshot(row), **new}
+    sha = snapshot_sha(after)
+    src = payload["sources"]
+    con.execute("INSERT INTO row_versions(row_id, version, fields_json, sha256, why, sources_json, made_at, made_by, from_proposal) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (rid, v + 1, canonical(after), sha, payload["why"], json.dumps(src), at, who, p["proposal_id"]))
+    sets = ", ".join(f"{f} = ?" for f in new) + ", version = ?"
+    con.execute(f"UPDATE {table} SET {sets} WHERE {idcol} = ?", (*new.values(), v + 1, rid))
+    if kind in ("letter", "contradiction"):
+        r = con.execute(f"SELECT * FROM {table} WHERE {idcol} = ?", (rid,)).fetchone()
+        ikind, title, text = (("correspondence", r["parties"], r["content"]) if kind == "letter"
+                              else ("contradiction", r["title"], f"{r['evidence']} {r['why']}"))
+        con.execute("DELETE FROM search_index WHERE kind = ? AND object_id = ?", (ikind, rid))
+        con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES (?,?,?,?)", (ikind, rid, title, text))
+    audit(con, who, "accept", p["proposal_id"], {"kind": "change", "row_id": rid, "version": v + 1, "sha256": sha,
+                                                 "sources": src, "why": payload["why"], "note": note})
+    return f"Accepted {p['proposal_id']}. {rid} is now at version {v + 1}, ticked by {who}; every earlier version is kept."
+
+
+def versions(con: sqlite3.Connection, row_id: str) -> list:
+    """Every kept version of a row, oldest first: what it said, why it changed, who ticked it, when, and what it rests on."""
+    return [{"version": r["version"], "fields": json.loads(r["fields_json"]), "why": r["why"],
+             "rests_on": json.loads(r["sources_json"]) if r["sources_json"] else [], "made_at": r["made_at"], "made_by": r["made_by"],
+             "from_proposal": r["from_proposal"]}
+            for r in con.execute("SELECT * FROM row_versions WHERE row_id = ? ORDER BY version", (row_id,))]
+
+
+def changed_rows(con: sqlite3.Connection):
+    """(what doesn't match, how many changes) for every clock, letter and contradiction changed by a tick: its versions run
+    1, 2, 3 with none missing, each as made; the row is as its last version left it; each change is in the log as ticked,
+    from an accepted change proposal, resting on things still in the record; and no row moved on without a version kept."""
+    logged = {}
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'accept' ORDER BY seq"):
+        d = json.loads(detail)
+        if d.get("kind") == "change":
+            logged[(d.get("row_id"), d.get("version"))] = d
+    kept = {}
+    for r in con.execute("SELECT * FROM row_versions ORDER BY row_id, version"):
+        kept.setdefault(r["row_id"], []).append(r)
+    rows = {}
+    for kind, (table, idcol, _) in KINDS.items():
+        for r in con.execute(f"SELECT * FROM {table}"):
+            rows[r[idcol]] = r
+    problems, changes = [], 0
+    for rid, vs in kept.items():
+        row = rows.get(rid)
+        if row is None:
+            problems.append(f"{rid} (has kept versions, but there's no such row)")
+            continue
+        nums = [v["version"] for v in vs]
+        if nums != list(range(1, len(nums) + 1)):
+            problems.append(f"{rid} (its kept versions aren't 1 to {len(nums)})")
+        for v in vs:
+            if snapshot_sha(json.loads(v["fields_json"])) != v["sha256"]:
+                problems.append(f"{rid} version {v['version']} (not as made)")
+        if row["version"] != nums[-1]:
+            problems.append(f"{rid} (it's at version {row['version']}, but its last kept version is {nums[-1]})")
+        elif snapshot_sha(snapshot(row)) != vs[-1]["sha256"]:
+            problems.append(f"{rid} (not as its last ticked change left it)")
+        for v in vs[1:]:
+            changes += 1
+            lg = logged.get((rid, v["version"]))
+            if not lg or lg.get("sha256") != v["sha256"]:
+                problems.append(f"{rid} version {v['version']} (not in the log as ticked)")
+            pr = con.execute("SELECT status, kind, payload_json FROM proposals WHERE proposal_id = ?", (v["from_proposal"],)).fetchone()
+            if not pr or pr["status"] != "accepted" or pr["kind"] != "change" or json.loads(pr["payload_json"]).get("row_id") != rid:
+                problems.append(f"{rid} version {v['version']} (no ticked change proposal behind it)")
+            gone = [s for s in json.loads(v["sources_json"] or "[]") if source_kind(con, s) is None]
+            if gone:
+                problems.append(f"{rid} version {v['version']} (rests on {', '.join(gone)}, which isn't in the record)")
+    problems += [f"{rid} (it's at version {r['version']}, with no versions kept)" for rid, r in rows.items() if r["version"] > 1 and rid not in kept]
+    problems += [f"{rid} version {ver} (in the log as ticked, but not kept)" for (rid, ver) in logged
+                 if ver not in [v["version"] for v in kept.get(rid, [])]]
+    return problems, changes
