@@ -1,0 +1,125 @@
+"""The scripts Hermes's scheduled jobs run with no AI: clock alarms, the nightly check and backup, the cost watch.
+Made-up records and made-up figures only."""
+import datetime as dt
+import gzip
+import importlib.util
+import json
+import sqlite3
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from arepo import db
+
+JOBS = Path(__file__).resolve().parent.parent / "hermes" / "jobs"
+sys.path.insert(0, str(JOBS))
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, JOBS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+alarms_mod, nightly_mod, cost_mod = _load("clock_alarms"), _load("nightly_check"), _load("cost_watch")
+BNE = ZoneInfo("Australia/Brisbane")
+
+
+@pytest.fixture
+def case(tmp_path):
+    path = tmp_path / "Made Up Matter" / "CASE.db"
+    path.parent.mkdir()
+    con = db.connect(str(path), create=True)
+    con.execute("INSERT INTO cases(case_id, title, stamp_prefix, zones, created_at) VALUES ('X1', 'Sample v. Example', 'SMP', ?, '2026-01-01')",
+                (json.dumps(["America/Los_Angeles", "Australia/Brisbane"]),))
+    for cid, label, day, time, status in (("K1", "Reply brief due", "2026-11-10", "16:00", None),
+                                          ("K2", "Hearing", "2026-11-11", "08:30", "open"),
+                                          ("K3", "Opposition due", "2026-11-13", None, None),
+                                          ("K4", "Status conference", "2026-11-12", "09:00", None),
+                                          ("K5", "Vacated hearing", "2026-11-11", "10:00", "vacated"),
+                                          ("K6", "Trial", "2026-11-17", "08:30", None)):
+        con.execute("INSERT INTO clocks(clock_id, label, due_text, due_date, due_time, status) VALUES (?,?,?,?,?,?)",
+                    (cid, label, day, day, time, status))
+    con.commit()
+    con.close()
+    return path
+
+
+def test_clock_alarms_say_today_tomorrow_three_and_seven_days_and_nothing_else(case):
+    con = alarms_mod.open_ro(str(case))
+    lines = alarms_mod.alarms(con, as_of="2026-11-10T20:00:00+00:00")       # noon on Tuesday 10 November in Los Angeles
+    con.close()
+    assert lines[0].startswith("CLOCK ALARMS (")
+    body = "\n".join(lines[1:])
+    assert "K1 TODAY: Reply brief due" in body and "K2 TOMORROW: Hearing" in body and "K3 in 3 days" in body and "K6 in 7 days" in body
+    assert "K4" not in body                     # two days off: not an alarm day
+    assert "K5" not in body                     # vacated: off the live clocks
+    assert "Brisbane" in body                   # both time zones
+    con = alarms_mod.open_ro(str(case))
+    assert alarms_mod.alarms(con, as_of="2026-12-20T20:00:00+00:00") == []   # nothing due: silent
+    con.close()
+
+
+def test_clock_alarms_find_the_database_the_plug_opens_and_refuse_an_old_one(tmp_path, case):
+    (tmp_path / "config.yaml").write_text(f"mcp_servers:\n  arepo:\n    command: arepo\n    args:\n    - plug\n    - --db\n    - {case}\n", encoding="utf-8")
+    assert alarms_mod.case_db(tmp_path) == str(case)
+    old = tmp_path / "old.db"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT INTO meta VALUES ('schema_version', '3')")
+    con.commit()
+    con.close()
+    with pytest.raises(SystemExit, match="schema 3"):
+        alarms_mod.open_ro(str(old))
+
+
+def test_the_nightly_backup_is_made_only_when_the_record_changed_and_is_never_overwritten(tmp_path, case):
+    state = tmp_path / "state" / "last.json"
+    when = dt.datetime(2026, 11, 10, 2, 0, tzinfo=BNE)
+    assert nightly_mod.backup(str(case), state, when) == []
+    made = sorted((case.parent / "Backups" / "arepo").iterdir())
+    assert [p.name for p in made] == ["CASE_2026-11-10_0200.db.gz"]
+    copy = tmp_path / "copy.db"
+    copy.write_bytes(gzip.decompress(made[0].read_bytes()))
+    assert sqlite3.connect(copy).execute("SELECT count(*) FROM clocks").fetchone()[0] == 6
+    assert nightly_mod.backup(str(case), state, when + dt.timedelta(days=1)) == []      # unchanged: no new copy
+    assert len(list((case.parent / "Backups" / "arepo").iterdir())) == 1
+    con = sqlite3.connect(case)
+    con.execute("INSERT INTO audit(at, actor, action, object_id, detail_json, prev_hash, hash) VALUES ('2026-11-10', 'test', 'note', 'x', '{}', '', 'x')")
+    con.commit()
+    con.close()
+    assert nightly_mod.backup(str(case), state, when + dt.timedelta(days=1)) == []      # changed: a second copy
+    assert len(list((case.parent / "Backups" / "arepo").iterdir())) == 2
+    state.unlink()
+    assert "already exists" in nightly_mod.backup(str(case), state, when)[0]            # never overwritten
+
+
+def test_the_nightly_check_is_silent_on_a_clean_record(case):
+    con = alarms_mod.open_ro(str(case))
+    assert nightly_mod.check(con, files=False) == []
+    con.close()
+
+
+def test_the_cost_watch_says_each_mark_once(tmp_path):
+    con = sqlite3.connect(tmp_path / "state.db")
+    con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, estimated_cost_usd REAL, actual_cost_usd REAL, title TEXT)")
+    t = lambda *a: dt.datetime(*a, tzinfo=BNE).timestamp()
+    con.executemany("INSERT INTO sessions VALUES (?,?,?,?,?)", [
+        ("old-session", t(2026, 10, 31, 22, 0), 80.0, None, "October"),
+        ("aaaa1111", t(2026, 11, 2, 9, 5), 16.5, None, "Big chat"),
+        ("bbbb2222", t(2026, 11, 3, 14, 0), 40.0, None, None)])
+    con.commit()
+    now = dt.datetime(2026, 11, 10, 7, 0, tzinfo=BNE)
+    first = cost_mod.watch(tmp_path, now)
+    assert first[0] == "COST: November so far $56.50, past $50 (Hermes's estimate)."
+    assert 'one chat "Big chat" is at $16.50, past $15 (started Monday 2 November, 9:05 am Brisbane; session aaaa1111)' in first[1]
+    assert any("bbbb2222" in line and "past $30" in line for line in first)
+    assert cost_mod.watch(tmp_path, now) == []                                          # said once
+    con.execute("UPDATE sessions SET estimated_cost_usd = 31.0 WHERE id = 'aaaa1111'")
+    con.commit()
+    second = cost_mod.watch(tmp_path, now)
+    assert any("aaaa1111" in line and "past $30" in line for line in second)
+    assert not any("so far" in line for line in second)                                 # still under $100

@@ -59,3 +59,22 @@ new chat (or restart the WebUI and the gateway) so Hermes picks it up.
 
 When it can't tell which folder a chat's terminal is in, a name that exists in a case folder is
 treated as that file: `rm notes.md` is refused if a case folder holds a `notes.md`. Use a full path.
+
+## The cost line (`cost_report.py`)
+
+One line for the next-steps panel: the last turn, this chat and the month so far, read from Hermes's own cost
+estimates in the profile's `state.db` (read-only). Install it in the profile's `kit/` folder.
+
+## Scheduled jobs that run with no AI (`jobs/`)
+
+Each prints nothing when there's nothing to say, so its job stays silent. Install them in the profile's `scripts/`
+folder (Hermes runs a job's script only from there) and run them with the Python that has Arepo installed (the job's
+`--interpreter`). The case database is the one the profile's Arepo plug opens (`config.yaml`, `mcp_servers` → `arepo`
+→ `--db`), unless `AREPO_DB` names another.
+
+- `clock_alarms.py`: the live clocks falling due today, tomorrow, in 3 days or in 7 days, each in both time zones.
+- `nightly_check.py`: the record check (no AI), reported only when something must be fixed; and, when the record has
+  changed since the last one, a compressed backup of the database in `Backups/arepo/` beside it. Nothing is deleted.
+- `cost_watch.py`: one line when the month passes each $50, or one chat passes each $15.
+
+The guard treats the profile's `scripts/`, `cron/` and `hooks/` folders as rules: the AI can't change what a job runs.

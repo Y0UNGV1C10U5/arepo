@@ -178,7 +178,8 @@ def test_panerelay_asks_first(world):
 
 def test_the_ai_cannot_change_its_own_rules(world):
     ask, profile = world["ask"], world["profile"]
-    for path in ("config.yaml", "SOUL.md", "agent-hooks/record_guard.py", "skills/intake/SKILL.md", "CHANGELOG.md"):
+    for path in ("config.yaml", "SOUL.md", "agent-hooks/record_guard.py", "skills/intake/SKILL.md", "CHANGELOG.md",
+                 "profile.yaml", "hooks/morning/handler.py", "scripts/clock_alarms.py", "cron/jobs.json"):
         assert action(ask("write_file", {"path": str(profile / path), "content": "x"})) == "block", path
     assert action(ask("patch", {"path": str(world["home"] / ".hermes" / "config.yaml"), "old_string": "a", "new_string": "b"})) == "block"
     for cmd in ("hermes config set approvals.mode off", "hillside-arepo config set approvals.mode off",

@@ -74,8 +74,9 @@ HERMES_UNGUARDED = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\s(-z|--yolo
 HERMES_SETTINGS = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\b(config\s+(set|edit|reset|unset|migrate)|hooks\s+revoke|"
                              r"curator\s+(unlock|unpin)|skills\s+(install|uninstall|reset|remove)|profile\s+(delete|remove|rename))\b|"
                              r"\b(hermes|hillside-arepo)(\s+-p\s+\S+)?\s+update\b")
-CONTROL_NAMES = ("config.yaml", "SOUL.md", ".env", "shell-hooks-allowlist.json")
-CONTROL_DIRS = ("agent-hooks", "plugins", "skills", "reference", "kit")
+CONTROL_NAMES = ("config.yaml", "SOUL.md", ".env", "shell-hooks-allowlist.json", "profile.yaml")
+# hooks: event hooks the gateway runs; scripts: what scheduled jobs run with no AI; cron: the jobs themselves.
+CONTROL_DIRS = ("agent-hooks", "hooks", "plugins", "skills", "reference", "kit", "scripts", "cron")
 CRON_CHANGES = frozenset({"create", "add", "update", "edit", "remove", "delete", "pause", "resume", "run", "trigger"})
 
 

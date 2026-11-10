@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Clock alarms, for a scheduled job that runs with no AI: the live clocks falling due today, tomorrow, in 3 days or in
+7 days (counted in the case's first time zone), each with its record number and both time zones. Prints nothing when
+there's nothing to say, so the job stays silent. Reads the case database read-only and changes nothing.
+
+Run it with the Python that has Arepo installed (the job's --interpreter). The database is the one the profile's
+Arepo plug opens (config.yaml: mcp_servers → arepo → --db), unless AREPO_DB names another.
+
+  clock_alarms.py [--db PATH] [--as-of YYYY-MM-DDTHH:MM+00:00]
+"""
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+THRESHOLDS = (0, 1, 3, 7)
+PROFILE = Path(__file__).resolve().parent.parent
+
+
+def case_db(profile: Path = PROFILE) -> str:
+    """The case database the profile's Arepo plug opens."""
+    if os.environ.get("AREPO_DB"):
+        return os.environ["AREPO_DB"]
+    text = (Path(profile) / "config.yaml").read_text(encoding="utf-8")
+    m = re.search(r"^\s*-\s*--db\s*\n\s*-\s*(.+?)\s*$", text, re.M)
+    if not m:
+        raise SystemExit("CLOCK ALARMS: can't find the case database in config.yaml (mcp_servers → arepo → --db).")
+    return m.group(1).strip().strip("'\"")
+
+
+def open_ro(path: str) -> sqlite3.Connection:
+    """The case database, read-only, after checking it's the schema this Arepo reads."""
+    from arepo import db
+    if not os.path.exists(path):
+        raise SystemExit(f"CLOCK ALARMS: there's no case database at {path}.")
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    version = db.get_meta(con, "schema_version")
+    if version != db.SCHEMA_VERSION:
+        raise SystemExit(f"CLOCK ALARMS: the case database is schema {version}; this job needs schema {db.SCHEMA_VERSION} "
+                         "(the rebuilt Arepo). Nothing was checked.")
+    return con
+
+
+def alarms(con: sqlite3.Connection, as_of=None) -> list[str]:
+    from arepo import clocks
+    up = clocks.upcoming(con, within_days=max(THRESHOLDS), as_of=as_of)
+    lines = []
+    for c in up["clocks"]:
+        if c["days_to_go"] not in THRESHOLDS:
+            continue
+        when = {0: "TODAY", 1: "TOMORROW"}.get(c["days_to_go"], f"in {c['days_to_go']} days")
+        second = f" · {c['in_second_zone']}" if c.get("in_second_zone") else ""
+        lines.append(f"{c['clock_id']} {when}: {c['label']} — {c['in_first_zone']}{second}")
+    if lines:
+        lines.insert(0, f"CLOCK ALARMS ({up['today']}, {up['first_zone']}):")
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    path = argv[argv.index("--db") + 1] if "--db" in argv else case_db()
+    as_of = argv[argv.index("--as-of") + 1] if "--as-of" in argv else None
+    con = open_ro(path)
+    try:
+        out = alarms(con, as_of)
+    finally:
+        con.close()
+    if out:
+        print("\n".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
