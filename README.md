@@ -127,6 +127,11 @@ Claude Desktop: add this to `claude_desktop_config.json`, then restart the app.
 
 For an agent on another machine: `arepo plug --db CASE.db --transport streamable-http --port 8765`.
 
+Answers go out as compact JSON. The ones that gather many things at once (`session_start`, `fronts_now`, `open_many`) stay
+under 90,000 characters: they leave out whole parts, never cutting one, and say what they left out and which tool reads it.
+Hermes shows an MCP answer whole only up to `tool_budget.mcp_result_size_chars` (its own default is 50,000), so the case's
+profile sets it to 100,000: `hermes -p <profile> config set tool_budget.mcp_result_size_chars 100000`.
+
 ## The one rule about data
 
 The code lives here. The case never does. Case databases, documents and anything copied from them stay outside this repo. The ignore file blocks them, and a test fails if one gets in.

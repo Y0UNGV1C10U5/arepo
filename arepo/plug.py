@@ -3,6 +3,7 @@ take in new documents page by page, eyes first (intake). It can never make or ch
 only ever come from a person's tick."""
 from __future__ import annotations
 
+import functools
 import json
 from typing import Optional
 
@@ -49,9 +50,9 @@ Keeping the person up to date (the code counts; you say it in a few lines):
 24. Every result carries 'record_behind' when something is waiting to get into the record (documents in the tray, proposals waiting for a tick). Show that line at the end of your reply whenever it's there.
 25. At the start of every chat, and when the person says 'progress', call progress: what entered the record since last time, what's waiting, which fronts moved, what's new or stalled on the workbench, and the clocks coming up. It moves the bookmark, so call it once per chat unless asked again.
 26. The footer and the 'open' command come from open_register, computed, never remembered. Clocks are always given in both of the case's time zones, as the tools give them.
-27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words.
+27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words. Each answer is kept short enough to arrive whole: where session_start says left_out, or fronts_now says not_shown_here, read those parts with the tool it names before relying on them.
 28. The brief joins things only through links: hang a front's clocks, letters and contradictions on it (hang_on_front), file Andy's standing decisions as rulings and his open questions as decisions owed, and record what waits on or follows what (add_dependency). Then the order check can see a plan that the calendar won't allow. Propose one date per clock; a window or a condition is a kind of clock, not words in its label.
-29. open_by_number reads any clock, letter, contradiction, ruling or decision owed by its number; search finds any id too.
+29. open_by_number reads any clock, letter, contradiction, ruling or decision owed by its number; open_many reads up to 20 of them in one call, each in full; search finds any id too.
 
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
 19. Everything that arrives goes in the tray as a PDF: an email, an attachment, an upload, a saved web page, a read of the court's portal, a recording's transcript. Save it in the case folder and use add_arrival (it makes the PDF and keeps the original; add_document takes a PDF or picture as it is); intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
@@ -72,6 +73,71 @@ def instructions(settings: dict) -> str:
 
 
 INSTRUCTIONS = instructions({})
+
+# Hermes shows an MCP answer whole only up to its tool_budget.mcp_result_size_chars (100,000 in the case's profile; Hermes's
+# own default is 50,000) and files anything longer away behind a short preview. Every answer goes out as compact JSON, and
+# the answers that gather many things at once (session_start, fronts_now, open_many) stay under this many characters,
+# leaving out whole parts, never cutting one, and saying what they left out and which tool reads it.
+ANSWER_CHARS = 90_000
+OPEN_MANY_MAX = 20
+# What session_start leaves out first when it would be too long to arrive whole, and how each part is read on its own.
+SESSION_START_SPARES = (("open_register", "open_register"), ("review", "review"), ("progress", "progress with mark=False"),
+                        ("clocks", "clocks"), ("brief", "brief"))
+
+
+def _plain(o):
+    """For JSON: a set as a list (as the MCP library would send it), anything else unknown as its text."""
+    return list(o) if isinstance(o, (set, frozenset)) else str(o)
+
+
+def _text(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=_plain)
+
+
+def _compact(result):
+    """A tool's answer as compact JSON text. Left to itself the MCP library sends a dict indented two spaces a level,
+    which made session_start a third bigger than its words: 109,169 characters for 82,503 on the live record
+    (10 November 2026), past Hermes's window. Answers that carry a picture go out as they are."""
+    return _text(result) if isinstance(result, dict) else result
+
+
+def _within(parts: dict, spares=SESSION_START_SPARES, budget: Optional[int] = None) -> dict:
+    """parts, kept under budget characters by leaving out whole parts in the order given. Each part left out says so in
+    its place, with its size and how to read it; the open register keeps its footer line."""
+    budget = budget or ANSWER_CHARS
+    out, left = dict(parts), []
+    for key, how in spares:
+        if len(_text(out)) <= budget - 200:              # room for the list of what was left out
+            break
+        stub = {"left_out": f"{len(_text(out[key])):,} characters, too long to come with the rest of this answer. "
+                            f"Read it with {how} before relying on it."}
+        if isinstance(out[key], dict) and "footer" in out[key]:
+            stub["footer"] = out[key]["footer"]
+        out[key] = stub
+        left.append(key)
+    if left:
+        out["left_out"] = left
+    return out
+
+
+def _fronts_within(out: dict, budget: Optional[int] = None) -> dict:
+    """fronts_now's answer kept under budget characters: the top of the lane, then whole fronts in order while they fit,
+    and the rest named, to be read with open_front."""
+    budget = budget or ANSWER_CHARS
+    if len(_text(out)) <= budget:
+        return out
+    base = {k: v for k, v in out.items() if k != "fronts"}
+    kept, rest = [], []
+    for f in out["fronts"]:
+        if rest or (kept and len(_text({**base, "fronts": kept + [f]})) > budget - 500):   # room to name the rest
+            rest.append(f["front_id"])
+        else:
+            kept.append(f)
+    res = {**base, "fronts": kept}
+    if rest:
+        res["not_shown_here"] = (f"Too long to come in one answer: {', '.join(rest)}. Read each with open_front before relying "
+                                 "on it.")
+    return res
 
 
 class ReadLog:
@@ -145,6 +211,26 @@ def build_server(db_path: str) -> MCPServer:
     server = MCPServer(name=f"arepo-{info['case_id']}", title=f"Arepo · {info['title']}", instructions=instructions(settings), version="0.5.0")
     log = ReadLog()
 
+    def tool(**kw):
+        """server.tool, with the answer sent as compact JSON (see _compact)."""
+        def register(fn):
+            @functools.wraps(fn)
+            def compact(*args, **kwargs):
+                return _compact(fn(*args, **kwargs))
+            return server.tool(**kw)(compact)
+        return register
+
+    def saw(r: dict) -> None:
+        """Mark one thing opened by its number as read, so a proposal may cite it."""
+        if r.get("clock_id"):
+            log.saw_clocks([r])
+        elif r.get("corr_id"):
+            log.saw_letters([r])
+        elif r.get("d_id"):
+            log.saw_contradictions([r])
+        elif r.get("fact_id"):
+            log.saw_fact(r)
+
     def run(fn):
         con = connect(db_path)
         try:
@@ -162,41 +248,41 @@ def build_server(db_path: str) -> MCPServer:
         finally:
             con.close()
 
-    @server.tool(description="What this case is, how big the record and the workbench are, and how much of the record is still provisional.")
+    @tool(description="What this case is, how big the record and the workbench are, and how much of the record is still provisional.")
     def case_info() -> dict:
         return run(record.case_info)
 
-    @server.tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft.")
+    @tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft.")
     def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
         return run(lambda con: _search(con, query, kinds=kinds, limit=limit))
 
-    @server.tool(description="Read one fact in full, with every source it cites and whether each source exists in the record.")
+    @tool(description="Read one fact in full, with every source it cites and whether each source exists in the record.")
     def open_fact(fact_id: str) -> dict:
         out = run(lambda con: record.open_fact(con, fact_id))
         if "result" in out:
             log.saw_fact(out["result"])
         return out
 
-    @server.tool(description="Read a banked entry: a section (S6.13), a block inside it (S6.13/B2), a pinpoint (P6.13.2), or machine-read OCR text for a whole file (O0012) or one page (O0012.3). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
+    @tool(description="Read a banked entry: a section (S6.13), a block inside it (S6.13/B2), a pinpoint (P6.13.2), or machine-read OCR text for a whole file (O0012) or one page (O0012.3). Long entries come in parts; keep calling with start_char=next_start until next_start is empty.")
     def open_bank(bank_id: str, start_char: int = 0, max_chars: int = 20000) -> dict:
         out = run(lambda con: record.open_bank(con, bank_id, start_char, max_chars))
         if "result" in out:
             log.saw_bank(out["result"])
         return out
 
-    @server.tool(description="Open a page by its stamp (HILL000123) or as 'file name page 3': the document, every look anyone has had at it, and where its words are banked.")
+    @tool(description="Open a page by its stamp (HILL000123) or as 'file name page 3': the document, every look anyone has had at it, and where its words are banked.")
     def open_page(page: str) -> dict:
         out = run(lambda con: record.open_page(con, page))
         if "result" in out:
             log.saw_page(out["result"])
         return out
 
-    @server.tool(description="List facts in date order (titles only). Filter by dates (YYYY-MM-DD), category, tier (record, testimony, inference, analysis, computed, fact, untagged) or status (imported, approved).")
+    @tool(description="List facts in date order (titles only). Filter by dates (YYYY-MM-DD), category, tier (record, testimony, inference, analysis, computed, fact, untagged) or status (imported, approved).")
     def timeline(date_from: Optional[str] = None, date_to: Optional[str] = None, category: Optional[str] = None,
                  tier: Optional[str] = None, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
         return run(lambda con: record.timeline(con, date_from, date_to, category, tier, status, limit, offset))
 
-    @server.tool(description="The live dates. With no filter: every clock in the record, as written, with its source and the day it falls due where its words name one plainly. With within_days (0 for today, 7 for the next 7 days, 21 for the three-week check): only the clocks falling due from today to then, nearest first, each in both of the case's time zones with the days to go.")
+    @tool(description="The live dates. With no filter: every clock in the record, as written, with its source and the day it falls due where its words name one plainly. With within_days (0 for today, 7 for the next 7 days, 21 for the three-week check): only the clocks falling due from today to then, nearest first, each in both of the case's time zones with the days to go.")
     def clocks(within_days: Optional[int] = None) -> dict:
         if within_days is None:
             out = run(record.clocks)
@@ -208,35 +294,35 @@ def build_server(db_path: str) -> MCPServer:
             log.saw_clocks(out["result"]["clocks"])
         return out
 
-    @server.tool(description="Things in the record that don't agree (contradictions, also called divergences or D-items), with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
+    @tool(description="Things in the record that don't agree (contradictions, also called divergences or D-items), with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
     def contradictions(status: Optional[str] = None) -> dict:
         out = run(lambda con: record.contradictions(con, status))
         if "result" in out:
             log.saw_contradictions(out["result"])
         return out
 
-    @server.tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD).")
+    @tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD).")
     def correspondence(date_from: Optional[str] = None, date_to: Optional[str] = None) -> dict:
         out = run(lambda con: record.correspondence(con, date_from, date_to))
         if "result" in out:
             log.saw_letters(out["result"])
         return out
 
-    @server.tool(description="Read a settled statement (ST3): someone's own account, in their words as of the day they settled it. Part of the record; a fact tagged testimony can cite it. Only a person can settle a statement.")
+    @tool(description="Read a settled statement (ST3): someone's own account, in their words as of the day they settled it. Part of the record; a fact tagged testimony can cite it. Only a person can settle a statement.")
     def open_statement(statement_id: str) -> dict:
         out = run(lambda con: wb.open_statement(con, statement_id))
         if "result" in out:
             log.saw_statement(out["result"])
         return out
 
-    @server.tool(description="Run the record check (no AI involved) and return the plain-English report and the counts.")
+    @tool(description="Run the record check (no AI involved) and return the plain-English report and the counts.")
     def check() -> dict:
         def _c(con):
             text, blocking, summ = run_check(con)
             return {"report": text, "blocking": blocking, "counts": summ}
         return run(_c)
 
-    @server.tool(description="Suggest a new fact. It does not go into the record: a person ticks it in or out. Cite at least one page stamp, banked entry, letter or settled statement in sources. A fact resting only on settled statements is tagged testimony.")
+    @tool(description="Suggest a new fact. It does not go into the record: a person ticks it in or out. Cite at least one page stamp, banked entry, letter or settled statement in sources. A fact resting only on settled statements is tagged testimony.")
     def propose_fact(date_text: str, title: str, body: str, sources: list[str], proposed_by: str, tier: str = "record") -> dict:
         def _p(con):
             unread = log.unread(con, sources or [])
@@ -253,7 +339,7 @@ def build_server(db_path: str) -> MCPServer:
             return fn(con)
         return run(_p)
 
-    @server.tool(description="Suggest a new clock: a live date such as a deadline, a hearing or a response due. It does not go into the record: a person ticks it in or out. label: what falls due, and for whom. due_date: YYYY-MM-DD, the day in the case's first time zone (Pacific for a California case). due_time: HH:MM on the 24-hour clock, if there is one. rule: how it's counted, if it's counted (e.g. '30 days after service by mail, plus 5'). due_text: the date as the source words it, if you want it kept (it must name the same day). sources: what it rests on in the record, read first: a page stamp, banked entry, letter, fact, settled statement, or another clock it's counted from. One date per clock: two dates (an opposition and a reply) are two clocks. kind: 'date' (the default), 'window' (starts_on and ends_on, YYYY-MM-DD; due_date is its first day) or 'condition' (condition_text: what has to happen first; due_date may be left out). owner: whose move it is (Andy, the other side, the court, both).")
+    @tool(description="Suggest a new clock: a live date such as a deadline, a hearing or a response due. It does not go into the record: a person ticks it in or out. label: what falls due, and for whom. due_date: YYYY-MM-DD, the day in the case's first time zone (Pacific for a California case). due_time: HH:MM on the 24-hour clock, if there is one. rule: how it's counted, if it's counted (e.g. '30 days after service by mail, plus 5'). due_text: the date as the source words it, if you want it kept (it must name the same day). sources: what it rests on in the record, read first: a page stamp, banked entry, letter, fact, settled statement, or another clock it's counted from. One date per clock: two dates (an opposition and a reply) are two clocks. kind: 'date' (the default), 'window' (starts_on and ends_on, YYYY-MM-DD; due_date is its first day) or 'condition' (condition_text: what has to happen first; due_date may be left out). owner: whose move it is (Andy, the other side, the court, both).")
     def propose_clock(label: str, sources: list[str], proposed_by: str, due_date: Optional[str] = None, due_time: Optional[str] = None,
                       rule: Optional[str] = None, due_text: Optional[str] = None, kind: Optional[str] = None,
                       starts_on: Optional[str] = None, ends_on: Optional[str] = None, condition_text: Optional[str] = None,
@@ -263,26 +349,26 @@ def build_server(db_path: str) -> MCPServer:
                                                               starts_on=starts_on, ends_on=ends_on, condition_text=condition_text,
                                                               owner=owner), sources)
 
-    @server.tool(description="Suggest a new row in the register of letters, emails and messages in and out. It does not go into the record: a person ticks it in or out. date: YYYY-MM-DD. channel: email, letter, text, portal and so on. parties: who it was from and to ('Andy → opposing counsel'). content: what it is, in a line. status: sent, received, or as the case uses. sources: the letter itself in the record (its page stamps, once taken in), or what records it; read first.")
+    @tool(description="Suggest a new row in the register of letters, emails and messages in and out. It does not go into the record: a person ticks it in or out. date: YYYY-MM-DD. channel: email, letter, text, portal and so on. parties: who it was from and to ('Andy → opposing counsel'). content: what it is, in a line. status: sent, received, or as the case uses. sources: the letter itself in the record (its page stamps, once taken in), or what records it; read first.")
     def propose_letter(date: str, channel: str, parties: str, content: str, status: str, sources: list[str], proposed_by: str) -> dict:
         return _proposal(lambda con: _proposals.propose_letter(con, date=date, channel=channel, parties=parties, content=content, status=status,
                                                                sources=sources, proposed_by=proposed_by), sources)
 
-    @server.tool(description="Suggest a new contradiction (a divergence: two things in the record that don't agree). It does not go into the record: a person ticks it in or out. title: what doesn't agree, in a line. evidence: the two sides, each with where it is. why: why it matters. sources: at least two things in the record, one for each side (page stamps, banked entries, letters, facts, statements), each read first. Say what's on the page; the analysis goes on the workbench.")
+    @tool(description="Suggest a new contradiction (a divergence: two things in the record that don't agree). It does not go into the record: a person ticks it in or out. title: what doesn't agree, in a line. evidence: the two sides, each with where it is. why: why it matters. sources: at least two things in the record, one for each side (page stamps, banked entries, letters, facts, statements), each read first. Say what's on the page; the analysis goes on the workbench.")
     def propose_contradiction(title: str, evidence: str, why: str, sources: list[str], proposed_by: str) -> dict:
         return _proposal(lambda con: _proposals.propose_contradiction(con, title=title, evidence=evidence, why=why, sources=sources,
                                                                       proposed_by=proposed_by), sources)
 
-    @server.tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks), kind ('date', 'window' or 'condition'), starts_on and ends_on (a window's first and last day), condition_text, owner (whose move). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on), side ('our record': a defect to fix; 'their evidence': the other side's own papers disagreeing, an asset; only defects count in the footer). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
+    @tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks), kind ('date', 'window' or 'condition'), starts_on and ends_on (a window's first and last day), condition_text, owner (whose move). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on), side ('our record': a defect to fix; 'their evidence': the other side's own papers disagreeing, an asset; only defects count in the footer). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
     def propose_change(row_id: str, changes: dict, why: str, sources: list[str], proposed_by: str) -> dict:
         return _proposal(lambda con: _proposals.propose_change(con, row_id=row_id, changes=changes, why=why, sources=sources,
                                                                proposed_by=proposed_by), list(sources or []) + [row_id])
 
-    @server.tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
+    @tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
     def list_open_items(status: str = "open") -> dict:
         return run(lambda con: record.open_items(con, status))
 
-    @server.tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out).")
+    @tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out).")
     def list_proposals(status: str = "pending", kind: Optional[str] = None) -> dict:
         def _l(con):
             return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
@@ -290,19 +376,18 @@ def build_server(db_path: str) -> MCPServer:
                                          (status, kind, kind))]
         return run(_l)
 
-    @server.tool(description="The progress update since last time: what entered the record, what's waiting (the tray and proposals for a tick), which fronts moved, which workbench items are new, changed or stalled, and the clocks coming up in both time zones. Call it at the start of every chat and when the person says 'progress'; it moves the bookmark to now, so the next one starts here (mark=False to look without moving it). given_to: the person it's for. Memories are counted, never listed unless include_memories=True.")
+    @tool(description="The progress update since last time: what entered the record, what's waiting (the tray and proposals for a tick), which fronts moved, which workbench items are new, changed or stalled, and the clocks coming up in both time zones. Call it at the start of every chat and when the person says 'progress'; it moves the bookmark to now, so the next one starts here (mark=False to look without moving it). given_to: the person it's for. Memories are counted, never listed unless include_memories=True.")
     def progress(given_to: str, mark: bool = True, clock_days: int = 21, stalled_days: int = 21, include_memories: bool = False) -> dict:
         return run(lambda con: _progress.progress(con, who=given_to, mark=mark, clock_days=clock_days, stalled_days=stalled_days,
                                                   include_memories=include_memories))
 
-    @server.tool(description="The whole session start in ONE call: what the case is, the record check, every clock (and the ones due inside 21 days, in both time zones), the workbench review, the progress update since last time, the list of fronts, the brief (each front's dates, steps, decisions owed and rulings, and the order check), and the open register with its footer. Call it once at the start of every chat instead of calling case_info, check, review, clocks, progress, list_fronts and open_register one by one; call fronts_now beside it for the strategy's words. given_to: the person's name. mark=False leaves their bookmark where it is (a scheduled job, a review). Lists inside it that are cut short say so: read one to its end with its own tool before relying on it.")
+    @tool(description="The whole session start in ONE call: what the case is, the record check, every clock (and the ones due inside 21 days, in both time zones), the workbench review, the progress update since last time, the list of fronts, the brief (each front's dates, steps, decisions owed and rulings, and the order check), and the open register with its footer. Call it once at the start of every chat instead of calling case_info, check, review, clocks, progress, list_fronts and open_register one by one; call fronts_now beside it for the strategy's words. given_to: the person's name. mark=False leaves their bookmark where it is (a scheduled job, a review). Lists inside it that are cut short say so: read one to its end with its own tool before relying on it.")
     def session_start(given_to: str, mark: bool = True) -> dict:
         def _s(con):
             text, blocking, summ = run_check(con)
             every = record.clocks(con)
             due = _clocks.upcoming(con, 21)
-            log.saw_clocks(every)
-            return {"case_info": record.case_info(con),
+            parts = {"case_info": record.case_info(con),
                     "check": {"report": text, "blocking": blocking, "counts": summ},
                     "clocks": every,
                     "clocks_within_21_days": due,
@@ -313,101 +398,136 @@ def build_server(db_path: str) -> MCPServer:
                     "open_register": _progress.open_register(con),
                     "what_this_is": "The session-start reads in one answer, each under its own tool's name and exactly as that tool "
                                     "gives it. The review shows the first 10 rows of each list and the open register its first rows: "
-                                    "where a list's count is higher than the rows shown, it is a partial view."}
+                                    "where a list's count is higher than the rows shown, it is a partial view. A part named in "
+                                    "left_out was too long to come with the rest: read it with its own tool before relying on it."}
+            out = _within(parts)
+            if "clocks" not in out.get("left_out", []):
+                log.saw_clocks(every)                     # a clock left out isn't read until clocks is called
+            return out
         return run(_s)
 
-    @server.tool(description="Every front's words as they stand now, in ONE call: the top of the strategy lane (ground rules for every front), then each active or paused front with its aim, what would win or lose it, where it stands, and counts of what hangs off it. Use it at session start beside session_start, and before any draft, plan or timing answer, instead of opening the fronts one by one. include_closed=True adds won, lost and dropped fronts. open_front still gives one front with everything hanging off it and its versions.")
+    @tool(description="Every front's words as they stand now, in ONE call: the top of the strategy lane (ground rules for every front), then each active or paused front with its aim, what would win or lose it, where it stands, and counts of what hangs off it. Use it at session start beside session_start, and before any draft, plan or timing answer, instead of opening the fronts one by one. include_closed=True adds won, lost and dropped fronts. open_front still gives one front with everything hanging off it and its versions.")
     def fronts_now(include_closed: bool = False) -> dict:
-        return run(lambda con: fr.fronts_now(con, include_closed))
+        return run(lambda con: _fronts_within(fr.fronts_now(con, include_closed)))
 
-    @server.tool(description="Open anything by its number and read it in full: a clock (K6), letter (C108), contradiction (D71), fact (F0112), front (FR3), working note (N27), evidence-wanted item (L4), draft (DR2), settled statement (ST3), banked entry (S6.46), open item (OI2), ruling (RU2) or decision owed (Q4). A clock, letter or contradiction comes with every kept version. history=True gives the words of every earlier version of a note, front, ruling or decision.")
+    @tool(description="Open anything by its number and read it in full: a clock (K6), letter (C108), contradiction (D71), fact (F0112), front (FR3), working note (N27), evidence-wanted item (L4), draft (DR2), settled statement (ST3), banked entry (S6.46), open item (OI2), ruling (RU2) or decision owed (Q4). A clock, letter or contradiction comes with every kept version. history=True gives the words of every earlier version of a note, front, ruling or decision.")
     def open_by_number(item_id: str, history: bool = False) -> dict:
         out = run(lambda con: record.open_any(con, item_id.strip(), history=history))
         if "result" in out and isinstance(out["result"], dict):
-            r = out["result"]
-            if r.get("clock_id"):
-                log.saw_clocks([r])
-            elif r.get("corr_id"):
-                log.saw_letters([r])
-            elif r.get("d_id"):
-                log.saw_contradictions([r])
-            elif r.get("fact_id"):
-                log.saw_fact(r)
+            saw(out["result"])
         return out
 
-    @server.tool(description="The brief, in one call: each active front with its dates in order (and whose move each is), its next date, live next steps, what it waits on, decisions owed on it, rulings governing it, its papers and its open contradictions; then decisions owed and rulings on no front, live clocks on no front, and the order check (anything planned after something that falls later on the calendar). It's computed from the links between things: what isn't linked can't be shown or checked, and it says so. Where each front stands in words is in fronts_now.")
+    @tool(description=f"Open up to {OPEN_MANY_MAX} things by their numbers in ONE call, each read in full exactly as open_by_number "
+                      "gives it: clocks, letters, contradictions, facts, fronts, notes, evidence-wanted items, drafts, settled "
+                      "statements, banked entries, open items, rulings and decisions owed, mixed as you like. Use it instead of "
+                      "opening things one by one. One that can't be opened is listed under problems and the rest still open. The "
+                      "answer is kept short enough to arrive whole: anything that didn't fit is listed under not_opened, so call "
+                      "open_many again with those.")
+    def open_many(item_ids: list[str], history: bool = False) -> dict:
+        def _m(con):
+            ids = list(dict.fromkeys(str(i).strip() for i in item_ids if str(i).strip()))
+            if not ids:
+                raise ArepoError('Give the numbers to open, for example ["C63", "C64", "L4"].')
+            if len(ids) > OPEN_MANY_MAX:
+                raise ArepoError(f"At most {OPEN_MANY_MAX} at a time ({len(ids)} given): open the first {OPEN_MANY_MAX}, "
+                                 "then the rest.")
+            opened, problems, not_opened, size = [], [], [], 0
+            for n, iid in enumerate(ids):
+                try:
+                    r = record.open_any(con, iid, history=history)
+                except ArepoError as e:
+                    problems.append({"id": iid, "problem": str(e)})
+                    continue
+                piece = len(_text(r))
+                if opened and size + piece > ANSWER_CHARS - 2_000:     # room for the answer's own lines
+                    not_opened = ids[n:]
+                    break
+                opened.append(r)
+                size += piece
+            out = {"opened": opened, "problems": problems, "not_opened": not_opened}
+            if not_opened:
+                out["note"] = (f"{len(opened)} opened; the rest wouldn't fit in one answer. Call open_many again with "
+                               "not_opened before relying on them.")
+            return out
+        out = run(_m)
+        for r in (out.get("result") or {}).get("opened", []):
+            if isinstance(r, dict):
+                saw(r)
+        return out
+
+    @tool(description="The brief, in one call: each active front with its dates in order (and whose move each is), its next date, live next steps, what it waits on, decisions owed on it, rulings governing it, its papers and its open contradictions; then decisions owed and rulings on no front, live clocks on no front, and the order check (anything planned after something that falls later on the calendar). It's computed from the links between things: what isn't linked can't be shown or checked, and it says so. Where each front stands in words is in fronts_now.")
     def brief() -> dict:
         return run(jn.brief)
 
-    @server.tool(description="The rulings register: Andy's standing decisions about how the case is run, each in force, superseded or waiting on Andy. status: one of those, or leave it out for all. Workbench, not record.")
+    @tool(description="The rulings register: Andy's standing decisions about how the case is run, each in force, superseded or waiting on Andy. status: one of those, or leave it out for all. Workbench, not record.")
     def list_rulings(status: Optional[str] = None) -> dict:
         return run(lambda con: jn.list_rulings(con, status))
 
-    @server.tool(description="File a ruling: one of Andy's standing decisions about how the case is run. words: the ruling in its own words. status: 'in force' (the default), 'superseded' or 'waiting on Andy' (proposed, not yet his word). ruled_on: when, as written. source: where it was made (a note, a chat, a document). fronts: the fronts it governs. filed_by: your name. File one only on Andy's word or from a ruling already written down; never invent one.")
+    @tool(description="File a ruling: one of Andy's standing decisions about how the case is run. words: the ruling in its own words. status: 'in force' (the default), 'superseded' or 'waiting on Andy' (proposed, not yet his word). ruled_on: when, as written. source: where it was made (a note, a chat, a document). fronts: the fronts it governs. filed_by: your name. File one only on Andy's word or from a ruling already written down; never invent one.")
     def add_ruling(title: str, words: str, filed_by: str, status: str = "in force", ruled_on: Optional[str] = None,
                    source: Optional[str] = None, fronts: Optional[list[str]] = None, came_from: Optional[str] = None) -> dict:
         return run(lambda con: jn.add_ruling(con, title=title, words=words, who=filed_by, status=status, ruled_on=ruled_on, source=source,
                                              fronts=fronts, came_from=came_from))
 
-    @server.tool(description="Change a ruling by adding a version: its words, status, or superseded_by (the ruling that replaced it; that makes it 'superseded'). add_fronts: more fronts it governs. why: what changed it. Every earlier version is kept.")
+    @tool(description="Change a ruling by adding a version: its words, status, or superseded_by (the ruling that replaced it; that makes it 'superseded'). add_fronts: more fronts it governs. why: what changed it. Every earlier version is kept.")
     def update_ruling(ruling_id: str, why: str, filed_by: str, title: Optional[str] = None, words: Optional[str] = None,
                       ruled_on: Optional[str] = None, source: Optional[str] = None, status: Optional[str] = None,
                       superseded_by: Optional[str] = None, add_fronts: Optional[list[str]] = None) -> dict:
         return run(lambda con: jn.update_ruling(con, ruling_id, who=filed_by, why=why, title=title, words=words, ruled_on=ruled_on,
                                                 source=source, status=status, superseded_by=superseded_by, add_fronts=add_fronts))
 
-    @server.tool(description="Decisions owed: each question waiting on Andy, what waits on his answer, and its front. status: open (the default), answered, dropped or all.")
+    @tool(description="Decisions owed: each question waiting on Andy, what waits on his answer, and its front. status: open (the default), answered, dropped or all.")
     def list_decisions(status: str = "open") -> dict:
         return run(lambda con: jn.list_decisions(con, status))
 
-    @server.tool(description="File a decision owed: a question waiting on Andy's answer. blocks: what waits on it. fronts: the fronts it belongs to. asked_on: when it was first put to him, as written. filed_by: your name.")
+    @tool(description="File a decision owed: a question waiting on Andy's answer. blocks: what waits on it. fronts: the fronts it belongs to. asked_on: when it was first put to him, as written. filed_by: your name.")
     def add_decision(question: str, filed_by: str, blocks: Optional[str] = None, asked_on: Optional[str] = None,
                      fronts: Optional[list[str]] = None, came_from: Optional[str] = None) -> dict:
         return run(lambda con: jn.add_decision(con, question=question, who=filed_by, blocks=blocks, asked_on=asked_on, fronts=fronts,
                                                came_from=came_from))
 
-    @server.tool(description="Change a decision owed by adding a version: record Andy's answer (answer, in his words: it becomes 'answered'), mark it dropped, or reword it. why: what changed. Every earlier version is kept.")
+    @tool(description="Change a decision owed by adding a version: record Andy's answer (answer, in his words: it becomes 'answered'), mark it dropped, or reword it. why: what changed. Every earlier version is kept.")
     def update_decision(decision_id: str, why: str, filed_by: str, question: Optional[str] = None, blocks: Optional[str] = None,
                         status: Optional[str] = None, answer: Optional[str] = None, asked_on: Optional[str] = None,
                         add_fronts: Optional[list[str]] = None) -> dict:
         return run(lambda con: jn.update_decision(con, decision_id, who=filed_by, why=why, question=question, blocks=blocks, status=status,
                                                   answer=answer, asked_on=asked_on, add_fronts=add_fronts))
 
-    @server.tool(description="Record how two things depend on each other, so the brief can check their order: kind 'waits on' (from_id can't happen until on_id has: serving an offer waits on a file-stamped complaint) or 'follows' (from_id is planned to come after on_id: mediation follows the offer). Either can be a clock, decision owed, ruling, note, draft, front or open item. why: in a line. filed_by: your name.")
+    @tool(description="Record how two things depend on each other, so the brief can check their order: kind 'waits on' (from_id can't happen until on_id has: serving an offer waits on a file-stamped complaint) or 'follows' (from_id is planned to come after on_id: mediation follows the offer). Either can be a clock, decision owed, ruling, note, draft, front or open item. why: in a line. filed_by: your name.")
     def add_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
         return run(lambda con: jn.add_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
 
-    @server.tool(description="End a dependency that no longer holds. It's kept, marked ended, with why.")
+    @tool(description="End a dependency that no longer holds. It's kept, marked ended, with why.")
     def end_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
         return run(lambda con: jn.end_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
 
-    @server.tool(description="The dependencies that hold now (waits on, follows), all of them or those touching one item.")
+    @tool(description="The dependencies that hold now (waits on, follows), all of them or those touching one item.")
     def list_dependencies(item_id: Optional[str] = None) -> dict:
         return run(lambda con: jn.dependencies(con, item_id))
 
-    @server.tool(description="Record that an outside channel was read in full: 'Gmail', 'court portal', 'e-filing', 'paper mail' or 'Proton'. read_by: who read it. how: the tool used, or 'Andy's word'. read_at: when (ISO, with its zone), if not now. The open register shows when each channel was last read, so the record says how fresh its view of the world is.")
+    @tool(description="Record that an outside channel was read in full: 'Gmail', 'court portal', 'e-filing', 'paper mail' or 'Proton'. read_by: who read it. how: the tool used, or 'Andy's word'. read_at: when (ISO, with its zone), if not now. The open register shows when each channel was last read, so the record says how fresh its view of the world is.")
     def record_channel_read(channel: str, read_by: str, how: Optional[str] = None, read_at: Optional[str] = None,
                             note: Optional[str] = None) -> dict:
         return run(lambda con: _progress.record_channel_read(con, channel=channel, read_by=read_by, how=how, read_at=read_at, note=note))
 
-    @server.tool(description="The open register (the 'open' command) and its one-line footer, counted from the record now: arrivals not taken in, papers drafted and not sent (add the mailbox's own drafts, which live outside the record), live defects (open contradictions), the next clock in both time zones, clocks inside fourteen days, and what's with the person (open items, marks waiting for their reading). States the state; never an instruction.")
+    @tool(description="The open register (the 'open' command) and its one-line footer, counted from the record now: arrivals not taken in, papers drafted and not sent (add the mailbox's own drafts, which live outside the record), live defects (open contradictions), the next clock in both time zones, clocks inside fourteen days, and what's with the person (open items, marks waiting for their reading). States the state; never an instruction.")
     def open_register() -> dict:
         return run(lambda con: _progress.open_register(con))
 
     # ---------------------------------------------------------------------------------------------- the workbench
-    @server.tool(description="The workbench review: front by front (what moved, what's stalled, what has no next step), anything new in the record since a lead, theory, front or evidence item last changed, stalled notes, notes with no next move, anything not on a front, likely duplicates, the top theories to work, and what's waiting on evidence wanted and the drafts. Call it at the start of every session. Memories are only listed with include_memories=True.")
+    @tool(description="The workbench review: front by front (what moved, what's stalled, what has no next step), anything new in the record since a lead, theory, front or evidence item last changed, stalled notes, notes with no next move, anything not on a front, likely duplicates, the top theories to work, and what's waiting on evidence wanted and the drafts. Call it at the start of every session. Memories are only listed with include_memories=True.")
     def review(stalled_days: int = 21, limit: int = 10, include_memories: bool = False) -> dict:
         return run(lambda con: _review(con, stalled_days=stalled_days, limit=limit, include_memories=include_memories))
 
-    @server.tool(description="List working notes, most recently changed first: theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. status: live (open or working, the default), all, open, working, parked, dead end, done, in record or merged. front: only notes hung on that front (FR2).")
+    @tool(description="List working notes, most recently changed first: theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. status: live (open or working, the default), all, open, working, parked, dead end, done, in record or merged. front: only notes hung on that front (FR2).")
     def list_notes(kind: Optional[str] = None, status: str = "live", front: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
         return run(lambda con: wb.list_notes(con, kind, status, limit, offset, front))
 
-    @server.tool(description="Read one working note (N12) in full: its words, next move, the fronts it hangs on, what it links to, and its versions. history=True also gives the words of every earlier version.")
+    @tool(description="Read one working note (N12) in full: its words, next move, the fronts it hangs on, what it links to, and its versions. history=True also gives the words of every earlier version.")
     def open_note(note_id: str, history: bool = False) -> dict:
         return run(lambda con: wb.open_note(con, note_id, history))
 
-    @server.tool(description="File a new working note. Not part of the record, and never a fact. kind: strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary or general. next_move: what moves it on (for a lead, what would settle it; for a theory, what would prove or kill it). links: ids it relates to, including the front it belongs to (FR2), pages, facts, letters, statements and other notes. came_from: where it came from (e.g. 'chat with Andy, 9 Nov 2026'). jogged_by: for a memory, what brought it back. filed_by: your name.")
+    @tool(description="File a new working note. Not part of the record, and never a fact. kind: strategy, theory, idea, lead, memory, observation, decision, next step, standing, summary or general. next_move: what moves it on (for a lead, what would settle it; for a theory, what would prove or kill it). links: ids it relates to, including the front it belongs to (FR2), pages, facts, letters, statements and other notes. came_from: where it came from (e.g. 'chat with Andy, 9 Nov 2026'). jogged_by: for a memory, what brought it back. filed_by: your name.")
     def add_note(kind: str, title: str, body: str, filed_by: str, next_move: Optional[str] = None, came_from: Optional[str] = None,
                  jogged_by: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
         def _a(con):
@@ -417,27 +537,27 @@ def build_server(db_path: str) -> MCPServer:
                                                "Tell the person in one line what you filed."}
         return run(_a)
 
-    @server.tool(description="Change a working note: new words, a new title, status (open, working, parked, dead end, done, in record), kind, next move (an empty string clears it), or new links (such as the front it belongs to). Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
+    @tool(description="Change a working note: new words, a new title, status (open, working, parked, dead end, done, in record), kind, next move (an empty string clears it), or new links (such as the front it belongs to). Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
     def update_note(note_id: str, why: str, filed_by: str, title: Optional[str] = None, body: Optional[str] = None,
                     status: Optional[str] = None, kind: Optional[str] = None, next_move: Optional[str] = None, came_from: Optional[str] = None,
                     jogged_by: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: wb.update_note(con, note_id, who=filed_by, why=why, title=title, body=body, status=status, kind=kind,
                                               came_from=came_from, jogged_by=jogged_by, next_move=next_move, add_links=add_links or []))
 
-    @server.tool(description="Fold a duplicate note into the note it repeats, after the person says yes: the spare is marked merged (kept and searchable, never deleted) and its links, including its fronts, carry over to the keeper. Fold in any words the spare has that the keeper lacks with update_note first. why: a few words. filed_by: your name.")
+    @tool(description="Fold a duplicate note into the note it repeats, after the person says yes: the spare is marked merged (kept and searchable, never deleted) and its links, including its fronts, carry over to the keeper. Fold in any words the spare has that the keeper lacks with update_note first. why: a few words. filed_by: your name.")
     def merge_notes(spare: str, into: str, why: str, filed_by: str) -> dict:
         return run(lambda con: wb.merge_notes(con, spare, into, who=filed_by, why=why))
 
     # ------------------------------------------------------------------------------------------------- fronts
-    @server.tool(description="The strategy lane: the entries at the top of the lane (ground rules for every front), then each front with its state, aim, when it last changed, and how much hangs off it.")
+    @tool(description="The strategy lane: the entries at the top of the lane (ground rules for every front), then each front with its state, aim, when it last changed, and how much hangs off it.")
     def list_fronts() -> dict:
         return run(fr.list_fronts)
 
-    @server.tool(description="Read one front (FR2) in full: its aim, where it stands now, what would win or lose it, its state, everything hanging off it (notes by kind, evidence wanted, drafts) and what it rests on, and its versions. history=True gives the words of every earlier version.")
+    @tool(description="Read one front (FR2) in full: its aim, where it stands now, what would win or lose it, its state, everything hanging off it (notes by kind, evidence wanted, drafts) and what it rests on, and its versions. history=True gives the words of every earlier version.")
     def open_front(front_id: str, history: bool = False) -> dict:
         return run(lambda con: fr.open_front(con, front_id, history))
 
-    @server.tool(description="Open a new front, or add an entry at the top of the lane (kind='top of lane': a ground rule or standing material for every front). position: where it stands now. aim, win_if, lose_if: what it's for and what would win or lose it. state: active, paused, won, lost or dropped. filed_by: your name.")
+    @tool(description="Open a new front, or add an entry at the top of the lane (kind='top of lane': a ground rule or standing material for every front). position: where it stands now. aim, win_if, lose_if: what it's for and what would win or lose it. state: active, paused, won, lost or dropped. filed_by: your name.")
     def add_front(title: str, position: str, filed_by: str, aim: Optional[str] = None, win_if: Optional[str] = None, lose_if: Optional[str] = None,
                   state: str = "active", kind: str = "front", came_from: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
         def _a(con):
@@ -446,26 +566,26 @@ def build_server(db_path: str) -> MCPServer:
             return {"front_id": fid, "message": f"Opened {fid}. It's strategy on the workbench, not part of the record. Tell the person in one line."}
         return run(_a)
 
-    @server.tool(description="Change a front by adding a version: a new position (where it stands now), aim, what would win or lose it (win_if, lose_if; an empty string clears one), or state (active, paused, won, lost, dropped). Every earlier version is kept. why: what changed it. add_links: notes, evidence items or drafts to hang on it, or record facts and pages it rests on. filed_by: your name.")
+    @tool(description="Change a front by adding a version: a new position (where it stands now), aim, what would win or lose it (win_if, lose_if; an empty string clears one), or state (active, paused, won, lost, dropped). Every earlier version is kept. why: what changed it. add_links: notes, evidence items or drafts to hang on it, or record facts and pages it rests on. filed_by: your name.")
     def update_front(front_id: str, why: str, filed_by: str, title: Optional[str] = None, position: Optional[str] = None, aim: Optional[str] = None,
                      win_if: Optional[str] = None, lose_if: Optional[str] = None, state: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: fr.update_front(con, front_id, who=filed_by, why=why, title=title, position=position, aim=aim, win_if=win_if,
                                                lose_if=lose_if, state=state, add_links=add_links or []))
 
-    @server.tool(description="Hang several things on a front at once: working notes, evidence-wanted items, drafts, rulings and decisions owed go on it; clocks, letters, contradictions, facts, pages, documents and statements become things the front rests on, and the brief shows the clocks as that front's dates. Use it to clear what the review says isn't on a front, after the person agrees. filed_by: your name.")
+    @tool(description="Hang several things on a front at once: working notes, evidence-wanted items, drafts, rulings and decisions owed go on it; clocks, letters, contradictions, facts, pages, documents and statements become things the front rests on, and the brief shows the clocks as that front's dates. Use it to clear what the review says isn't on a front, after the person agrees. filed_by: your name.")
     def hang_on_front(front_id: str, ids: list[str], filed_by: str) -> dict:
         return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
 
     # -------------------------------------------------------------------------------------------- evidence wanted
-    @server.tool(description="The evidence-wanted list: what's still to come into the record. state: live (not held, asked for, or not sorted; the default), all, held, not held, asked for or not sorted. Each item shows where it's coming from, what settles it, and the fronts it's on.")
+    @tool(description="The evidence-wanted list: what's still to come into the record. state: live (not held, asked for, or not sorted; the default), all, held, not held, asked for or not sorted. Each item shows where it's coming from, what settles it, and the fronts it's on.")
     def list_evidence_wanted(state: str = "live") -> dict:
         return run(lambda con: ev.list_evidence(con, state))
 
-    @server.tool(description="Read one evidence-wanted item (L22) in full, with its fronts, the notes that link to it, and its versions. history=True gives every earlier version's words.")
+    @tool(description="Read one evidence-wanted item (L22) in full, with its fronts, the notes that link to it, and its versions. history=True gives every earlier version's words.")
     def open_evidence(item_id: str, history: bool = False) -> dict:
         return run(lambda con: ev.open_evidence(con, item_id, history))
 
-    @server.tool(description="Put an item on the evidence-wanted list. state: not held (default), asked for, held or not sorted. coming_from: who has it or how it will be got. settled_by: the document, page or banked entry that settles it, if it's already in the record. links: the front(s) it supports (FR2). filed_by: your name.")
+    @tool(description="Put an item on the evidence-wanted list. state: not held (default), asked for, held or not sorted. coming_from: who has it or how it will be got. settled_by: the document, page or banked entry that settles it, if it's already in the record. links: the front(s) it supports (FR2). filed_by: your name.")
     def add_evidence(title: str, filed_by: str, body: Optional[str] = None, state: str = "not held", coming_from: Optional[str] = None,
                      settled_by: Optional[str] = None, links: Optional[list[str]] = None) -> dict:
         def _a(con):
@@ -473,56 +593,56 @@ def build_server(db_path: str) -> MCPServer:
             return {"item_id": iid, "message": f"Added {iid} to evidence wanted. Tell the person in one line."}
         return run(_a)
 
-    @server.tool(description="Change an evidence-wanted item by adding a version: its state (held, not held, asked for, not sorted), where it's coming from, or what settles it (a document, page stamp or banked entry in the record; name it when you mark an item held). add_links: front(s) it supports. why: what changed. filed_by: your name.")
+    @tool(description="Change an evidence-wanted item by adding a version: its state (held, not held, asked for, not sorted), where it's coming from, or what settles it (a document, page stamp or banked entry in the record; name it when you mark an item held). add_links: front(s) it supports. why: what changed. filed_by: your name.")
     def update_evidence(item_id: str, why: str, filed_by: str, state: Optional[str] = None, coming_from: Optional[str] = None,
                         settled_by: Optional[str] = None, title: Optional[str] = None, body: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: ev.update_evidence(con, item_id, who=filed_by, why=why, state=state, coming_from=coming_from, settled_by=settled_by,
                                                   title=title, body=body, add_links=add_links or []))
 
     # ------------------------------------------------------------------------------------------------------- intake
-    @server.tool(description="The intake tray: new documents waiting to be taken in (unread until then), and intakes in progress with how many pages are done.")
+    @tool(description="The intake tray: new documents waiting to be taken in (unread until then), and intakes in progress with how many pages are done.")
     def intake_tray() -> dict:
         return run(ik.tray)
 
-    @server.tool(description="Put a new file in the tray as a document waiting for intake. file_path: a file already saved in the case folder (a path inside it, such as 'Inbox/2026-11-10/letter.pdf', is read from the case folder). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
+    @tool(description="Put a new file in the tray as a document waiting for intake. file_path: a file already saved in the case folder (a path inside it, such as 'Inbox/2026-11-10/letter.pdf', is read from the case folder). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
     def add_document(file_path: str, filed_by: str, source: Optional[str] = None) -> dict:
         return run(lambda con: ik.add_document(con, file_path, who=filed_by, source=source))
 
-    @server.tool(description="Put anything that has arrived into the tray, as a PDF: a PDF or picture goes in as it is; an email (.eml) becomes a PDF of its headers and words, and each attachment goes in on its own; a saved web page (.html), text file (.txt, .md) or data file (.json, such as a read of the court's portal) becomes a PDF of itself; a recording goes in as its transcript (save the words as a text file in the case folder and pass transcript and transcribed_by). Made offline: nothing is fetched from the internet. The original is kept beside what's made. An office file (Word and the like) is refused: save it as a PDF first. file_path: a file in the case folder (a relative path is read from it). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
+    @tool(description="Put anything that has arrived into the tray, as a PDF: a PDF or picture goes in as it is; an email (.eml) becomes a PDF of its headers and words, and each attachment goes in on its own; a saved web page (.html), text file (.txt, .md) or data file (.json, such as a read of the court's portal) becomes a PDF of itself; a recording goes in as its transcript (save the words as a text file in the case folder and pass transcript and transcribed_by). Made offline: nothing is fetched from the internet. The original is kept beside what's made. An office file (Word and the like) is refused: save it as a PDF first. file_path: a file in the case folder (a relative path is read from it). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
     def add_arrival(file_path: str, filed_by: str, source: Optional[str] = None, transcript: Optional[str] = None,
                     transcribed_by: Optional[str] = None) -> dict:
         from .arrivals import arrive
         return run(lambda con: arrive(con, file_path, who=filed_by, source=source, transcript=transcript, transcribed_by=transcribed_by))
 
-    @server.tool(description="Start taking in a document from the tray (DOC0412): says what the file really is (its type from its own bytes, its fingerprint, size and pages) and gives each page its permanent stamp. Then work page by page: render_page, record_look, extract_page, page_done. filed_by: your name.")
+    @tool(description="Start taking in a document from the tray (DOC0412): says what the file really is (its type from its own bytes, its fingerprint, size and pages) and gives each page its permanent stamp. Then work page by page: render_page, record_look, extract_page, page_done. filed_by: your name.")
     def intake_start(doc_id: str, filed_by: str) -> dict:
         return run(lambda con: ik.start(con, doc_id, who=filed_by))
 
-    @server.tool(description="See a page of a document being taken in, as a picture: the whole page at 200 dpi (a photo at its own size, enlarged when small), or with box=[left, top, right, bottom] (shares of the page, 0 to 1) a 400-dpi close-up of a mark. Look at it before anything else; no machine text comes with it. filed_by: your name.")
+    @tool(description="See a page of a document being taken in, as a picture: the whole page at 200 dpi (a photo at its own size, enlarged when small), or with box=[left, top, right, bottom] (shares of the page, 0 to 1) a 400-dpi close-up of a mark. Look at it before anything else; no machine text comes with it. filed_by: your name.")
     def render_page(stamp: str, filed_by: str, box: Optional[list[float]] = None) -> list:
         out = run(lambda con: ik.render(con, stamp, who=filed_by, box=box))
         if "result" not in out:
             return [out]
         return [out, Image(data=_viewable(out["result"]["on_disk"]), format="jpeg")]
 
-    @server.tool(description="Record the look at a page, from its picture alone, before its machine text: page_type (native_text, scan, hybrid, image_only or blank), marks (any of signature_ink, signature_image, stamp, handwriting, checkbox, tick, circled_token, redaction_box; or none), contested (true when a mark decides something or needs a close-up), and note: one sentence saying what kind of page it is, not what it says. Kept as written. filed_by: your name.")
+    @tool(description="Record the look at a page, from its picture alone, before its machine text: page_type (native_text, scan, hybrid, image_only or blank), marks (any of signature_ink, signature_image, stamp, handwriting, checkbox, tick, circled_token, redaction_box; or none), contested (true when a mark decides something or needs a close-up), and note: one sentence saying what kind of page it is, not what it says. Kept as written. filed_by: your name.")
     def record_look(stamp: str, page_type: str, marks: list[str], contested: bool, note: str, filed_by: str) -> dict:
         return run(lambda con: ik.look(con, stamp, who=filed_by, page_type=page_type, marks=marks, contested=contested, note=note))
 
-    @server.tool(description="Record what a contested mark reads, from its close-up alone (render_page with a box first), before the page's machine text. load_bearing: true when it decides a service date or method, a signature in dispute, or a redaction over a term that matters; that needs a second reading by someone else (independent=true, in their name, e.g. the person's answer when you showed them the close-up). filed_by: whose reading it is.")
+    @tool(description="Record what a contested mark reads, from its close-up alone (render_page with a box first), before the page's machine text. load_bearing: true when it decides a service date or method, a signature in dispute, or a redaction over a term that matters; that needs a second reading by someone else (independent=true, in their name, e.g. the person's answer when you showed them the close-up). filed_by: whose reading it is.")
     def read_mark(stamp: str, reading: str, filed_by: str, load_bearing: bool = False, independent: bool = False) -> dict:
         return run(lambda con: ik.read_mark(con, stamp, who=filed_by, reading=reading, load_bearing=load_bearing, independent=independent))
 
-    @server.tool(description="When two readings of a load-bearing mark differ: after comparing it with another instance of the same mark elsewhere in the record (the third source), say which reading stands (keep: primary or independent) and how it was resolved. The other reading is marked withdrawn. filed_by: your name.")
+    @tool(description="When two readings of a load-bearing mark differ: after comparing it with another instance of the same mark elsewhere in the record (the third source), say which reading stands (keep: primary or independent) and how it was resolved. The other reading is marked withdrawn. filed_by: your name.")
     def resolve_mark(stamp: str, keep: str, how: str, filed_by: str) -> dict:
         return run(lambda con: ik.resolve_mark(con, stamp, who=filed_by, keep=keep, how=how))
 
-    @server.tool(description="The third source, step one: when two readings of a load-bearing mark differ, list pages elsewhere in the record whose looks record the same kind of mark (a signature, stamp, handwriting, tick, circled token or redaction), same document first, then pages whose file the record holds.")
+    @tool(description="The third source, step one: when two readings of a load-bearing mark differ, list pages elsewhere in the record whose looks record the same kind of mark (a signature, stamp, handwriting, tick, circled token or redaction), same document first, then pages whose file the record holds.")
     def mark_candidates(stamp: str) -> dict:
         from .marks import candidates
         return run(lambda con: candidates(con, stamp))
 
-    @server.tool(description="The third source, step two: measure the contested mark on stamp (its latest close-up) against another instance of the same mark on other_stamp. With no other_box, the other page comes back small so you can find the mark; then call again with other_box=[left, top, right, bottom] (shares of the page). Returns the other close-up and the measurement: each mark's ink box, shape and ink count, and the best overlap of the two shapes scaled to one size (a reused image overlaps near 1.0 with ink counts alike; two executions by one hand overlap far less). A measurement, not a view: the person decides, then resolve_mark records it. filed_by: your name.")
+    @tool(description="The third source, step two: measure the contested mark on stamp (its latest close-up) against another instance of the same mark on other_stamp. With no other_box, the other page comes back small so you can find the mark; then call again with other_box=[left, top, right, bottom] (shares of the page). Returns the other close-up and the measurement: each mark's ink box, shape and ink count, and the best overlap of the two shapes scaled to one size (a reused image overlaps near 1.0 with ink counts alike; two executions by one hand overlap far less). A measurement, not a view: the person decides, then resolve_mark records it. filed_by: your name.")
     def compare_marks(stamp: str, other_stamp: str, filed_by: str, other_box: Optional[list[float]] = None) -> list:
         from .marks import compare
         holder = {}
@@ -543,38 +663,38 @@ def build_server(db_path: str) -> MCPServer:
         im.save(buf, "JPEG", quality=88)
         return [out, Image(data=buf.getvalue(), format="jpeg")]
 
-    @server.tool(description="Read a page's machine text, only after its look (and the reading of any contested mark): its text layer and Tesseract on the picture, banked as machine-read text (a finding aid; the page is the evidence). Returns the text. filed_by: your name.")
+    @tool(description="Read a page's machine text, only after its look (and the reading of any contested mark): its text layer and Tesseract on the picture, banked as machine-read text (a finding aid; the page is the evidence). Returns the text. filed_by: your name.")
     def extract_page(stamp: str, filed_by: str) -> dict:
         return run(lambda con: ik.extract(con, stamp, who=filed_by))
 
-    @server.tool(description="Finish a page: disagreement is what the machine text says that the page as you saw it doesn't, or the reverse ('none' is an answer); flags are what's on the page, from the list (signature_line_empty, field_empty, date_inconsistent_on_face, year_mismatch, mark_over_text, duplicate_mark, redaction_present, text_under_redaction, credential_in_plain_text, frame_cutoff, resolution_below_floor, sidecar_zero_bytes, page_will_not_render), or none. filed_by: your name.")
+    @tool(description="Finish a page: disagreement is what the machine text says that the page as you saw it doesn't, or the reverse ('none' is an answer); flags are what's on the page, from the list (signature_line_empty, field_empty, date_inconsistent_on_face, year_mismatch, mark_over_text, duplicate_mark, redaction_present, text_under_redaction, credential_in_plain_text, frame_cutoff, resolution_below_floor, sidecar_zero_bytes, page_will_not_render), or none. filed_by: your name.")
     def page_done(stamp: str, disagreement: str, filed_by: str, flags: Optional[list[str]] = None) -> dict:
         return run(lambda con: ik.page_done(con, stamp, who=filed_by, disagreement=disagreement, flags=flags or []))
 
-    @server.tool(description="Where an intake stands, page by page, with its check lines (ORDER CHECK, MARK CHECK, FLAG COUNT, BANK CHECK) and the next step.")
+    @tool(description="Where an intake stands, page by page, with its check lines (ORDER CHECK, MARK CHECK, FLAG COUNT, BANK CHECK) and the next step.")
     def intake_status(doc_id: str) -> dict:
         return run(lambda con: ik.status(con, doc_id))
 
-    @server.tool(description="Finish taking in a document once every page is done: it checks the order, the marks, every page's comparison and that every page is banked, prints INTAKE COMPLETE, puts the document in the record, and lists the open leads, theories, fronts and evidence wanted it may bear on. Only then say anything about what it means, and propose facts from its pages. filed_by: your name.")
+    @tool(description="Finish taking in a document once every page is done: it checks the order, the marks, every page's comparison and that every page is banked, prints INTAKE COMPLETE, puts the document in the record, and lists the open leads, theories, fronts and evidence wanted it may bear on. Only then say anything about what it means, and propose facts from its pages. filed_by: your name.")
     def intake_done(doc_id: str, filed_by: str) -> dict:
         return run(lambda con: ik.finish(con, doc_id, who=filed_by))
 
     # ------------------------------------------------------------------------------------------ drafts and filings
-    @server.tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2).")
+    @tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2).")
     def list_drafts(status: Optional[str] = None, front: Optional[str] = None) -> dict:
         return run(lambda con: dr.list_drafts(con, status, front))
 
-    @server.tool(description="Read one draft (DR3): its kind, status, front, every recorded file version with its fingerprint, and its history. history=True gives every earlier version.")
+    @tool(description="Read one draft (DR3): its kind, status, front, every recorded file version with its fingerprint, and its history. history=True gives every earlier version.")
     def open_draft(draft_id: str, history: bool = False) -> dict:
         return run(lambda con: dr.open_draft(con, draft_id, history))
 
-    @server.tool(description="Record a new draft or filing. kind: motion, letter, stipulation, pleading, discovery set, proposed order, brief, other or not sorted. status: draft (default), sent, served, filed. front_id: the front it belongs to. file_path: its first version, a file already saved in the case folder (a path inside the case folder, such as 'Drafts and filings/letter v1.docx', is read from the case folder). label: the version's name (e.g. 'v1'). filed_by: your name.")
+    @tool(description="Record a new draft or filing. kind: motion, letter, stipulation, pleading, discovery set, proposed order, brief, other or not sorted. status: draft (default), sent, served, filed. front_id: the front it belongs to. file_path: its first version, a file already saved in the case folder (a path inside the case folder, such as 'Drafts and filings/letter v1.docx', is read from the case folder). label: the version's name (e.g. 'v1'). filed_by: your name.")
     def add_draft(title: str, kind: str, filed_by: str, status: str = "draft", front_id: Optional[str] = None,
                   file_path: Optional[str] = None, label: Optional[str] = None) -> dict:
         return run(lambda con: dr.add_draft(con, title=title, kind=kind, who=filed_by, status=status, front_id=front_id,
                                             file_path=file_path, label=label))
 
-    @server.tool(description="Change a draft by adding a version: a new file version (file_path, a file saved in the case folder under a new name; label e.g. 'v2'), its status (sent, served or filed: put the date in why), kind, front or title. Every earlier version and every recorded file is kept. filed_by: your name.")
+    @tool(description="Change a draft by adding a version: a new file version (file_path, a file saved in the case folder under a new name; label e.g. 'v2'), its status (sent, served or filed: put the date in why), kind, front or title. Every earlier version and every recorded file is kept. filed_by: your name.")
     def update_draft(draft_id: str, why: str, filed_by: str, file_path: Optional[str] = None, label: Optional[str] = None,
                      status: Optional[str] = None, kind: Optional[str] = None, front_id: Optional[str] = None, title: Optional[str] = None) -> dict:
         def _u(con):

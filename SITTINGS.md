@@ -604,3 +604,15 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
 - Found while doing it: the dev extras named no YAML reader, so on a fresh install six of the guard's tests failed for
   that alone (the guard refuses every tick without one, as it should). The extras now name PyYAML and ruamel.yaml, and
   the guard's tests say so in one plain line when neither is there. All 176 pass on Sonic in the review copy.
+
+**Sitting 13, continued: Fable's two problems from the tidy-up** (Andy: "yes fix fables probs")
+- The two-call session start had stopped working: the plug's library sends every answer indented two spaces a level, so
+  session_start reached Hermes at 109,169 characters for 82,503 of content (measured on the live record, read-only),
+  past the 100,000 Hermes shows whole, and every chat fell back to seven reads. Every answer now goes out as compact
+  JSON, and session_start, fronts_now and open_many stay under 90,000 characters by leaving out whole parts (the open
+  register keeps its footer line), each saying what's left out and which tool reads it. A clock left out isn't counted
+  as read until clocks is called.
+- Each record open was its own call, so a long tidy-up part filled the chat before it could report (the instructions
+  asked it to read each thing before hanging it). open_many opens up to 20 numbers in one call, each exactly as
+  open_by_number gives it and marked read; one that can't be opened is listed and the rest still open; what doesn't
+  fit is named, not opened and not counted as read.

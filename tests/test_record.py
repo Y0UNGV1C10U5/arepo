@@ -162,7 +162,7 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "intake_tray", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
                      "extract_page", "page_done", "intake_status", "intake_done",
                      "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "progress", "open_register",
-                     "add_arrival", "mark_candidates", "compare_marks", "session_start", "fronts_now", "open_by_number", "brief",
+                     "add_arrival", "mark_candidates", "compare_marks", "session_start", "fronts_now", "open_by_number", "open_many", "brief",
                      "list_rulings", "add_ruling", "update_ruling", "list_decisions", "add_decision", "update_decision",
                      "add_dependency", "end_dependency", "list_dependencies", "record_channel_read"}
     # It can propose facts, clocks, letters and contradictions (and changes to them), keep the workbench and its lanes, and take in new documents
