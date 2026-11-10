@@ -15,8 +15,11 @@ import sqlite3
 from ..db import ArepoError, audit, begin_write, connect, now, set_meta, sha256_file
 from ..search import rebuild
 
-FILE_HEAD = re.compile(r"^## FILE: (.+?) \((\d+) pages?\)\s*$")
-PAGE_HEAD = re.compile(r"^### (.+?) — PAGE (\d+) \((\d+)B\)(.*)$")
+# The banks were written over three months in four layouts: "## FILE: name (N pages)" or "## FILE: name — sha256 … — N pages"
+# or just "## FILE: name"; "### name — PAGE n (NB)" or "### name — PAGE n" (an ASCII hyphen in one bank); page text in one
+# fenced block, several (one per reading method), or none at all (the text runs to the next heading).
+FILE_HEAD = re.compile(r"^## FILE: (.+?)(?:\s+\((\d+) pages?\)|\s+[—-]+\s+sha256\s+[0-9a-fA-F]{64}\s+[—-]+\s+(\d+) pages?)?\s*$")
+PAGE_HEAD = re.compile(r"^### (.+?) [—-] PAGE (\d+)(?: \((\d+)B\))?(.*)$")
 OUTSIDE_REF = re.compile(r"·\s*(.+?)\s+p(\d+)\s*(?:\((.*)\))?\s*$")
 OTHER_BANK = re.compile(r"(OCR_TEXT_BANK_\S+?\.md)")
 GRADE = "machine-read"
@@ -24,9 +27,10 @@ MACHINE_NOTE = "Machine-read text (OCR). A finding aid: look at the page itself 
 
 
 def parse_ocr_bank(path: str):
-    """Returns (title, preamble, files). Each file: name, pages_declared, line, notes, pages.
-    Each page: name, page, bytes, flag, text, line_start, line_end. Only text inside a page's fenced block is page text;
-    any other words under a file are kept as that file's notes, so nothing is dropped."""
+    """Returns (title, preamble, files). Each file: name, pages_declared (None when the heading gives no count), line, notes,
+    pages. Each page: name, page, bytes (None when the heading gives none), flag, text, line_start, line_end. A page's text
+    is every fenced block under its heading, joined; a page with no fenced block keeps the lines under its heading as its
+    text. Any other words under a file are kept as that file's notes, so nothing is dropped."""
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")
     title = lines[0][2:].strip() if lines and lines[0].startswith("# ") else os.path.basename(path)
@@ -38,33 +42,47 @@ def parse_ocr_bank(path: str):
             if line.strip() == "```":
                 in_fence = False
                 cur_page["line_end"] = i
+                cur_page["blocks"].append("\n".join(cur_page.pop("block")))
             else:
-                cur_page["text_lines"].append(line)
+                cur_page["block"].append(line)
             continue
         m = FILE_HEAD.match(line)
         if m:
-            cur_file = {"name": m.group(1).strip(), "pages_declared": int(m.group(2)), "line": i, "notes": [], "pages": []}
+            declared = m.group(2) or m.group(3)
+            cur_file = {"name": m.group(1).strip(), "pages_declared": int(declared) if declared else None, "line": i,
+                        "notes": [], "pages": []}
             files.append(cur_file)
             cur_page = None
             continue
         m = PAGE_HEAD.match(line)
         if m and cur_file is not None:
-            cur_page = {"name": m.group(1).strip(), "page": int(m.group(2)), "bytes": int(m.group(3)),
-                        "flag": m.group(4).strip(), "line_start": i, "line_end": i, "text_lines": [], "fenced": False}
+            cur_page = {"name": m.group(1).strip(), "page": int(m.group(2)), "bytes": int(m.group(3)) if m.group(3) else None,
+                        "flag": m.group(4).strip(), "line_start": i, "line_end": i, "blocks": [], "loose": []}
             cur_file["pages"].append(cur_page)
             continue
-        if cur_page is not None and line.strip().startswith("```") and not cur_page["fenced"]:
+        if cur_page is not None and line.strip().startswith("```"):
             in_fence = True
-            cur_page["fenced"] = True
+            cur_page["block"] = []
             continue
         if cur_file is None:
             preamble.append(line)
+        elif cur_page is not None and line.strip() != "---":
+            cur_page["loose"].append((i, line))
         elif line.strip() and line.strip() != "---":
             cur_file["notes"].append(line)
     for f in files:
         for p in f["pages"]:
-            p["text"] = "\n".join(p.pop("text_lines"))
-            p.pop("fenced")
+            loose = p.pop("loose")
+            if p["blocks"]:
+                p["text"] = "\n\n".join(p["blocks"])
+                f["notes"].extend(line for _, line in loose if line.strip())
+            else:
+                while loose and not loose[-1][1].strip():
+                    loose.pop()
+                p["text"] = "\n".join(line for _, line in loose).strip("\n")
+                if loose:
+                    p["line_end"] = loose[-1][0]
+            p.pop("blocks")
     return title, "\n".join(preamble).strip(), files
 
 
@@ -95,7 +113,7 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
             body = "\n\n".join(f"--- page {p['page']} ---\n{p['text']}" for p in f["pages"])
             if f["notes"]:
                 body += "\n\n--- notes in the bank ---\n" + "\n".join(f["notes"])
-            if len(f["pages"]) != f["pages_declared"]:
+            if f["pages_declared"] is not None and len(f["pages"]) != f["pages_declared"]:
                 short_files.append(f"{f['name']} ({len(f['pages'])} of {f['pages_declared']} pages)")
             con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num, added_at) "
                         "VALUES (?, 'ocr_file', ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?)",

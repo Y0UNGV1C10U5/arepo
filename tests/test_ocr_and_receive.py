@@ -213,3 +213,50 @@ def test_an_older_database_is_refused_with_a_plain_message(sample_db):
     con.close()
     with pytest.raises(ArepoError, match="older Arepo"):
         connect(db)
+
+
+def test_parse_reads_the_later_layouts(tmp_path):
+    """The banks after August use other headings: a sha256 and page count after the name, or no count; page headings
+    with no byte count or with an ASCII hyphen; text in several fenced blocks, or in none. Made-up text."""
+    from arepo.importers.ocr_bank import parse_ocr_bank
+    bank = tmp_path / "OCR_TEXT_BANK_LATER.md"
+    bank.write_text("\n".join([
+        "# OCR TEXT BANK — made up",
+        "",
+        "## FILE: filed.pdf — sha256 " + "a" * 64 + " — 2 pages",
+        "",
+        "### filed.pdf — PAGE 1",
+        "(bytes — layout 30; tesseract psm6 28)",
+        "[text layer — pdftotext -layout]",
+        "   1   SAMPLE PLAINTIFF",
+        "   2   In Pro Per",
+        "",
+        "### filed.pdf — PAGE 2",
+        "(bytes — layout 12)",
+        "PROOF OF SERVICE",
+        "",
+        "## FILE: portal.pdf",
+        "### portal.pdf — PAGE 1",
+        "[text layer, pdftotext -layout]",
+        "```",
+        "Reservation made",
+        "```",
+        "[tesseract --psm 6]",
+        "```text",
+        "Reservation rnade",
+        "```",
+        "---",
+        "## FILE: set_two.pdf",
+        "### set_two.pdf - PAGE 1",
+        "bytes: pdftotext 9 · marker: DISAGREE",
+        "```text",
+        "Set Two",
+        "```",
+    ]), encoding="utf-8")
+    _, _, files = parse_ocr_bank(str(bank))
+    assert [(f["name"], f["pages_declared"], len(f["pages"])) for f in files] == [("filed.pdf", 2, 2), ("portal.pdf", None, 1), ("set_two.pdf", None, 1)]
+    p1, p2 = files[0]["pages"]
+    assert "SAMPLE PLAINTIFF" in p1["text"] and "In Pro Per" in p1["text"] and p1["bytes"] is None and p2["text"].endswith("PROOF OF SERVICE")
+    portal = files[1]["pages"][0]
+    assert portal["text"] == "Reservation made\n\nReservation rnade" and "[tesseract --psm 6]" in files[1]["notes"]
+    assert files[2]["pages"][0]["text"] == "Set Two" and files[2]["pages"][0]["page"] == 1
