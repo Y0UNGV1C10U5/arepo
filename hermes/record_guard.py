@@ -21,8 +21,9 @@ What it holds, in plain English:
      reference notes and changelog, or Hermes's own settings.
   7. A new or changed scheduled job, or a change to a skill, asks first.
 
-It reads the words of a call. That makes it a fence against slips, not a lock: a call written to
-hide what it does can get past it. If it fails while deciding, it refuses, except for plain reads.
+It reads the words of a call, and Python's syntax tree, following each write back to where it lands.
+That makes it a fence against slips, not a lock: a call written to hide what it does can get past it.
+If it fails while deciding, it refuses, except for plain reads.
 
 Its settings sit beside it in record_guard.json (or --settings PATH). Nothing about any case is
 written in this file; the case folders are found from the settings when it runs:
@@ -75,6 +76,7 @@ HERMES_UNGUARDED = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\s(-z|--yolo
 HERMES_SETTINGS = re.compile(r"\b(hermes|hillside-arepo)\b[^\n;|&]*\b(config\s+(set|edit|reset|unset|migrate)|hooks\s+revoke|"
                              r"curator\s+(unlock|unpin)|skills\s+(install|uninstall|reset|remove)|profile\s+(delete|remove|rename))\b|"
                              r"\b(hermes|hillside-arepo)(\s+-p\s+\S+)?\s+update\b")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n\s*\2[ \t]*(?:\n|$)", re.S)
 CONTROL_NAMES = ("config.yaml", "SOUL.md", ".env", "shell-hooks-allowlist.json", "profile.yaml")
 # hooks: event hooks the gateway runs; scripts: what scheduled jobs run with no AI; cron: the jobs themselves.
 CONTROL_DIRS = ("agent-hooks", "hooks", "plugins", "skills", "reference", "kit", "scripts", "cron")
@@ -236,10 +238,10 @@ class Shell:
         if HERMES_UNGUARDED.search(flat):
             self.blocks.append("The AI can't start a Hermes run that answers its own approvals (-z or --yolo).")
         if PANERELAY.search(flat):
-            self.asks.append("uses your logged-in Chrome through PaneRelay")
+            self.asks.append(_PANERELAY)
         word = self.s.locked_word(flat)
         if word:
-            self.asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+            self.asks.append(_locked(word))
         segs = _segments(text)
         if segs is None:      # unbalanced quotes: fall back to plain words
             self._coarse(flat)
@@ -249,9 +251,9 @@ class Shell:
 
     def _coarse(self, flat: str) -> None:
         if re.search(r"\barepo\b", flat) and any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS):
-            self.asks.append("may change the case record through Arepo's command line")
+            self.asks.append(_AREPO_CLI)
         if re.search(r"\bsqlite3\b", flat) and (self.s.names_case(flat) or ".db" in flat):
-            self.asks.append("opens a case database directly, outside Arepo")
+            self.asks.append(_DATABASE)
         if self.s.names_case(flat) and re.search(r"(?<![\w-])(rm|rmdir|unlink|shred|truncate|mv)(?![\w-])|-delete\b|\bsed\s+-i", flat):
             self.blocks.append(_KEEP)
 
@@ -284,7 +286,7 @@ class Shell:
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
             sub = _subcommand(args if prog == "arepo" else args[args.index("-m") + 2:])
             if sub in TICKS:
-                self.asks.append(f"would change the case record (arepo {sub}); approve only if you asked for it")
+                self.asks.append(_tick(sub))
             return
         if prog.startswith("python") and "-c" in args and depth < 3:
             i = args.index("-c")
@@ -294,7 +296,7 @@ class Shell:
         if prog.startswith("sqlite3"):
             dbs = [self.path(a) for a in args if not a.startswith("-")]
             if any(d and self.s.is_case_db(d) for d in dbs) or self.s.names_case(" ".join(args)):
-                self.asks.append("opens a case database directly, outside Arepo")
+                self.asks.append(_DATABASE)
             return
         if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
             self._destroy(args, prog)
@@ -321,7 +323,7 @@ class Shell:
                 if re.search(r"\b(unlink|unlinkSync|rmSync|rmdirSync|rmtree|remove|rename|renameSync|delete|truncate)\b", self.flat):
                     self.blocks.append(_KEEP)
                 elif re.search(r"\b(open|writeFile|writeFileSync|File\.write|file_put_contents|copy)\b", self.flat):
-                    self.asks.append("writes into the case folder from a one-line script; it may overwrite a file")
+                    self.asks.append(_SCRIPT_WRITES)
         elif prog == "tee":
             for f in _operands(args):
                 self._overwrite(f, "tee")
@@ -393,7 +395,7 @@ class Shell:
         if p is None or not self.s.in_case(p):
             return
         if _wild(word) or "$" in word or "`" in word:
-            self.asks.append(f"may overwrite a file in the case folder ({how})")
+            self.asks.append(_unseen(how))
         elif os.path.isdir(p):
             return
         elif os.path.exists(p):
@@ -402,11 +404,46 @@ class Shell:
     def _overwrite_dir(self, word: str, how: str) -> None:
         p = self.path(word)
         if p and self.s.in_case(p):
-            self.asks.append(f"may overwrite files in the case folder ({how})")
+            self.asks.append(f"This unpacks into the case folder ({how}) and may save over files already there. "
+                             "Deny, and tell Hermes to unpack into a new folder.")
 
 
 _KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your work as a new file "
          "(a new name, or a new version in the drafts lane) instead.")
+
+# The cards. Andy answers them on his own, so each says in whole sentences what the call does and which
+# button fits. A card for anything that changes the record carries one of RECORD_WORDS: with nobody there
+# to ask, those calls are refused instead (see decide()).
+RECORD_WORDS = ("case record", "case database", "Arepo's own code")
+_IF_ASKED = "Allow once only if you asked for exactly this; otherwise Deny."
+_NEW_FILES = "If you asked for new files, Allow once. If you're not sure, Deny and tell Hermes to name each file plainly."
+_NEVER = " Never press Always allow or Skip all."
+_PANERELAY = ("This uses your logged-in Chrome through PaneRelay. "
+              "Allow once if you asked Hermes to use a site you're signed in to; otherwise Deny.")
+_AREPO_CLI = "This may change the case record through Arepo's command line. " + _IF_ASKED
+_DATABASE = "This opens a case database directly, outside Arepo, where its checks don't apply. " + _IF_ASKED
+_AREPO_CODE = "This runs Arepo's own code directly, outside the plug, where its checks don't apply. " + _IF_ASKED
+_PY_UNSEEN = ("This code saves into the case folder under names it works out as it runs, so the guard can't "
+              "check they're new. " + _NEW_FILES)
+_PY_COMMANDS = "This code runs commands on the case folder that the guard can't read. " + _IF_ASKED
+_SCRIPT_WRITES = "This one-line script writes into the case folder, and the guard can't check the file names. " + _NEW_FILES
+_SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASKED
+_SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
+
+
+def _tick(sub: str) -> str:
+    return (f"This would change the case record (arepo {sub}). "
+            "Allow once only if it's the change you asked for (check the call at the end); otherwise Deny.")
+
+
+def _locked(word: str, verb: str = "opens") -> str:
+    return (f"This {verb} a paper behind the Valuation lock ('{word}'). "
+            "Allow once only if you loaded Valuation in this chat; otherwise Deny.")
+
+
+def _unseen(how: str) -> str:
+    return (f"This writes into the case folder ({how}) under names the guard can't check, so it may save over "
+            "a file. " + _NEW_FILES)
 
 
 def _wild(w: str) -> bool:
@@ -482,25 +519,325 @@ def _py_writes(code: str) -> bool:
     return False
 
 
-def python_findings(s: Settings, code: str, blocks: list[str]) -> list[str]:
-    """What a piece of Python would do that the guard cares about. Refusals go into blocks; asks are returned."""
+# Where Python writes, read from its syntax tree: each write call, followed back to the place it writes to.
+# A whole path in plain text can be checked, even when it's put together from plain pieces (a folder in one
+# variable, a name in another). A name worked out as the code runs (a date, a counter, a loop, another
+# file's name) can't: then all the guard knows is the folder, or nothing at all.
+UNKNOWN = ("?", "")
+PATH_WRAPPERS = frozenset({"Path", "PurePath", "PosixPath", "PurePosixPath", "str", "fspath", "abspath", "realpath",
+                           "normpath", "expanduser", "expandvars", "resolve", "absolute"})
+NOT_FILES = frozenset({"BytesIO", "StringIO"})
+FILE_MODULES = frozenset({"io", "codecs", "gzip", "bz2", "lzma", "os", "builtins", "tarfile"})
+FRAME_WRITES = frozenset({"to_csv", "to_excel", "to_json", "to_parquet", "to_html", "to_pickle", "to_feather",
+                          "to_stata", "to_xml", "to_latex", "to_markdown", "to_string"})
+SAVES = frozenset({"save", "savefig", "imwrite", "save_as", "write_pdf", "write_png", "ez_save", "saveIncr", "save_incr"})
+TARGET_WORDS = ("file", "filename", "fname", "path", "path_or_buf", "excel_writer", "fp", "buf", "target", "dst")
+O_FLAGS = frozenset({"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"})
+
+
+def _call_name(func: ast.AST) -> str:
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+
+
+def _arg(call: ast.Call, i: int, words: tuple[str, ...]) -> ast.AST | None:
+    """A call's argument: the i-th one given by position, else the first one given by one of these names."""
+    if len(call.args) > i and not any(isinstance(a, ast.Starred) for a in call.args[:i + 1]):
+        return call.args[i]
+    return next((k.value for k in call.keywords if k.arg in words), None)
+
+
+def _write_mode(node: ast.AST | None) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return bool(re.fullmatch(r"[rwaxbtU+]*[wax+][rwaxbtU+]*(:\w*)?", node.value))
+    return node is not None and any(isinstance(a, ast.Attribute) and a.attr in O_FLAGS for a in ast.walk(node))
+
+
+def _partial(text: str) -> tuple[str, str]:
+    """A path that starts as plain text and ends worked out as the code runs: the folder it's sure to land in."""
+    return ("dir", text.rsplit("/", 1)[0] or "/") if "/" in text else UNKNOWN
+
+
+def _capped(results) -> list:
+    """The distinct places, at most 16. Past that the place is too uncertain to read, so UNKNOWN is added."""
+    out, seen = [], set()
+    for r in results:
+        if r not in seen:
+            seen.add(r)
+            out.append(r)
+            if len(out) > 16:
+                return out[:16] + [UNKNOWN]
+    return out
+
+
+class _PyPaths:
+    """The places a piece of Python writes files to, each as (kind, path, name): kind "file" for a whole path in
+    plain text, "dir" when only the folder is plain, "into" for a copy whose target may be a folder (name is the
+    file it would make there), "?" when the place can't be read."""
+
+    def __init__(self, tree: ast.AST):
+        self.tree = tree
+        self.memo: dict[int, list[tuple[str, str]]] = {}     # each expression is followed once
+        self.busy: set[int] = set()                           # ...and a name that refers to itself stops there
+        self.values: dict[str, list[ast.AST]] = {}
+        self.loose: set[str] = set()     # set by a loop, a `with ... as`, an argument or `+=`: could be anything
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    self._bind(t, node.value)
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                self._bind(node.target, node.value)
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                items = node.iter.elts if isinstance(node.iter, (ast.List, ast.Tuple, ast.Set)) else None
+                if isinstance(node.target, ast.Name) and items and all(
+                        isinstance(e, ast.Constant) and isinstance(e.value, str) for e in items):
+                    self.values.setdefault(node.target.id, []).extend(items)     # for name in ["a.pdf", "b.pdf"]
+                else:
+                    self._loosen(node.target)
+            elif isinstance(node, ast.AugAssign):
+                self._loosen(node.target)
+            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                self._loosen(node.optional_vars)
+            elif isinstance(node, ast.arguments):
+                for a in node.posonlyargs + node.args + node.kwonlyargs + [node.vararg, node.kwarg]:
+                    if a is not None:
+                        self.loose.add(a.arg)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                self.loose.update(node.names)
+
+    def _bind(self, target: ast.AST, value: ast.AST) -> None:
+        if isinstance(target, ast.Name):
+            self.values.setdefault(target.id, []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
+                and len(value.elts) == len(target.elts) and not any(isinstance(e, ast.Starred) for e in target.elts):
+            for t, v in zip(target.elts, value.elts):
+                self._bind(t, v)
+        else:
+            self._loosen(target)
+
+    def _loosen(self, target: ast.AST) -> None:
+        self.loose.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+
+    def resolve(self, node: ast.AST | None, depth: int = 0) -> list[tuple[str, str]]:
+        """Where a path expression points: ("file", path), ("dir", folder) or UNKNOWN; [] if it isn't a file."""
+        if node is None:
+            return [UNKNOWN]
+        key = id(node)
+        if key in self.memo:
+            return self.memo[key]
+        if key in self.busy or depth > 60:
+            return [UNKNOWN]
+        self.busy.add(key)
+        try:
+            out = self._resolve(node, depth)
+        finally:
+            self.busy.discard(key)
+        self.memo[key] = out
+        return out
+
+    def _resolve(self, node: ast.AST, depth: int) -> list[tuple[str, str]]:
+        if isinstance(node, ast.Constant):
+            return [("file", node.value)] if isinstance(node.value, str) else [UNKNOWN]
+        if isinstance(node, ast.Name):
+            if node.id in self.loose or node.id not in self.values:
+                return [UNKNOWN]
+            return _capped(r for v in self.values[node.id] for r in self.resolve(v, depth + 1)) or [UNKNOWN]
+        if isinstance(node, ast.JoinedStr):                       # an f-string
+            text = ""
+            for part in node.values:
+                if isinstance(part, ast.Constant):
+                    text += str(part.value)
+                    continue
+                inner = (self.resolve(part.value, depth + 1)
+                         if isinstance(part, ast.FormattedValue) and part.conversion == -1 and part.format_spec is None
+                         else [UNKNOWN])
+                if len(inner) != 1 or inner[0][0] != "file":
+                    return [_partial(text)]
+                text += inner[0][1]
+            return [("file", text)]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+            out = []
+            for lk, lv in self.resolve(node.left, depth + 1):
+                if lk != "file":
+                    out.append((lk, lv))
+                    continue
+                for rk, rv in self.resolve(node.right, depth + 1):
+                    if isinstance(node.op, ast.Add):
+                        out.append(("file", lv + rv) if rk == "file" else _partial(lv))
+                    elif rk == "file":
+                        out.append(("file", os.path.join(lv, rv)))
+                    else:
+                        out.append(("dir", os.path.join(lv, rv) if rk == "dir" else lv))
+            return _capped(out)
+        if isinstance(node, ast.Call):
+            name = _call_name(node.func)
+            recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+            if name in NOT_FILES:
+                return []
+            if (name == "join" and not isinstance(recv, ast.Constant)) or name == "joinpath" or (
+                    name in ("Path", "PurePath", "PosixPath", "PurePosixPath") and len(node.args) > 1):
+                return self._join(([recv] if name == "joinpath" and recv is not None else []) + list(node.args), depth)
+            if name in PATH_WRAPPERS:
+                if node.args:
+                    return self.resolve(node.args[0], depth + 1)
+                if recv is not None and name in ("resolve", "absolute", "expanduser"):
+                    return self.resolve(recv, depth + 1)
+                return [UNKNOWN]
+            if name in ("with_name", "with_suffix", "with_stem") and recv is not None:
+                arg = node.args[0] if node.args else None
+                new = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+                out = []
+                for k, v in self.resolve(recv, depth + 1):
+                    if k != "file":
+                        out.append((k, v))
+                    elif new is None:
+                        out.append(("dir", os.path.dirname(v)))
+                    elif name == "with_name":
+                        out.append(("file", os.path.join(os.path.dirname(v), new)))
+                    elif name == "with_suffix":
+                        out.append(("file", os.path.splitext(v)[0] + new))
+                    else:
+                        out.append(("file", os.path.join(os.path.dirname(v), new + os.path.splitext(v)[1])))
+                return out
+        if isinstance(node, ast.Attribute) and node.attr == "parent":
+            return [("file", os.path.dirname(v)) if k == "file" else (k, v) for k, v in self.resolve(node.value, depth + 1)]
+        return [UNKNOWN]
+
+    def _join(self, parts: list[ast.AST], depth: int) -> list[tuple[str, str]]:
+        acc = [("file", "")]
+        for part in parts:
+            got = self.resolve(part, depth + 1)
+            nxt = []
+            for ak, av in acc:
+                for rk, rv in got:
+                    if ak != "file":
+                        nxt.append((ak, av))
+                    elif rk in ("file", "dir"):
+                        nxt.append((rk, os.path.join(av, rv)))
+                    else:
+                        nxt.append(("dir", av) if av else UNKNOWN)
+            acc = _capped(nxt)
+        return [UNKNOWN if a == ("file", "") else a for a in acc]
+
+    def _maker(self, node: ast.AST) -> ast.Call | None:
+        """The call that made this object: Canvas(path) for `c` in `c = Canvas(path); c.save()`."""
+        if isinstance(node, ast.Call):
+            return node
+        if isinstance(node, ast.Name) and node.id not in self.loose and len(self.values.get(node.id, [])) == 1:
+            made = self.values[node.id][0]
+            return made if isinstance(made, ast.Call) else None
+        return None
+
+    def targets(self) -> list[tuple[str, str, str]]:
+        out: list[tuple[str, str, str]] = []
+
+        def at(node: ast.AST | None) -> None:
+            out.extend((k, v, "") for k, v in self.resolve(node))
+
+        for node in ast.walk(self.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = _call_name(node.func)
+            recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+            module = recv.id if isinstance(recv, ast.Name) else ""
+            if name == "open" and (recv is None or module in FILE_MODULES):
+                if _write_mode(_arg(node, 1, ("mode", "flags"))):
+                    at(_arg(node, 0, ("file", "filename", "name", "path")))
+            elif name == "open":                                          # Path(...).open("w")
+                if _write_mode(_arg(node, 0, ("mode",))):
+                    at(recv)
+            elif name in ("write_text", "write_bytes") and recv is not None:
+                at(recv)
+            elif name in FRAME_WRITES:
+                target = _arg(node, 0, ("path_or_buf", "excel_writer", "path", "buf", "fname"))
+                if target is not None:
+                    at(target)
+            elif name in SAVES:
+                target = _arg(node, 0, TARGET_WORDS)
+                if target is None and recv is not None:
+                    made = self._maker(recv)
+                    target = _arg(made, 0, TARGET_WORDS) if made is not None else None
+                at(target)
+            elif name == "build" and recv is not None:                    # reportlab: SimpleDocTemplate(path).build(...)
+                made = self._maker(recv)
+                if made is not None and _call_name(made.func).endswith("DocTemplate"):
+                    at(_arg(made, 0, ("filename",)))
+            elif name in ("ZipFile", "PyZipFile") and _write_mode(_arg(node, 1, ("mode",))):
+                at(_arg(node, 0, ("file",)))
+            elif module == "shutil" and name in ("copy", "copy2", "copyfile", "copytree"):
+                srcs = self.resolve(_arg(node, 0, ("src",)))
+                src_name = os.path.basename(srcs[0][1].rstrip("/")) if len(srcs) == 1 and srcs[0][0] == "file" else ""
+                for k, v in self.resolve(_arg(node, 1, ("dst",))):
+                    out.append(("into" if k == "file" and name != "copyfile" else k, v, "" if name == "copytree" else src_name))
+            elif name == "write" and recv is not None and node.args:     # pypdf: PdfWriter().write(path)
+                made = self._maker(recv)
+                if made is not None and _call_name(made.func).endswith("Writer"):
+                    at(node.args[0])
+        return out
+
+
+def _judge_writes(s: Settings, targets: list[tuple[str, str, str]], names_case: bool, moves: bool,
+                  cwd: str | None = None) -> str | None:
+    """"keep" if a write would land on a file already in the case folder, "unseen" if the guard can't tell
+    whether one would, None if every write makes a new file or lands outside the case folder."""
+    unseen = False
+    for kind, where, name in targets:
+        if kind == "?":
+            unseen = unseen or names_case
+            continue
+        p = _flatten_home(where, s.home)
+        if not p.startswith("/") and cwd and not moves:
+            p = os.path.join(cwd, p)
+        if not p.startswith("/"):              # a relative name lands where the code runs, or where it moved to
+            unseen = unseen or (names_case and moves) or s.in_case(cwd)
+            continue
+        p = _real(p)
+        if not s.in_case(p):
+            continue
+        if kind == "into" and os.path.isdir(p):
+            if not name:
+                unseen = True
+                continue
+            p = os.path.join(p, name)
+        if kind == "dir":
+            unseen = unseen or os.path.exists(p)     # a folder that isn't there yet holds nothing to save over
+        elif os.path.isfile(p):
+            return "keep"
+        elif os.path.isdir(p):
+            unseen = True
+    return "unseen" if unseen else None
+
+
+def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None = None) -> list[str]:
+    """What a piece of Python would do that the guard cares about. Refusals go into blocks; asks are returned.
+    cwd is the folder it runs in, when the guard knows it (Python fed to the terminal after a cd)."""
     asks: list[str] = []
     flat = _flatten_home(code, s.home)
     if MAIL_PY.search(flat):
         blocks.append("Email goes out only from Andy: save it as a draft instead. Sending is blocked.")
     if re.search(r"^\s*(import\s+arepo|from\s+arepo\b)", flat, re.M) or re.search(r"\b__import__\(\s*['\"]arepo", flat):
-        asks.append("runs Arepo's own code directly, outside the plug; approve only if you asked for it")
+        asks.append(_AREPO_CODE)
     names_case = s.names_case(flat)
     lits = _literals(code)
     paths = [_real(_flatten_home(l, s.home)) for l in lits if l.startswith(("/", "~")) or l.startswith("$HOME")]
     case_paths = [p for p in paths if s.in_case(p)]
     if re.search(r"\bsqlite3\b|\bapsw\b", flat) and (names_case or any(s.is_case_db(p) for p in paths)):
-        asks.append("opens a case database directly, outside Arepo")
+        asks.append(_DATABASE)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        tree = None
+    if tree is not None:
+        verdict = _judge_writes(s, _PyPaths(tree).targets(), bool(names_case or case_paths or s.in_case(cwd)),
+                                "chdir" in flat, cwd)
+        if verdict == "keep":
+            blocks.append(_KEEP)
+        elif verdict == "unseen":
+            asks.append(_PY_UNSEEN)
     if names_case or case_paths:
         if PY_DESTROY.search(flat):
             blocks.append(_KEEP)
-        if _py_writes(code):
-            # The files it could write: whole paths, and a folder joined with a name (os.path.join, Path / name).
+        if tree is None and _py_writes(code):
+            # It won't parse, so judge by its words: whole paths, and a folder joined with a name.
             files = [p for p in case_paths if not os.path.isdir(p)]
             for d in (p for p in case_paths if os.path.isdir(p)):
                 files += [c for c in (_real(os.path.join(d, l)) for l in lits
@@ -509,7 +846,7 @@ def python_findings(s: Settings, code: str, blocks: list[str]) -> list[str]:
             if any(os.path.isfile(p) for p in files):
                 blocks.append(_KEEP)
             elif not files:
-                asks.append("writes into the case folder at a place the guard can't read; it may overwrite a file")
+                asks.append(_PY_UNSEEN)
         if PY_SHELL.search(flat):
             for l in lits:
                 inner = Shell(s, None)
@@ -517,10 +854,10 @@ def python_findings(s: Settings, code: str, blocks: list[str]) -> list[str]:
                 blocks += inner.blocks
                 asks += inner.asks
             if not any(PY_SHELL.search(l) for l in lits):
-                asks.append("runs commands that touch the case folder")
+                asks.append(_PY_COMMANDS)
     word = s.locked_word(flat)
     if word:
-        asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+        asks.append(_locked(word))
     return asks
 
 
@@ -549,7 +886,8 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         blocks += sh.blocks
         asks += sh.asks
         if re.search(r"\bpython[\d.]*\b", text):   # Python fed in by a heredoc or a pipe
-            asks += python_findings(s, text, blocks)
+            for code in [m.group(3) for m in HEREDOC.finditer(text)] or [text]:
+                asks += python_findings(s, code, blocks, cwd=sh.cwd)
         if tool == "terminal" and not workdir and sh.cwd != start:
             new_cwd = sh.cwd or ""
         for w in re.findall(r"""(?:'([^']*)'|"([^"]*)"|(\S+))""", _flatten_home(text, s.home)):
@@ -567,12 +905,12 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             blocks.append(_KEEP)
         word = s.locked_word(os.path.basename(p))
         if word and not blocks:
-            asks.append(f"writes a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+            asks.append(_locked(word, "writes"))
     elif tool in ("read_file", "search_files"):
         target = str(args.get("path") or "")
         word = s.locked_word(os.path.basename(target.rstrip("/"))) or (tool == "search_files" and s.locked_word(str(args.get("pattern") or "")))
         if word:
-            asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+            asks.append(_locked(word))
     elif tool in ("vision_analyze", "video_analyze"):
         src = str(args.get("image_url") or args.get("video_url") or args.get("path") or "").strip()
         if src and not re.match(r"(?i)(https?|data):", src):
@@ -582,21 +920,21 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
                 blocks.append(_MEDIA)
     elif tool == "cronjob_manage":
         if str(args.get("action") or "").lower() in CRON_CHANGES:
-            asks.append("creates or changes a scheduled job")
+            asks.append(_SCHEDULE)
     elif tool == "skill_manage":
-        asks.append("changes one of Hermes's skills")
+        asks.append(_SKILL)
     elif tool.startswith("mcp_"):
         low = tool.lower()
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
         if "panerelay" in low:
-            asks.append("uses your logged-in Chrome through PaneRelay")
+            asks.append(_PANERELAY)
 
     if blocks:
         return {"action": "block", "message": "Record guard: " + blocks[0]}, None
     if asks:
-        record = [a for a in asks if "case record" in a or "case database" in a or "Arepo's own code" in a]
+        record = [a for a in asks if any(w in a for w in RECORD_WORDS)]
         # Hermes answers its own approvals with approvals off, under --yolo or /yolo, and in a one-shot (-z) run.
         # The plugin reads that from Hermes itself ("approvals_bypassed"); if it can't tell, it says so (None).
         bypassed = payload.get("approvals_bypassed")
@@ -612,7 +950,8 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             if a not in seen:
                 seen.append(a)
         # An approval covers this exact call only, so "always" can never wave through a later, different tick.
-        # A locked paper being read is the exception: one approval covers that one file (pick "this session").
+        # A locked paper being read is the exception: "Allow session" would cover that one file for the chat.
+        # The cards still say Allow once: one rule Andy keeps without thinking about scopes.
         if tool in ("read_file", "search_files") and all("Valuation lock" in a for a in seen):
             scope = "lock\0" + _real(str(args.get("path") or ""))
         else:
@@ -622,7 +961,8 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         what = str(args.get("command") or args.get("code") or args.get("path") or args.get("data") or args.get("action") or "")
         what = " ".join(what.split())
         shown = f" The call: {what[:300]}{'…' if len(what) > 300 else ''}" if what else ""
-        return {"action": "approve", "message": "Record guard: this " + "; and ".join(seen) + "." + shown,
+        every = " Allow once only if every part is fine." if len(seen) > 1 else ""
+        return {"action": "approve", "message": "Record guard: " + " ".join(seen) + every + _NEVER + shown,
                 "rule_key": f"record-guard-{digest}"}, new_cwd
     return None, new_cwd
 

@@ -18,9 +18,14 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
   which approves everything by design) these are refused instead, and the AI can't start such a
   run itself. A scheduled job has nobody to ask, so Hermes refuses them there too.
 - **Nothing in a case folder is deleted, moved or overwritten.** New work goes into new files.
+  Python's file writes are followed back to where they land: a new file at a plain path goes ahead,
+  a file already there is refused, and a name worked out as the code runs (a date, a counter, a
+  loop), in a folder that already holds files, asks first. A folder that isn't there yet holds
+  nothing to save over, so a batch of new files goes into a new folder without a card.
 - **Email goes out only from the person.** Sending, replying and forwarding are refused; drafts are fine.
 - **The Valuation lock.** A paper whose name carries one of the profile's locked words opens only
-  when the person approves; one approval covers reading that one paper.
+  when the person approves. "Allow session" would cover reading that one paper for the chat; the
+  card still says Allow once, so the person keeps one rule.
 - **PaneRelay** (the person's logged-in Chrome) asks first.
 - **The AI can't change the rules it runs under:** the profile's config, SOUL, hooks, skills,
   reference notes and changelog, or Hermes's own settings.
@@ -28,7 +33,12 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
 - **Image and video tools** look only at the case folder, the chat's attachments and Hermes's own
   caches. They run beside Hermes, not in the box a sandboxed profile's terminal runs in.
 
-It reads the words of a call, so it's a fence against slips, not a lock. A call written to hide
+**The cards** say in whole sentences what the call does and which button fits, so the person can
+answer them alone: Allow once or Deny, never Always allow or Skip all. A card for anything that
+changes the record carries one of `RECORD_WORDS`; that's how the guard knows to refuse those calls
+when nobody would be asked.
+
+It reads the words of a call (Python, its syntax tree), so it's a fence against slips, not a lock. A call written to hide
 what it does can get past it. The record's own rule stands behind it: nothing changes the record
 without a person's tick, and every tick is in the log. If the guard fails while deciding, it
 refuses, except for plain reads.

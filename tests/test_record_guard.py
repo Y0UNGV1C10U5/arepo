@@ -285,6 +285,92 @@ def test_image_tools_look_only_at_the_case_folder_and_its_own_attachments(world)
     assert action(ask("video_analyze", {"video_url": str(case / "Inbox" / "clip.mp4")})) == "go"
 
 
+def test_every_card_says_which_button_to_press(world):
+    """Andy answers the guard's cards on his own: each one says what the call does and which button fits."""
+    ask, case = world["ask"], world["case"]
+    cards = [
+        ask("terminal", {"command": f'arepo accept P12 --by Andy --db "{case}/CASE.db"'}),
+        ask("terminal", {"command": f'sqlite3 "{case}/CASE.db" "select 1"'}),
+        ask("execute_code", {"code": "import arepo\nprint(arepo)"}),
+        ask("execute_code", {"code": "import os\nfrom pathlib import Path\nname = 'note-' + str(1) + '.md'\n"
+                                     f"Path(os.path.join({str(case / 'Outputs')!r}, name)).write_text('x')"}),
+        ask("read_file", {"path": str(case / "PRICE_SHEET_2026.txt")}),
+        ask("cronjob_manage", {"action": "create", "prompt": "x"}),
+        ask("skill_manage", {"action": "edit", "name": "intake"}),
+        ask("terminal", {"command": f'cp /tmp/*.pdf "{case}/Outputs/"'}),
+    ]
+    for card in cards:
+        assert action(card) == "approve", card
+        words = card["message"]
+        assert words.startswith("Record guard: ") and ("Allow once" in words or "Deny" in words), words
+        assert "this " not in words[:20], words          # a whole sentence, not "this may ..."
+
+
+def test_code_that_names_its_new_file_plainly_needs_no_card(world):
+    ask, case = world["ask"], world["case"]
+    code = f"from pathlib import Path\nPath({str(case / 'Outputs' / 'inventory 2026-11-10.csv')!r}).write_text('a,b')"
+    assert action(ask("execute_code", {"code": code})) == "go"
+    code = f"from pathlib import Path\nPath({str(case / 'letter.pdf')!r}).write_bytes(b'x')"     # an existing file
+    assert action(ask("execute_code", {"code": code})) == "block"
+
+
+def test_a_card_for_two_things_says_both_must_be_fine(world):
+    ask, case = world["ask"], world["case"]
+    both = ask("execute_code", {"code": "import arepo, datetime\n"
+                                        f"open(f'{case}/Outputs/{{datetime.date.today()}}.md', 'w').write('x')"})
+    assert action(both) == "approve" and "every part is fine" in both["message"], both
+    assert both["message"].count("Allow once") >= 2
+
+
+def test_every_record_card_is_refused_when_nobody_would_be_asked(world):
+    """The cards' words decide which calls change the record: each of those must still be refused with nobody to ask."""
+    ask, case = world["ask"], world["case"]
+    for tool, args in (("terminal", {"command": "arepo accept P1"}),
+                       ("terminal", {"command": "arepo accept P1 'unclosed"}),        # read by its plain words
+                       ("terminal", {"command": f'sqlite3 "{case}/CASE.db" "select 1"'}),
+                       ("execute_code", {"code": "import arepo"})):
+        assert action(ask(tool, args, env={"HERMES_YOLO_MODE": "1"})) == "block", args
+
+
+def test_python_writes_are_judged_by_where_they_land(world):
+    """Each write call is followed back to the place it writes to. A new file at a plain path goes ahead, a file
+    already there is refused, and a name worked out as the code runs, in a folder that holds files, asks first."""
+    ask, case = world["ask"], world["case"]
+    C = str(case)
+
+    def code(text):
+        return action(ask("execute_code", {"code": text}))
+
+    # reading a case file while making a new one, or making files outside the case folder
+    assert code(f"from pypdf import PdfReader\nr = PdfReader({C + '/letter.pdf'!r})\n"
+                f"open({C + '/Outputs/2026-11-10 summary.txt'!r}, 'w').write('x')") == "go"
+    assert code(f"data = open({C + '/letter.pdf'!r}, 'rb').read()\nfor i in range(3):\n"
+                "    open(f'/tmp/page{i}.png', 'wb').write(data)") == "go"
+    assert code(f"from pathlib import Path\nOUT = Path({C + '/Outputs'!r})\n(OUT / '2026-11-10 note.md').write_text('x')") == "go"
+    assert code(f"from reportlab.pdfgen import canvas\nc = canvas.Canvas({C + '/Outputs/2026-11-10 x.pdf'!r})\nc.save()") == "go"
+    assert code(f"import os\nnew = {C + '/Outputs/2026-11-10 pages'!r}\nos.makedirs(new)\nfor i in range(3):\n"
+                "    open(os.path.join(new, f'page {i}.png'), 'wb').write(b'x')") == "go"      # a folder that isn't there yet
+    assert code(f"import shutil\nshutil.copy('/tmp/fresh.pdf', {C + '/Outputs'!r})") == "go"
+    # a file already there
+    assert code(f"from reportlab.pdfgen import canvas\nc = canvas.Canvas({C + '/letter.pdf'!r})\nc.save()") == "block"
+    assert code(f"from reportlab.platypus import SimpleDocTemplate\nSimpleDocTemplate({C + '/letter.pdf'!r}).build([])") == "block"
+    assert code(f"import shutil\nshutil.copy('/tmp/letter.pdf', {C!r})") == "block"
+    assert code(f"import pandas as pd\npd.DataFrame().to_csv({C + '/letter.pdf'!r})") == "block"
+    # a name worked out as the code runs, in a folder that holds files
+    assert code(f"import glob, os\nfor f in glob.glob(os.path.join({C + '/Inbox'!r}, '*.txt')):\n    open(f, 'w').write('x')") == "approve"
+    assert code(f"import datetime\nd = datetime.date.today()\nopen(f'{C}/Outputs/{{d}} summary.txt', 'w').write('x')") == "approve"
+    assert code(f"import os\nos.chdir({C!r})\nopen('notes.txt', 'w').write('x')") == "approve"
+    # Python fed to the terminal by a heredoc is read the same way
+    assert action(ask("terminal", {"command": f"python3 - <<'EOF'\nopen({C + '/letter.pdf'!r}, 'w').write('x')\nEOF"})) == "block"
+    assert action(ask("terminal", {"command": f"python3 - <<'EOF'\nopen({C + '/Outputs/2026-11-10 b.txt'!r}, 'w').write('x')\nEOF"})) == "go"
+    assert action(ask("terminal", {"command": f"cd {C!r} && python3 - <<'EOF'\nopen('letter.pdf', 'w').write('x')\nEOF"})) == "block"
+    # writing text that happens to be a path, or saving a document in place
+    assert code(f"with open({C + '/Outputs/2026-11-10 list.txt'!r}, 'w') as f:\n    f.write({C + '/letter.pdf'!r})") == "go"
+    assert code(f"import fitz\ndoc = fitz.open({C + '/letter.pdf'!r})\ndoc.saveIncr()") == "block"
+    assert code(f"from pypdf import PdfWriter\nw = PdfWriter()\nw.write({C + '/letter.pdf'!r})") == "block"
+    assert code("p = '/tmp/a'\np = p + p\np = p + p\nopen(p, 'w').write('x')") == "go"          # names that refer to themselves
+
+
 def test_every_ask_and_refusal_is_logged(world):
     ask = world["ask"]
     ask("terminal", {"command": "arepo accept P1"})
