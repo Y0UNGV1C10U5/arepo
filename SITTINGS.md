@@ -434,3 +434,7 @@ Off the record, under the loader's build exception: a new case database beside t
 - Step 10, re-raising the open items that are still open: Andy's judgement, on the record.
 - Step 12, pointing Hermes at the new database: after deploying, because the installed Arepo can't read the new schema.
 - Waiting on Andy, as before: the photos and their OCR bank (59 page-looks), the 86 facts that cite nothing, and re-ticking the 343 imported facts.
+
+**Step 8, prepared (10 November 2026).** The drafts-and-filings plan is in the case folder's Outputs, for Andy to fill in: 194 files in 23 papers, found by name across the case folder (Temp left out), each distinct file once with a count of its byte-for-byte copies elsewhere, plus the 4 November filings (unzipped from their envelope pack, since a file inside a zip can't be recorded as a draft). Status is his; blank means "not sorted", so he only needs to mark what went out. "Seed the drafts" then records them.
+
+**The test rounds, as planned for round 1 (waiting on Andy's word on what each tester may see):** Codex on Sonic, read-only, with the record through the plug (the plan's tests 1 and 3, and the code review of round 3's fixes and intake); Astra in the cloud with the code and the rules only, every case fact taken out. Each round comes back as a table: what was tested, what was found, how bad, and whether it's agreed and fixed or not agreed, with the reason.
