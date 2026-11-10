@@ -124,3 +124,40 @@ def test_a_portal_read_saved_as_data_and_a_pdf_as_it_is(lanes_db):
     c.save()
     res = arrive(connect(lanes_db), "Inbox/served.pdf", who="Hermes")
     assert res["made"] == [] and len(res["in_tray"]) == 1
+
+
+def test_a_pdf_that_lost_its_made_lines_is_not_kept(monkeypatch):
+    """LibreOffice 7.4 (Debian 12's, the sandbox box's) opened a page as a web page and made a PDF with a blank first page
+    and its first lines gone: the lines saying what the PDF was made from and its fingerprint. A PDF is kept only if a
+    reader can find those lines in it; otherwise the next program is tried, and with none left nothing is added."""
+    import re
+    from reportlab.pdfgen import canvas
+    from arepo import arrivals
+    sha = "ab" * 32
+    markup = arrivals._page("t", arrivals._made("the email", "boiler.eml", sha), "<p>The inspector comes Thursday at 9.</p>")
+    day = re.search(r"on (\d{4}-\d{2}-\d{2})", markup).group(1)
+    full = [f"Made into a PDF for intake by Arepo on {day}", "from the email boiler.eml (fingerprint sha256",
+            f"{sha}). The original is kept", "beside this file.", "The inspector comes Thursday at 9."]
+
+    def maker(lines):
+        def make(src, work):
+            out = os.path.join(work, f"made-{len(lines)}.pdf")
+            c = canvas.Canvas(out)
+            c.setFont("Helvetica", 9)
+            for i, line in enumerate(lines):
+                c.drawString(40, 800 - 14 * i, line)
+            c.showPage()
+            c.save()
+            return out
+        return make
+
+    monkeypatch.setattr(arrivals, "MAKERS", (("Lossy", maker(full[2:])), ("Whole", maker(full))))
+    data, by = arrivals.page_to_pdf(markup, "boiler.eml")
+    assert by == "Whole" and data.startswith(b"%PDF")
+    monkeypatch.setattr(arrivals, "MAKERS", (("Lossy", maker(full[2:])),))
+    with pytest.raises(ArepoError, match="lost the lines saying what it was made from"):
+        arrivals.page_to_pdf(markup, "boiler.eml")
+    # This computer's own programs keep them.
+    monkeypatch.undo()
+    data, by = arrivals.page_to_pdf(markup, "boiler.eml")
+    assert by in ("LibreOffice", "Chrome", "wkhtmltopdf")

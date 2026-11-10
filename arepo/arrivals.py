@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 
 from .db import ArepoError, audit, begin_write, now, sha256_file
 
@@ -88,8 +89,11 @@ def _with_libreoffice(src: str, work: str) -> str:
     if not exe:
         return ""
     profile = os.path.join(work, "lo-profile")
-    subprocess.run([exe, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf",
-                    "--outdir", work, src], capture_output=True, timeout=TIMEOUT)
+    # Opened as a Writer document, not a web page: LibreOffice 7.4's web-page route leaves page 1 blank and drops the
+    # first lines, which are the ones saying what the PDF was made from.
+    subprocess.run([exe, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--nolockcheck",
+                    "--infilter=HTML (StarWriter)", "--convert-to", "pdf:writer_pdf_Export", "--outdir", work, src],
+                   capture_output=True, timeout=TIMEOUT)
     out = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + ".pdf")
     return out if _ok(out) else ""
 
@@ -122,6 +126,26 @@ def _with_wkhtmltopdf(src: str, work: str) -> str:
 
 
 MAKERS = (("LibreOffice", _with_libreoffice), ("Chrome", _with_chrome), ("wkhtmltopdf", _with_wkhtmltopdf))
+MADE = re.compile(r'(?is)<div class="made">(.*?)</div>')
+
+
+def _letters(text: str) -> str:
+    """Only the letters and digits, as a PDF reader gives them back: line breaks, ligatures and quote marks can't differ."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text) if c.isalnum()).lower()
+
+
+def _faithful(pdf: str, markup: str) -> bool:
+    """Does the PDF say, in words a reader can find, what it was made from (the "made" lines at its top)? A program can
+    make a PDF that looks fine and has lost them. True when there's nothing to check or no pdftotext to check with."""
+    m = MADE.search(markup)
+    if not m:
+        return True
+    want = _letters(html.unescape(re.sub(r"<[^>]+>", " ", m.group(1))))
+    try:
+        got = subprocess.run(["pdftotext", pdf, "-"], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return True
+    return want in _letters(got)
 
 
 def page_to_pdf(markup: str, name: str) -> tuple:
@@ -130,16 +154,22 @@ def page_to_pdf(markup: str, name: str) -> tuple:
         src = os.path.join(work, re.sub(r"[^\w.-]+", "_", os.path.splitext(name)[0])[:60] + ".html")
         with open(src, "w", encoding="utf-8") as f:
             f.write(markup)
-        tried = []
+        tried, lost = [], []
         for maker, fn in MAKERS:
             try:
                 out = fn(src, work)
             except (OSError, subprocess.SubprocessError):
                 out = ""
+            if out and not _faithful(out, markup):
+                lost.append(maker)
+                out = ""
             if out:
                 with open(out, "rb") as f:
                     return f.read(), maker
             tried.append(maker)
+    if lost:
+        raise ArepoError(f"{' and '.join(lost)} made a PDF that lost the lines saying what it was made from, so it wasn't kept. "
+                         "Update LibreOffice, or make the PDF another way and put that in the tray. Nothing was added.")
     raise ArepoError("None of the programs that make PDFs worked on this computer (tried LibreOffice, Chrome and wkhtmltopdf). "
                      "Install LibreOffice (on Ubuntu: sudo apt install libreoffice-writer), then try again. Nothing was added.")
 
