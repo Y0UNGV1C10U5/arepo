@@ -391,4 +391,12 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - 7 (Word files turned into PDFs by intake): he doubts it (lag; a layout that prints differently from how it displays). The lag is small; the layout risk is real. Proposed: keep asking for a PDF, and convert only on his word, marked as converted.
 - The test rounds: he wants to see, round by round, what was discussed and tested, and what was agreed and not agreed. Each round gets a plain-English report with that table.
 
-**Still to do in stage D:** the WebUI settings (the Hillside workspace, the model menu, the retired profile), voice input, files in and out, reportlab if Andy says yes, the court-day calendar once Andy chooses, and Andy's own password and Gmail sign-in.
+**Andy's answers, 10 November 2026 (third card)**
+- When a note counts as stalled: "no, it shouldn't expire at first without me saying so … you can always cut a little more off later, you can't glue it back on." Nothing expires or is deleted either way ("stalled" only lists a note in the review); asked once more with that said.
+- Page pictures: he asked whether they're linked to their pages in Arepo (they are: each picture is a row with its page, fingerprint and size, kept as made), whether they can live inside the database, and whether he can look at Arepo under the hood, read-only. Proposed: pictures stay files beside the database, named by page number; a raw read-only view with Datasette, beside the friendly viewer.
+- The record viewer: yes, before the test rounds.
+- Word files: keep asking for a PDF; convert only on his word, labelled (in the Intake skill now). Screenshots go in as pictures. He asked to bring files in through the WebUI instead of the Inbox folder: proposed, drag them into the Hillside chat (Hermes files each into the Inbox and the tray), or upload them into the Inbox from the WebUI's file panel.
+- The court calendar after 31 March 2027: "add them in, write estimated or TBC". Done in the Filing skill's calculator (version 2). Found on the way: the statewide list now puts Farmworkers Day 2027 on 9 April, not 31 March; both days are TBC.
+- reportlab: yes, installed.
+
+**Still to do in stage D:** the two changes he said yes to (a copy of each recorded draft version; the log's fingerprint at the end of each check), the record viewer, the page-pictures folder and Datasette if he says yes, the WebUI workspace and intake through the WebUI, voice input, files in and out, and his own password and Gmail sign-in.
