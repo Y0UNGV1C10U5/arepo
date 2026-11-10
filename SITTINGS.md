@@ -595,3 +595,12 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   a command decoded from base64 and piped to a shell, and Python built from hex and passed to exec, get past it.
 - Found too: two sandbox containers left running with the case folder writable after Hermes restarted, one of them
   labelled for the default profile (a helper agent's, from before helpers were switched off). Stopped, not removed.
+
+**Sitting 13, continued: test round 1 brought up to date before it ran**
+- Round 1 was prepared on the morning's code (e1809f3) and hadn't run. Now: Codex's review copy and Astra's packs are at
+  e066841, the prompts name what's new since (the joins, the box, the guard's record and script rules, the backup and
+  crash proofs, WHAT_IT_STOPS), and Astra's notes add the review of the running system and what was done about it. The
+  data audit (A) is unchanged: it checks the copy frozen when the record was built.
+- Found while doing it: the dev extras named no YAML reader, so on a fresh install six of the guard's tests failed for
+  that alone (the guard refuses every tick without one, as it should). The extras now name PyYAML and ruamel.yaml, and
+  the guard's tests say so in one plain line when neither is there. All 176 pass on Sonic in the review copy.
