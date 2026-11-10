@@ -83,3 +83,137 @@ def test_a_contradiction_is_sorted_by_side_only_by_a_tick(sample_db):
     _tick(con, pid)
     assert con.execute("SELECT side FROM contradictions WHERE d_id = 'D1'").fetchone()[0] == "their evidence"
     assert run_check(con)[1] == 0
+
+
+def _call(server, tool, **args):
+    import asyncio
+    import json
+    res = asyncio.run(server.call_tool(tool, args))
+    return json.loads(res.content[0].text)
+
+
+def _front(con, title="SETTLEMENT"):
+    from arepo import fronts as fr
+    con.execute("BEGIN IMMEDIATE")
+    fid = fr.add_front(con, title=title, position="Made up: the offer comes first, then mediation if it lapses.", who="m",
+                       aim="A made-up aim")
+    con.commit()
+    return fid
+
+
+def test_the_brief_catches_mediation_planned_before_the_hearing_the_offer_waits_on(sample_db):
+    """Today's real miss, made up: the offer waits on a hearing on 15 January; mediation is planned to follow the offer;
+    the mediation dates offered (6 to 13 January) all fall before the hearing. Nothing joined them, so a sound-looking
+    answer left mediation out. Linked, the order check says it before anyone has to notice."""
+    from arepo import joins
+    db, _ = sample_db
+    con = connect(db)
+    fid = _front(con)
+    ticks = [proposals.propose_clock(con, label="Hearing on the amendment", due_date="2027-01-15", owner="the court", sources=["C1"],
+                                     proposed_by="m"),
+             proposals.propose_clock(con, label="Serve the offer", kind="condition", condition_text="the amended complaint is file-stamped",
+                                     owner="Andy", sources=["C1"], proposed_by="m"),
+             proposals.propose_clock(con, label="Mediation", kind="window", starts_on="2027-01-06", ends_on="2027-01-13", owner="both",
+                                     sources=["C1"], proposed_by="m")]
+    ids = []
+    for t in ticks:
+        _tick(con, t["proposal_id"])
+        ids.append(con.execute("SELECT clock_id FROM clocks ORDER BY rowid DESC LIMIT 1").fetchone()[0])
+    hearing, offer, mediation = ids
+    from arepo import fronts as fr
+    fr.hang_on_front(con, fid, ids, who="m")
+    assert joins.order_check(con)["collisions"] == []                  # not linked yet: nothing to check, and it says why
+    joins.add_dependency(con, from_id=offer, kind="waits on", on_id=hearing, who="m", why="made up: the offer serves after the file-stamp")
+    joins.add_dependency(con, from_id=mediation, kind="follows", on_id=offer, who="m", why="made up: mediation if the offer lapses")
+    col = joins.order_check(con)["collisions"]
+    assert len(col) == 1 and col[0]["item"] == mediation and col[0]["behind"] == hearing and col[0]["verdict"] == "falls before"
+    assert "Wednesday 6 January 2027 to Wednesday 13 January 2027" in col[0]["says"] and "Friday 15 January 2027" in col[0]["says"]
+    b = joins.brief(con, as_of="2026-11-10T12:00:00+00:00")
+    front = next(f for f in b["fronts"] if f["front_id"] == fid)
+    assert [d["clock_id"] for d in front["dates"]] == [mediation, hearing, offer]      # windows by first day; a condition last
+    assert front["next"]["clock_id"] == mediation and front["dates"][1]["whose_move"] == "the court"
+    assert {w["item"] for w in front["waits_on"]} == {offer, mediation}
+    assert b["order"]["collisions"][0]["item"] == mediation
+    # Fix the plan: mediation moved after the hearing (a ticked change), and the check goes quiet.
+    _tick(con, proposals.propose_change(con, row_id=mediation, changes={"starts_on": "2027-01-18", "ends_on": "2027-01-22"},
+                                        why="made up: new dates", sources=["C1"], proposed_by="m")["proposal_id"])
+    assert joins.order_check(con)["collisions"] == []
+    assert run_check(con)[1] == 0
+
+
+def test_overlapping_dates_may_fall_before_and_a_loop_is_named(sample_db):
+    from arepo import joins
+    db, _ = sample_db
+    con = connect(db)
+    a = proposals.propose_clock(con, label="A", kind="window", starts_on="2027-02-01", ends_on="2027-02-10", sources=["C1"], proposed_by="m")
+    b = proposals.propose_clock(con, label="B", due_date="2027-02-05", sources=["C1"], proposed_by="m")
+    ids = []
+    for t in (a, b):
+        _tick(con, t["proposal_id"])
+        ids.append(con.execute("SELECT clock_id FROM clocks ORDER BY rowid DESC LIMIT 1").fetchone()[0])
+    joins.add_dependency(con, from_id=ids[0], kind="follows", on_id=ids[1], who="m", why="w")
+    assert joins.order_check(con)["collisions"][0]["verdict"] == "may fall before"
+    msg = joins.add_dependency(con, from_id=ids[1], kind="waits on", on_id=ids[0], who="m", why="w")["message"]
+    assert "closes a loop" in msg and joins.order_check(con)["loops"]
+    joins.end_dependency(con, from_id=ids[1], kind="waits on", on_id=ids[0], who="m", why="made up: no longer holds")
+    assert joins.order_check(con)["loops"] == []
+    with pytest.raises(sqlite3.DatabaseError, match="kept as it was made"):
+        con.execute("DELETE FROM depends")
+    con.rollback()
+
+
+def test_rulings_and_decisions_owed_are_versioned_lanes_the_check_covers(sample_db):
+    from arepo import joins
+    db, _ = sample_db
+    con = connect(db)
+    fid = _front(con)
+    r1 = joins.add_ruling(con, title="Offer after the file-stamp", words="Made up: the offer serves only after the amended complaint is file-stamped.",
+                          who="Andy", status="waiting on Andy", fronts=[fid])["ruling_id"]
+    q1 = joins.add_decision(con, question="Made up: hold mediation before the hearing, or ask to move it?", who="Hermes",
+                            blocks="the mediation date", fronts=[fid])["decision_id"]
+    assert (r1, q1) == ("RU1", "Q1")
+    joins.update_ruling(con, r1, who="Andy", why="made up: his word in chat", status="in force")
+    r2 = joins.add_ruling(con, title="Offer after the hearing", words="Made up: replaced.", who="Andy")["ruling_id"]
+    joins.update_ruling(con, r1, who="Andy", why="made up: replaced by RU2", superseded_by=r2)
+    assert joins.open_ruling(con, r1)["status"] == "superseded" and len(joins.open_ruling(con, r1)["versions"]) == 3
+    with pytest.raises(ArepoError, match="his words"):
+        joins.update_decision(con, q1, who="Hermes", why="w", status="answered")
+    joins.update_decision(con, q1, who="Hermes", why="made up: Andy answered in chat", answer="Ask to move it.")
+    assert joins.list_decisions(con)["count"] == 0 and joins.list_decisions(con, "answered")["items"][0]["answer"] == "Ask to move it."
+    from arepo import fronts as fr
+    assert fr.hang_on_front(con, fid, [r2, q1], who="m")["hung"] == [r2]          # Q1 was already on it
+    assert fid in joins.open_ruling(con, r2)["fronts"]
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text                                      # the new lanes' versions are in the log, checked like fronts
+    with pytest.raises(sqlite3.DatabaseError, match="adding a new version"):
+        con.execute("UPDATE rulings SET words = 'x' WHERE ruling_id = 'RU1'")
+    con.rollback()
+    with pytest.raises(sqlite3.DatabaseError, match="kept"):
+        con.execute("DELETE FROM decisions WHERE decision_id = 'Q1'")
+    con.rollback()
+
+
+def test_the_plug_opens_by_number_finds_ids_and_records_channel_reads(sample_db):
+    from arepo.plug import build_server
+    db, _ = sample_db
+    srv = build_server(db)
+    k = _call(srv, "open_by_number", item_id="K2")["result"]
+    assert k["clock_id"] == "K2"
+    refused = _call(srv, "propose_change", row_id="K2", changes={"owner": "the court"}, why="made up", sources=["C1"], proposed_by="m")
+    assert "C1" in refused["error"]                                   # the source must be read first; the clock was, by its number
+    _call(srv, "open_by_number", item_id="C1")
+    assert _call(srv, "propose_change", row_id="K2", changes={"owner": "the court"}, why="made up", sources=["C1"],
+                 proposed_by="m")["result"]["kind"] == "change"
+    assert _call(srv, "open_by_number", item_id="D1")["result"]["d_id"] == "D1"
+    hits = _call(srv, "search", query="D1")["result"]
+    assert hits[0]["id"] == "D1" and "exact id" in hits[0]["note"]
+    q = _call(srv, "add_decision", question="Made up: which date?", filed_by="Hermes")["result"]["decision_id"]
+    assert _call(srv, "search", query=q)["result"][0]["id"] == q
+    assert _call(srv, "open_by_number", item_id=q)["result"]["question"] == "Made up: which date?"
+    reg = _call(srv, "open_register")["result"]
+    assert reg["last_read"]["channels"][0] == {"channel": "Gmail", "last_read": None, "note": "never recorded"}
+    _call(srv, "record_channel_read", channel="gmail", read_by="Hermes", how="Gmail search, whole inbox")
+    gm = _call(srv, "open_register")["result"]["last_read"]["channels"][0]
+    assert gm["channel"] == "Gmail" and gm["by"] == "Hermes" and gm["last_read"]
+    one = _call(srv, "session_start", given_to="Andy", mark=False)["result"]
+    assert "order" in one["brief"] and "fronts" in one["brief"]

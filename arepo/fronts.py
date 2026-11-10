@@ -107,7 +107,8 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
 
 
 def _hang(con, front_id: str, ids, who: str) -> dict:
-    """Hang notes, evidence-wanted items and drafts on a front; anything else from the record becomes something the front rests on."""
+    """Hang notes, evidence-wanted items, drafts, rulings and decisions owed on a front; anything from the record (a clock, a
+    letter, a contradiction, a fact, a page) becomes something the front rests on, and the brief shows it on that front."""
     from .notes import _add_links, what_is
     hung, rests, already = [], [], []
     for t in [t.strip() for t in ids or [] if t and t.strip()]:
@@ -118,7 +119,7 @@ def _hang(con, front_id: str, ids, who: str) -> dict:
             raise ArepoError(f"{t} is a front itself. Fronts sit side by side; link the notes, evidence or drafts instead.")
         if kind == "note":
             new = _add_links(con, t, [front_id], who)
-        elif kind == "evidence wanted":
+        elif kind in ("evidence wanted", "ruling", "decision owed"):
             new = lanes.link(con, t, [front_id], who)
         elif kind == "draft":
             d = con.execute("SELECT front_id FROM drafts WHERE draft_id = ?", (t,)).fetchone()

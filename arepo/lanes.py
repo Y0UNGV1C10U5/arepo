@@ -27,7 +27,11 @@ EVIDENCE = Lane("evidence", "evidence_wanted", "evidence_versions", "item_id",
                 ("kind", "title", "body", "state", "coming_from", "settled_by", "came_from"), "evidence-wanted item")
 DRAFT = Lane("draft", "drafts", "draft_versions", "draft_id",
              ("title", "kind", "front_id", "status", "current_file", "came_from"), "draft")
-LANES = (FRONT, EVIDENCE, DRAFT)
+RULING = Lane("ruling", "rulings", "ruling_versions", "ruling_id",
+              ("title", "words", "ruled_on", "source", "status", "superseded_by", "came_from"), "ruling")
+DECISION = Lane("decision", "decisions", "decision_versions", "decision_id",
+                ("question", "blocks", "status", "answer", "asked_on", "came_from"), "decision owed")
+LANES = (FRONT, EVIDENCE, DRAFT, RULING, DECISION)
 BULK_ACTIONS = {"fronts-from-legacy": FRONT, "evidence-from-legacy": EVIDENCE, "drafts-seed": DRAFT}
 CLEAR = object()     # in update(): empty this field
 

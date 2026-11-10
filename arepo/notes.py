@@ -58,7 +58,7 @@ def statement_stamp(s) -> str:
 KIND_NAMES = {"note": "a working note", "statement": "a settled statement", "fact": "a fact", "page": "a page",
               "banked entry": "a banked entry", "letter": "a letter", "contradiction": "a contradiction", "clock": "a clock",
               "document": "a document", "open item": "an open item", "proposal": "a proposal", "front": "a front",
-              "evidence wanted": "an evidence-wanted item", "draft": "a draft"}
+              "evidence wanted": "an evidence-wanted item", "draft": "a draft", "ruling": "a ruling", "decision owed": "a decision owed"}
 
 
 def described(kind: str) -> str:
@@ -83,7 +83,9 @@ def what_is(con: sqlite3.Connection, ident: str):
                       ("proposal", "SELECT 1 FROM proposals WHERE proposal_id = ?"),
                       ("front", "SELECT 1 FROM fronts WHERE front_id = ?"),
                       ("evidence wanted", "SELECT 1 FROM evidence_wanted WHERE item_id = ?"),
-                      ("draft", "SELECT 1 FROM drafts WHERE draft_id = ?")):
+                      ("draft", "SELECT 1 FROM drafts WHERE draft_id = ?"),
+                      ("ruling", "SELECT 1 FROM rulings WHERE ruling_id = ?"),
+                      ("decision owed", "SELECT 1 FROM decisions WHERE decision_id = ?")):
         if con.execute(sql, (i,)).fetchone():
             return name
     return None

@@ -61,7 +61,7 @@ def _logged(con: sqlite3.Connection) -> dict:
         elif action == "hang-theories":
             for nid, targets in (json.loads(detail).get("by_front_column") or {}).items():
                 out["note_links"] |= {(nid, t) for t in targets}
-        elif action == "evidence-link":
+        elif action in ("evidence-link", "lane-link"):
             out["lane_links"] |= {(obj, t) for t in json.loads(detail).get("targets") or []}
         elif action == "front-link":
             d = json.loads(detail)
@@ -70,6 +70,7 @@ def _logged(con: sqlite3.Connection) -> dict:
     # Something hung on a front is a link from it: a note's in note_links, an evidence item's in lane_links (a draft's is its front).
     notes = {r[0] for r in con.execute("SELECT note_id FROM notes")}
     items = {r[0] for r in con.execute("SELECT item_id FROM evidence_wanted")}
+    items |= {r[0] for r in con.execute("SELECT ruling_id FROM rulings")} | {r[0] for r in con.execute("SELECT decision_id FROM decisions")}
     for front, t in out["hung"]:
         if t in notes or (t not in items and re.match(r"^N\d+$", t)):
             out["note_links"].add((t, front))

@@ -13,6 +13,7 @@ from . import drafts as dr
 from . import evidence as ev
 from . import fronts as fr
 from . import intake as ik
+from . import joins as jn
 from . import notes as wb
 from . import progress as _progress
 from . import proposals as _proposals
@@ -47,8 +48,10 @@ The workbench and its lanes (thinking, never facts and never evidence; nothing i
 Keeping the person up to date (the code counts; you say it in a few lines):
 24. Every result carries 'record_behind' when something is waiting to get into the record (documents in the tray, proposals waiting for a tick). Show that line at the end of your reply whenever it's there.
 25. At the start of every chat, and when the person says 'progress', call progress: what entered the record since last time, what's waiting, which fronts moved, what's new or stalled on the workbench, and the clocks coming up. It moves the bookmark, so call it once per chat unless asked again.
-27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words.
 26. The footer and the 'open' command come from open_register, computed, never remembered. Clocks are always given in both of the case's time zones, as the tools give them.
+27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words.
+28. The brief joins things only through links: hang a front's clocks, letters and contradictions on it (hang_on_front), file Andy's standing decisions as rulings and his open questions as decisions owed, and record what waits on or follows what (add_dependency). Then the order check can see a plan that the calendar won't allow. Propose one date per clock; a window or a condition is a kind of clock, not words in its label.
+29. open_by_number reads any clock, letter, contradiction, ruling or decision owed by its number; search finds any id too.
 
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
 19. Everything that arrives goes in the tray as a PDF: an email, an attachment, an upload, a saved web page, a read of the court's portal, a recording's transcript. Save it in the case folder and use add_arrival (it makes the PDF and keeps the original; add_document takes a PDF or picture as it is); intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
@@ -250,11 +253,15 @@ def build_server(db_path: str) -> MCPServer:
             return fn(con)
         return run(_p)
 
-    @server.tool(description="Suggest a new clock: a live date such as a deadline, a hearing or a response due. It does not go into the record: a person ticks it in or out. label: what falls due, and for whom. due_date: YYYY-MM-DD, the day in the case's first time zone (Pacific for a California case). due_time: HH:MM on the 24-hour clock, if there is one. rule: how it's counted, if it's counted (e.g. '30 days after service by mail, plus 5'). due_text: the date as the source words it, if you want it kept (it must name the same day). sources: what it rests on in the record, read first: a page stamp, banked entry, letter, fact, settled statement, or another clock it's counted from.")
-    def propose_clock(label: str, due_date: str, sources: list[str], proposed_by: str, due_time: Optional[str] = None,
-                      rule: Optional[str] = None, due_text: Optional[str] = None) -> dict:
+    @server.tool(description="Suggest a new clock: a live date such as a deadline, a hearing or a response due. It does not go into the record: a person ticks it in or out. label: what falls due, and for whom. due_date: YYYY-MM-DD, the day in the case's first time zone (Pacific for a California case). due_time: HH:MM on the 24-hour clock, if there is one. rule: how it's counted, if it's counted (e.g. '30 days after service by mail, plus 5'). due_text: the date as the source words it, if you want it kept (it must name the same day). sources: what it rests on in the record, read first: a page stamp, banked entry, letter, fact, settled statement, or another clock it's counted from. One date per clock: two dates (an opposition and a reply) are two clocks. kind: 'date' (the default), 'window' (starts_on and ends_on, YYYY-MM-DD; due_date is its first day) or 'condition' (condition_text: what has to happen first; due_date may be left out). owner: whose move it is (Andy, the other side, the court, both).")
+    def propose_clock(label: str, sources: list[str], proposed_by: str, due_date: Optional[str] = None, due_time: Optional[str] = None,
+                      rule: Optional[str] = None, due_text: Optional[str] = None, kind: Optional[str] = None,
+                      starts_on: Optional[str] = None, ends_on: Optional[str] = None, condition_text: Optional[str] = None,
+                      owner: Optional[str] = None) -> dict:
         return _proposal(lambda con: _proposals.propose_clock(con, label=label, due_date=due_date, sources=sources, proposed_by=proposed_by,
-                                                              due_time=due_time, rule=rule, due_text=due_text), sources)
+                                                              due_time=due_time, rule=rule, due_text=due_text, kind=kind,
+                                                              starts_on=starts_on, ends_on=ends_on, condition_text=condition_text,
+                                                              owner=owner), sources)
 
     @server.tool(description="Suggest a new row in the register of letters, emails and messages in and out. It does not go into the record: a person ticks it in or out. date: YYYY-MM-DD. channel: email, letter, text, portal and so on. parties: who it was from and to ('Andy → opposing counsel'). content: what it is, in a line. status: sent, received, or as the case uses. sources: the letter itself in the record (its page stamps, once taken in), or what records it; read first.")
     def propose_letter(date: str, channel: str, parties: str, content: str, status: str, sources: list[str], proposed_by: str) -> dict:
@@ -266,7 +273,7 @@ def build_server(db_path: str) -> MCPServer:
         return _proposal(lambda con: _proposals.propose_contradiction(con, title=title, evidence=evidence, why=why, sources=sources,
                                                                       proposed_by=proposed_by), sources)
 
-    @server.tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
+    @server.tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks), kind ('date', 'window' or 'condition'), starts_on and ends_on (a window's first and last day), condition_text, owner (whose move). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on), side ('our record': a defect to fix; 'their evidence': the other side's own papers disagreeing, an asset; only defects count in the footer). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
     def propose_change(row_id: str, changes: dict, why: str, sources: list[str], proposed_by: str) -> dict:
         return _proposal(lambda con: _proposals.propose_change(con, row_id=row_id, changes=changes, why=why, sources=sources,
                                                                proposed_by=proposed_by), list(sources or []) + [row_id])
@@ -288,7 +295,7 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: _progress.progress(con, who=given_to, mark=mark, clock_days=clock_days, stalled_days=stalled_days,
                                                   include_memories=include_memories))
 
-    @server.tool(description="The whole session start in ONE call: what the case is, the record check, every clock (and the ones due inside 21 days, in both time zones), the workbench review, the progress update since last time, the list of fronts, and the open register with its footer. Call it once at the start of every chat instead of calling case_info, check, review, clocks, progress, list_fronts and open_register one by one; call fronts_now beside it for the strategy's words. given_to: the person's name. mark=False leaves their bookmark where it is (a scheduled job, a review). Lists inside it that are cut short say so: read one to its end with its own tool before relying on it.")
+    @server.tool(description="The whole session start in ONE call: what the case is, the record check, every clock (and the ones due inside 21 days, in both time zones), the workbench review, the progress update since last time, the list of fronts, the brief (each front's dates, steps, decisions owed and rulings, and the order check), and the open register with its footer. Call it once at the start of every chat instead of calling case_info, check, review, clocks, progress, list_fronts and open_register one by one; call fronts_now beside it for the strategy's words. given_to: the person's name. mark=False leaves their bookmark where it is (a scheduled job, a review). Lists inside it that are cut short say so: read one to its end with its own tool before relying on it.")
     def session_start(given_to: str, mark: bool = True) -> dict:
         def _s(con):
             text, blocking, summ = run_check(con)
@@ -302,6 +309,7 @@ def build_server(db_path: str) -> MCPServer:
                     "review": _review(con, stalled_days=21, limit=10, include_memories=False),
                     "progress": _progress.progress(con, who=given_to, mark=mark, clock_days=21, stalled_days=21, include_memories=False),
                     "fronts": fr.list_fronts(con),
+                    "brief": jn.brief(con),
                     "open_register": _progress.open_register(con),
                     "what_this_is": "The session-start reads in one answer, each under its own tool's name and exactly as that tool "
                                     "gives it. The review shows the first 10 rows of each list and the open register its first rows: "
@@ -311,6 +319,76 @@ def build_server(db_path: str) -> MCPServer:
     @server.tool(description="Every front's words as they stand now, in ONE call: the top of the strategy lane (ground rules for every front), then each active or paused front with its aim, what would win or lose it, where it stands, and counts of what hangs off it. Use it at session start beside session_start, and before any draft, plan or timing answer, instead of opening the fronts one by one. include_closed=True adds won, lost and dropped fronts. open_front still gives one front with everything hanging off it and its versions.")
     def fronts_now(include_closed: bool = False) -> dict:
         return run(lambda con: fr.fronts_now(con, include_closed))
+
+    @server.tool(description="Open anything by its number and read it in full: a clock (K6), letter (C108), contradiction (D71), fact (F0112), front (FR3), working note (N27), evidence-wanted item (L4), draft (DR2), settled statement (ST3), banked entry (S6.46), open item (OI2), ruling (RU2) or decision owed (Q4). A clock, letter or contradiction comes with every kept version. history=True gives the words of every earlier version of a note, front, ruling or decision.")
+    def open_by_number(item_id: str, history: bool = False) -> dict:
+        out = run(lambda con: record.open_any(con, item_id.strip(), history=history))
+        if "result" in out and isinstance(out["result"], dict):
+            r = out["result"]
+            if r.get("clock_id"):
+                log.saw_clocks([r])
+            elif r.get("corr_id"):
+                log.saw_letters([r])
+            elif r.get("d_id"):
+                log.saw_contradictions([r])
+            elif r.get("fact_id"):
+                log.saw_fact(r)
+        return out
+
+    @server.tool(description="The brief, in one call: each active front with its dates in order (and whose move each is), its next date, live next steps, what it waits on, decisions owed on it, rulings governing it, its papers and its open contradictions; then decisions owed and rulings on no front, live clocks on no front, and the order check (anything planned after something that falls later on the calendar). It's computed from the links between things: what isn't linked can't be shown or checked, and it says so. Where each front stands in words is in fronts_now.")
+    def brief() -> dict:
+        return run(jn.brief)
+
+    @server.tool(description="The rulings register: Andy's standing decisions about how the case is run, each in force, superseded or waiting on Andy. status: one of those, or leave it out for all. Workbench, not record.")
+    def list_rulings(status: Optional[str] = None) -> dict:
+        return run(lambda con: jn.list_rulings(con, status))
+
+    @server.tool(description="File a ruling: one of Andy's standing decisions about how the case is run. words: the ruling in its own words. status: 'in force' (the default), 'superseded' or 'waiting on Andy' (proposed, not yet his word). ruled_on: when, as written. source: where it was made (a note, a chat, a document). fronts: the fronts it governs. filed_by: your name. File one only on Andy's word or from a ruling already written down; never invent one.")
+    def add_ruling(title: str, words: str, filed_by: str, status: str = "in force", ruled_on: Optional[str] = None,
+                   source: Optional[str] = None, fronts: Optional[list[str]] = None, came_from: Optional[str] = None) -> dict:
+        return run(lambda con: jn.add_ruling(con, title=title, words=words, who=filed_by, status=status, ruled_on=ruled_on, source=source,
+                                             fronts=fronts, came_from=came_from))
+
+    @server.tool(description="Change a ruling by adding a version: its words, status, or superseded_by (the ruling that replaced it; that makes it 'superseded'). add_fronts: more fronts it governs. why: what changed it. Every earlier version is kept.")
+    def update_ruling(ruling_id: str, why: str, filed_by: str, title: Optional[str] = None, words: Optional[str] = None,
+                      ruled_on: Optional[str] = None, source: Optional[str] = None, status: Optional[str] = None,
+                      superseded_by: Optional[str] = None, add_fronts: Optional[list[str]] = None) -> dict:
+        return run(lambda con: jn.update_ruling(con, ruling_id, who=filed_by, why=why, title=title, words=words, ruled_on=ruled_on,
+                                                source=source, status=status, superseded_by=superseded_by, add_fronts=add_fronts))
+
+    @server.tool(description="Decisions owed: each question waiting on Andy, what waits on his answer, and its front. status: open (the default), answered, dropped or all.")
+    def list_decisions(status: str = "open") -> dict:
+        return run(lambda con: jn.list_decisions(con, status))
+
+    @server.tool(description="File a decision owed: a question waiting on Andy's answer. blocks: what waits on it. fronts: the fronts it belongs to. asked_on: when it was first put to him, as written. filed_by: your name.")
+    def add_decision(question: str, filed_by: str, blocks: Optional[str] = None, asked_on: Optional[str] = None,
+                     fronts: Optional[list[str]] = None, came_from: Optional[str] = None) -> dict:
+        return run(lambda con: jn.add_decision(con, question=question, who=filed_by, blocks=blocks, asked_on=asked_on, fronts=fronts,
+                                               came_from=came_from))
+
+    @server.tool(description="Change a decision owed by adding a version: record Andy's answer (answer, in his words: it becomes 'answered'), mark it dropped, or reword it. why: what changed. Every earlier version is kept.")
+    def update_decision(decision_id: str, why: str, filed_by: str, question: Optional[str] = None, blocks: Optional[str] = None,
+                        status: Optional[str] = None, answer: Optional[str] = None, asked_on: Optional[str] = None,
+                        add_fronts: Optional[list[str]] = None) -> dict:
+        return run(lambda con: jn.update_decision(con, decision_id, who=filed_by, why=why, question=question, blocks=blocks, status=status,
+                                                  answer=answer, asked_on=asked_on, add_fronts=add_fronts))
+
+    @server.tool(description="Record how two things depend on each other, so the brief can check their order: kind 'waits on' (from_id can't happen until on_id has: serving an offer waits on a file-stamped complaint) or 'follows' (from_id is planned to come after on_id: mediation follows the offer). Either can be a clock, decision owed, ruling, note, draft, front or open item. why: in a line. filed_by: your name.")
+    def add_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
+        return run(lambda con: jn.add_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
+
+    @server.tool(description="End a dependency that no longer holds. It's kept, marked ended, with why.")
+    def end_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
+        return run(lambda con: jn.end_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
+
+    @server.tool(description="The dependencies that hold now (waits on, follows), all of them or those touching one item.")
+    def list_dependencies(item_id: Optional[str] = None) -> dict:
+        return run(lambda con: jn.dependencies(con, item_id))
+
+    @server.tool(description="Record that an outside channel was read in full: 'Gmail', 'court portal', 'e-filing', 'paper mail' or 'Proton'. read_by: who read it. how: the tool used, or 'Andy's word'. read_at: when (ISO, with its zone), if not now. The open register shows when each channel was last read, so the record says how fresh its view of the world is.")
+    def record_channel_read(channel: str, read_by: str, how: Optional[str] = None, read_at: Optional[str] = None,
+                            note: Optional[str] = None) -> dict:
+        return run(lambda con: _progress.record_channel_read(con, channel=channel, read_by=read_by, how=how, read_at=read_at, note=note))
 
     @server.tool(description="The open register (the 'open' command) and its one-line footer, counted from the record now: arrivals not taken in, papers drafted and not sent (add the mailbox's own drafts, which live outside the record), live defects (open contradictions), the next clock in both time zones, clocks inside fourteen days, and what's with the person (open items, marks waiting for their reading). States the state; never an instruction.")
     def open_register() -> dict:
@@ -374,7 +452,7 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: fr.update_front(con, front_id, who=filed_by, why=why, title=title, position=position, aim=aim, win_if=win_if,
                                                lose_if=lose_if, state=state, add_links=add_links or []))
 
-    @server.tool(description="Hang several things on a front at once: working notes, evidence-wanted items and drafts go on it; facts, pages, documents, letters and statements become things the front rests on. Use it to clear what the review says isn't on a front, after the person agrees. filed_by: your name.")
+    @server.tool(description="Hang several things on a front at once: working notes, evidence-wanted items, drafts, rulings and decisions owed go on it; clocks, letters, contradictions, facts, pages, documents and statements become things the front rests on, and the brief shows the clocks as that front's dates. Use it to clear what the review says isn't on a front, after the person agrees. filed_by: your name.")
     def hang_on_front(front_id: str, ids: list[str], filed_by: str) -> dict:
         return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
 

@@ -274,6 +274,12 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
             raise ArepoError(f"There's no evidence-wanted item {i}. {LOOKS_LIKE}")
     if re.match(r"^N\d+$", i):
         return open_note(con, i, history=history)
+    if re.match(r"^RU\d+$", i):
+        from .joins import open_ruling
+        return open_ruling(con, i, history=history)
+    if re.match(r"^Q\d+$", i):
+        from .joins import open_decision
+        return open_decision(con, i, history=history)
     if re.match(r"^ST\d+$", i):
         return open_statement(con, i)
     if re.match(r"^[SPO]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
