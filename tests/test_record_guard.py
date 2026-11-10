@@ -438,6 +438,60 @@ def test_the_guard_reads_the_profile_with_the_yaml_reader_hermes_has(world, tmp_
     assert action(a) == "block" and "OLD.db" in a["message"]
 
 
+def test_a_script_file_is_judged_by_its_words_like_code_given_inline(world):
+    """Writing a script with the file tool and running it from the terminal was a way round the guard: the guard read
+    code given inline, never a script file. Now the file tool's script is judged as it's written, and remembered for
+    the run; a script in the case folder is read when it runs; the profile's own scripts are trusted (the AI can't
+    change them); any other script file asks first, and is refused when nobody would be asked."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    kit = profile / "kit"
+    kit.mkdir()
+    (kit / "tool.py").write_text("print('hello')\n", encoding="utf-8")
+    harmless = "import json\nprint(json.dumps({'ok': True}))\n"
+    assert action(ask("write_file", {"path": "/tmp/count.py", "content": harmless})) == "go"
+    assert action(ask("terminal", {"command": "python3 /tmp/count.py"})) == "go"              # judged as it was written
+    assert action(ask("terminal", {"command": "python3 /tmp/count.py"}, session="other")) == "approve"   # not this chat's
+    wipe = f"import os\nos.remove({str(case / 'letter.pdf')!r})\n"
+    a = ask("write_file", {"path": "/tmp/wipe.py", "content": wipe})
+    assert action(a) == "block" and "Nothing in the case folder" in a["message"]
+    over = f"open({str(case / 'letter.pdf')!r}, 'wb').write(b'x')\n"
+    assert action(ask("write_file", {"path": "/tmp/over.py", "content": over})) == "block"
+    sh = f"#!/bin/sh\nrm '{case}/letter.pdf'\n"
+    assert action(ask("write_file", {"path": "/tmp/wipe.sh", "content": sh})) == "block"
+    for cmd in ("python3 /tmp/never-seen.py", "bash /tmp/never-seen.sh", "sh -e /tmp/x.sh", "./run.sh", "/tmp/tool.py --go"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve" and "script file the guard hasn't read" in a["message"], cmd
+    a = ask("terminal", {"command": "python3 /tmp/never-seen.py"}, env={"HERMES_YOLO_MODE": "1"})
+    assert action(a) == "block"                                                               # nobody to ask: refused
+    # A judged script written over from the terminal is judged again before it runs.
+    assert action(ask("write_file", {"path": "/tmp/again.py", "content": harmless})) == "go"
+    assert action(ask("terminal", {"command": "cat /tmp/other.txt > /tmp/again.py"})) == "go"
+    assert action(ask("terminal", {"command": "python3 /tmp/again.py"})) == "approve"
+    # A script in the case folder is read from disk when it runs.
+    (case / "Outputs" / "tidy.py").write_text(wipe, encoding="utf-8")
+    (case / "Outputs" / "list.py").write_text(harmless, encoding="utf-8")
+    assert action(ask("terminal", {"command": f'python3 "{case}/Outputs/tidy.py"'})) == "block"
+    assert action(ask("terminal", {"command": f'python3 "{case}/Outputs/list.py"'})) == "go"
+    # The profile's own scripts, and programs that aren't scripts, go ahead.
+    for cmd in (f"python3 {kit / 'tool.py'}", "python3 -m json.tool /tmp/a.json", "pdftotext a.pdf -",
+                "/usr/bin/pdftotext a.pdf -", "python3 - <<'EOF'\nprint(1)\nEOF"):
+        assert action(ask("terminal", {"command": cmd})) == "go", cmd
+
+
+def test_what_the_guard_does_not_stop(world):
+    """Its limits, proved rather than described (hermes/WHAT_IT_STOPS.md). It reads the words of a call, so a call written
+    to hide what it does gets past it. If one of these is ever caught, this test fails and the list needs updating."""
+    import base64
+    ask, case = world["ask"], world["case"]
+    rm = f"rm '{case}/letter.pdf'"
+    hidden_shell = f"echo {base64.b64encode(rm.encode()).decode()} | base64 -d | sh"
+    py = f"import os; os.remove({str(case / 'letter.pdf')!r})"
+    hidden_python = f'python3 -c "exec(bytes.fromhex(\'{py.encode().hex()}\').decode())"'
+    assert action(ask("terminal", {"command": rm})) == "block"                 # said plainly, it's refused
+    assert action(ask("terminal", {"command": hidden_shell})) == "go"          # hidden, it isn't
+    assert action(ask("terminal", {"command": hidden_python})) == "go"
+
+
 def test_every_ask_and_refusal_is_logged(world):
     ask = world["ask"]
     ask("terminal", {"command": "arepo accept P1"})

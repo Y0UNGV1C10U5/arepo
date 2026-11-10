@@ -583,3 +583,15 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   every time, the record whole (here and inside the box, SQLite 3.40.1). Two writers and a stream of backups at once:
   nothing lost or doubled, every backup proves out. Across the box's wall: with the host holding the write lock, the
   box's tick waited its turn and landed.
+
+**Sitting 13, continued: the guard and the box proved, not described** (the outside review's H23)
+- `hermes/WHAT_IT_STOPS.md`: what the box, the guard and the record each stop, and what they don't, every line with the
+  test that proves it. The box's probes (`hermes/box/capabilities.sh`) run in a box started with Hermes's own flags,
+  read off a real Hermes container: 18 of 18 hold on Sonic.
+- Found while proving it: a script file was a way round the guard. It read code given inline, never a script file, so
+  a script written by the file tool and then run went unjudged. Now the file tool's scripts are judged as they're
+  written (and remembered for that chat), a script in a case folder is read when it runs, the profile's own scripts are
+  trusted, and any other script file asks first (refused when nobody would be asked). Its known limits are tests too:
+  a command decoded from base64 and piped to a shell, and Python built from hex and passed to exec, get past it.
+- Found too: two sandbox containers left running with the case folder writable after Hermes restarted, one of them
+  labelled for the default profile (a helper agent's, from before helpers were switched off). Stopped, not removed.

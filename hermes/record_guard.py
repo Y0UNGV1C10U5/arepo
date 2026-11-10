@@ -262,10 +262,12 @@ def _strip_prefixes(words: list[str]) -> list[str]:
 class Shell:
     """Reads shell text the way the guard needs: who's being run, on what, from which folder."""
 
-    def __init__(self, s: Settings, cwd: str | None):
+    def __init__(self, s: Settings, cwd: str | None, scripts: set | None = None):
         self.s, self.cwd = s, cwd
         self.blocks: list[str] = []
         self.asks: list[str] = []
+        self.scripts = scripts if scripts is not None else set()   # scripts this chat's file tool wrote, judged then
+        self.wrote: set[str] = set()                                 # files this command writes (a judged script is no longer)
 
     def path(self, word: str) -> str | None:
         if not word or word.startswith("-"):
@@ -349,6 +351,10 @@ class Shell:
             if i + 1 < len(args):
                 self.asks += python_findings(self.s, args[i + 1], blocks=self.blocks)
             return
+        script = _script_word(prog, words[0], args)
+        if script is not None:
+            self._run_script(script, depth)
+            return
         if prog.startswith("sqlite3"):
             dbs = [self.path(a) for a in args if not a.startswith("-")]
             if any(d and self.s.is_case_db(d) for d in dbs) or self.s.names_case(" ".join(args)):
@@ -389,6 +395,7 @@ class Shell:
                     self._overwrite(a[3:], "dd")
         elif prog in ("sed", "perl") and any(re.fullmatch(r"-[a-zA-Z]*i.*|--in-place.*", a) for a in args):
             ops = _operands(args)
+            self.wrote |= {q for q in (self.path(o) for o in ops) if q}
             self._destroy(ops[1:] if prog == "sed" and not any(a in ("-e", "-f") for a in args) else ops, prog + " -i")
         elif prog == "find":
             starts = []
@@ -443,8 +450,31 @@ class Shell:
                 self.blocks.append(_KEEP)
                 return
 
+    def _run_script(self, word: str, depth: int) -> None:
+        """A script file run from the terminal is judged by its words, like code given inline: read from disk when it's
+        in a case folder; trusted when it's one of the profile's own (the AI can't change those); remembered when this
+        chat's file tool wrote it (judged then). Anything else the guard hasn't read, so it asks."""
+        p = self.path(word)
+        if p is not None and (self.s.is_control(p) or p in self.scripts):
+            return
+        if p is not None and self.s.in_case(p) and os.path.isfile(p):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    code = f.read(1 << 20)
+            except OSError:
+                code = None
+            if code is not None:
+                if _is_python(p, code):
+                    self.asks += python_findings(self.s, code, self.blocks, cwd=self.cwd)
+                elif depth < 3:
+                    self.run(code, depth + 1)
+                return
+        self.asks.append(_SCRIPT_UNREAD)
+
     def _overwrite(self, word: str, how: str) -> None:
         p = self.path(word)
+        if p is not None:
+            self.wrote.add(p)
         if p is None and self.cwd is None and self.s.found_in_case(word):
             self.blocks.append(_KEEP)
             return
@@ -520,6 +550,59 @@ _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 def _tick(sub: str) -> str:
     return (f"This would change the case record (arepo {sub}). "
             "Allow once only if it's the change you asked for (check the call at the end); otherwise Deny.")
+
+
+_SCRIPT_UNREAD = ("This runs a script file the guard hasn't read, so it can't tell whether it changes the case record "
+                  "or the case folder. Allow once only if you asked for exactly this; otherwise Deny, and tell Hermes to "
+                  "write the script with its file tool first, where the guard reads it.")
+SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
+
+
+def _script_word(prog: str, first: str, args: list[str]) -> str | None:
+    """The script file a command runs, if it runs one: python FILE, bash FILE, sh FILE, ./FILE, FILE.py and the like."""
+    takes = {"-W", "-X"} if prog.startswith("python") else {"-o", "-O", "+o", "+O"}
+    if prog.startswith("python") or prog in SHELLS:
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-c", "-m", "-"):
+                return None
+            if a.startswith(("-", "+")):
+                i += 2 if a in takes else 1
+                continue
+            return a
+        return None
+    if first.startswith(("./", "../")) or first.endswith(SCRIPT_SUFFIXES):
+        return first
+    return None
+
+
+def _is_python(path: str, code: str) -> bool:
+    return path.endswith(".py") or (code.startswith("#!") and "python" in code.split("\n", 1)[0])
+
+
+def _is_script(path: str, code: str) -> bool:
+    return path.endswith(SCRIPT_SUFFIXES) or code.startswith("#!")
+
+
+def _judge_script(s: Settings, path: str, code: str, blocks: list[str]) -> list[str]:
+    """What a script would do, judged as the file tool writes it. Refusals go into blocks; asks are returned."""
+    if _is_python(path, code):
+        return python_findings(s, code, blocks)
+    sh = Shell(s, None)
+    sh.run(code)
+    blocks += sh.blocks
+    return sh.asks
+
+
+def _session_scripts(state: dict, session: str) -> set:
+    return set((state.get(session) or {}).get("scripts") or [])
+
+
+def _remember_scripts(state: dict, session: str, scripts: set) -> None:
+    if session:
+        entry = state.setdefault(session, {})
+        entry["scripts"], entry["t"] = sorted(scripts), time.time()
 
 
 def _locked(word: str, verb: str = "opens") -> str:
@@ -969,10 +1052,13 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         # Where the command runs: its own workdir, else the folder this chat last cd'd into. Hermes's own
         # folder says nothing about the chat's terminal, so it isn't used: unknown is safer.
         start = _real(workdir) if workdir else remembered
-        sh = Shell(s, start)
+        scripts = _session_scripts(state or {}, session)
+        sh = Shell(s, start, scripts)
         sh.run(text)
         blocks += sh.blocks
         asks += sh.asks
+        if scripts & sh.wrote and state is not None:      # a script written over since it was judged is judged again
+            _remember_scripts(state, session, scripts - sh.wrote)
         if re.search(r"\bpython[\d.]*\b", text):   # Python fed in by a heredoc or a pipe
             for code in [m.group(3) for m in HEREDOC.finditer(text)] or [text]:
                 asks += python_findings(s, code, blocks, cwd=sh.cwd)
@@ -994,6 +1080,15 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         word = s.locked_word(os.path.basename(p))
         if word and not blocks:
             asks.append(_locked(word, "writes"))
+        scripts = _session_scripts(state or {}, session)
+        code = str(args.get("content") or "")
+        if tool == "write_file" and not blocks and _is_script(p, code):
+            found = _judge_script(s, p, code, blocks)
+            asks += found
+            if not blocks and not found and state is not None:
+                _remember_scripts(state, session, scripts | {p})           # judged: running it later needs no card
+        elif p in scripts and state is not None:
+            _remember_scripts(state, session, scripts - {p})               # patched: judged again when it runs
     elif tool in ("read_file", "search_files"):
         target = str(args.get("path") or "")
         word = s.locked_word(os.path.basename(target.rstrip("/"))) or (tool == "search_files" and s.locked_word(str(args.get("pattern") or "")))
@@ -1128,10 +1223,13 @@ def respond(payload: dict, settings_path: str | Path) -> dict | None:
         return None
     try:
         s = Settings(json.loads(Path(settings_path).read_text(encoding="utf-8")))
-        state = _load_state(s) if tool == "terminal" else {}
+        state = _load_state(s) if tool in ("terminal", "write_file", "patch") else {}
+        before = json.dumps(state, sort_keys=True)
         answer, new_cwd = decide(payload, s, state)
         if new_cwd is not None and payload.get("session_id") and (answer is None or answer["action"] == "approve"):
-            state[str(payload["session_id"])] = {"cwd": new_cwd or None, "t": time.time()}
+            entry = state.setdefault(str(payload["session_id"]), {})
+            entry.update({"cwd": new_cwd or None, "t": time.time()})
+        if json.dumps(state, sort_keys=True) != before:
             _save_state(s, state)
         if answer:
             _log(s, payload, answer)

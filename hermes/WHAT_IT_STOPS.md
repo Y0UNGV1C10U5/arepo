@@ -1,0 +1,68 @@
+# What the guard and the box stop, and what they don't
+
+Each line is backed by a test that runs: `tests/test_record_guard.py` (the guard, run as Hermes runs it, also under
+Hermes's own Python), `tests/test_crash.py` (the record under crashes and two writers), and, on the machine that runs
+the case, `hermes/box/capabilities.sh` (probes inside a box started with the flags Hermes itself uses). Nothing here is
+about any case.
+
+There are three layers. **The box** is the sandbox the AI's terminal, file and code tools run in. **The guard** reads
+each of the AI's tool calls before it runs and lets it go ahead, asks the person (a card), or refuses it. **The record**
+is Arepo's database: it refuses changes that don't come from a person's tick, and it logs every change in a fingerprinted
+chain.
+
+## The box
+
+| Protection | Proof |
+|---|---|
+| No network: nothing goes out, and names don't resolve | `box/capabilities.sh` |
+| Not the administrator; no sudo; no new privileges; no effective capabilities | `box/capabilities.sh` |
+| Hermes's keys, its settings, its own code and its database aren't in the box | `box/capabilities.sh` |
+| The docker socket isn't in the box (no way out to the machine) | `box/capabilities.sh` |
+| None of the person's other folders are in the box: only the case folder | `box/capabilities.sh` |
+| The rules it runs under (skills, reference notes, kit) and Arepo's code are read-only | `box/capabilities.sh` |
+| `arepo` is there and opens the record the plug reads | `box/capabilities.sh`, `test_in_the_box_arepo_opens_the_record_the_plug_reads` |
+
+**Not stopped by the box**: the case folder is mounted read-write, so work can be saved there. A command the guard
+can't read could change or delete a file in it. The guard and the backups cover that, and the record refuses changes
+by itself.
+
+## The guard
+
+| Protection | What happens | Proof |
+|---|---|---|
+| A tick, or any other change to the record outside the plug | asks, one exact command at a time | `test_a_tick_asks_first_one_exact_command_at_a_time` |
+| The same when nobody would be asked (approvals off, /yolo, a one-shot run, a scheduled job) | refused | `test_a_tick_is_refused_when_nobody_would_be_asked`, `test_every_record_card_is_refused_when_nobody_would_be_asked` |
+| A tick into any database but the plug's record, or a command that points `AREPO_DB` elsewhere | refused | `test_a_tick_goes_only_into_the_record_the_plug_reads` |
+| A case database opened directly; Arepo's own code run directly | asks | `test_the_database_opens_only_through_arepo` |
+| Deleting, moving or overwriting anything in the case folder (shell, Python, the file tools) | refused | `test_nothing_in_the_case_folder_is_deleted_moved_or_overwritten`, `test_python_writes_are_judged_by_where_they_land` |
+| Code that saves into the case folder under names it can't read | asks | `test_python_writes_are_judged_by_where_they_land` |
+| A script file: judged by its words when the file tool writes it, or when it's in the case folder | as for code given inline | `test_a_script_file_is_judged_by_its_words_like_code_given_inline` |
+| A script file the guard hasn't read | asks; refused when nobody would be asked | the same test |
+| Sending, replying to or forwarding email | refused (drafts are fine) | `test_email_goes_out_only_from_the_person` |
+| A paper behind the Valuation lock | asks | `test_the_valuation_lock` |
+| PaneRelay (the person's logged-in Chrome) | asks | `test_panerelay_asks_first` |
+| The AI changing its own rules, skills, hooks or settings | refused | `test_the_ai_cannot_change_its_own_rules` |
+| The image tools looking outside the case folder and the chat's attachments | refused | `test_image_tools_look_only_at_the_case_folder_and_its_own_attachments` |
+| The guard can't decide (an error) | refused, except plain reads | `test_it_refuses_when_it_cannot_decide` |
+| Inside Hermes (the plugin), the same answers | the same | `test_the_plugin_gives_the_same_answers_inside_hermes` |
+| Every ask and refusal | logged | `test_every_ask_and_refusal_is_logged` |
+| Every card says which button fits, in whole sentences | | `test_every_card_says_which_button_to_press` |
+
+**Not stopped by the guard**: it reads the words of a call, so a call written to hide what it does gets past it. Two
+proved examples (`test_what_the_guard_does_not_stop`): a command decoded from base64 and piped to a shell, and
+Python built from hex and passed to `exec`.
+It doesn't authenticate the person either: a forged tick, made by code written to hide it, would be logged as the
+person's. It is a fence against slips, not a lock. Tools that run outside the box (web search, image reading, the
+mail plug) are checked by the guard but not boxed. A Hermes profile without the guard has none of this: helper agents
+are switched off for the case because a helper could run under another profile.
+
+## The record
+
+| Protection | Proof |
+|---|---|
+| Nothing changes the record without a tick: changed rows keep every earlier version; nothing is deleted or replaced | the trigger tests across `tests/` (for example `test_a_version_7_record_comes_up_to_8_with_every_fingerprint_still_holding`) |
+| A tick of a whole list goes in whole or not at all, even if it's killed part-way (at over 30 points and at its commit) | `test_a_tick_killed_at_any_point_leaves_all_of_its_list_or_none` |
+| Two writers and a stream of backups at once: nothing lost or doubled | `test_two_writers_and_a_backup_at_once_lose_nothing` |
+| Across the box's wall, a tick waits its turn behind a write on the host | a lock test on a copy of the record (the machine's setup log, 10 November 2026) |
+| A backup proves out by its fingerprint and its log, without changing anything | `test_every_backup_is_proved_by_its_fingerprint_and_its_log`, `arepo verify-backup` |
+| The log is a chain: rebuilding it to hide a change breaks the chain or its last fingerprint | the record check; keep its last fingerprint line somewhere else |

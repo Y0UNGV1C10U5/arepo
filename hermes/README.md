@@ -25,7 +25,10 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
   Python's file writes are followed back to where they land: a new file at a plain path goes ahead,
   a file already there is refused, and a name worked out as the code runs (a date, a counter, a
   loop), in a folder that already holds files, asks first. A folder that isn't there yet holds
-  nothing to save over, so a batch of new files goes into a new folder without a card.
+  nothing to save over, so a batch of new files goes into a new folder without a card. A script
+  file is judged the same way: as the file tool writes it (and remembered for that chat), or read
+  from disk when it's in a case folder; the profile's own scripts are trusted; any other script
+  file asks first.
 - **Email goes out only from the person.** Sending, replying and forwarding are refused; drafts are fine.
 - **The Valuation lock.** A paper whose name carries one of the profile's locked words opens only
   when the person approves. "Allow session" would cover reading that one paper for the chat; the
@@ -36,6 +39,8 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
 - **Scheduled jobs and skill changes** ask first.
 - **Image and video tools** look only at the case folder, the chat's attachments and Hermes's own
   caches. They run beside Hermes, not in the box a sandboxed profile's terminal runs in.
+
+What each layer stops and doesn't, each line with the test that proves it: `WHAT_IT_STOPS.md`.
 
 **The cards** say in whole sentences what the call does and which button fits, so the person can
 answer them alone: Allow once or Deny, never Always allow or Skip all. A card for anything that
