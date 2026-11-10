@@ -162,7 +162,7 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "intake_tray", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
                      "extract_page", "page_done", "intake_status", "intake_done",
                      "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "progress", "open_register",
-                     "add_arrival", "mark_candidates", "compare_marks"}
+                     "add_arrival", "mark_candidates", "compare_marks", "session_start", "fronts_now"}
     # It can propose facts, clocks, letters and contradictions (and changes to them), keep the workbench and its lanes, and take in new documents
     # page by page (looks and machine-read text, never facts). Nothing it offers ticks, settles, deletes or edits the record.
     assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {

@@ -47,6 +47,7 @@ The workbench and its lanes (thinking, never facts and never evidence; nothing i
 Keeping the person up to date (the code counts; you say it in a few lines):
 24. Every result carries 'record_behind' when something is waiting to get into the record (documents in the tray, proposals waiting for a tick). Show that line at the end of your reply whenever it's there.
 25. At the start of every chat, and when the person says 'progress', call progress: what entered the record since last time, what's waiting, which fronts moved, what's new or stalled on the workbench, and the clocks coming up. It moves the bookmark, so call it once per chat unless asked again.
+27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words.
 26. The footer and the 'open' command come from open_register, computed, never remembered. Clocks are always given in both of the case's time zones, as the tools give them.
 
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
@@ -286,6 +287,30 @@ def build_server(db_path: str) -> MCPServer:
     def progress(given_to: str, mark: bool = True, clock_days: int = 21, stalled_days: int = 21, include_memories: bool = False) -> dict:
         return run(lambda con: _progress.progress(con, who=given_to, mark=mark, clock_days=clock_days, stalled_days=stalled_days,
                                                   include_memories=include_memories))
+
+    @server.tool(description="The whole session start in ONE call: what the case is, the record check, every clock (and the ones due inside 21 days, in both time zones), the workbench review, the progress update since last time, the list of fronts, and the open register with its footer. Call it once at the start of every chat instead of calling case_info, check, review, clocks, progress, list_fronts and open_register one by one; call fronts_now beside it for the strategy's words. given_to: the person's name. mark=False leaves their bookmark where it is (a scheduled job, a review). Lists inside it that are cut short say so: read one to its end with its own tool before relying on it.")
+    def session_start(given_to: str, mark: bool = True) -> dict:
+        def _s(con):
+            text, blocking, summ = run_check(con)
+            every = record.clocks(con)
+            due = _clocks.upcoming(con, 21)
+            log.saw_clocks(every)
+            return {"case_info": record.case_info(con),
+                    "check": {"report": text, "blocking": blocking, "counts": summ},
+                    "clocks": every,
+                    "clocks_within_21_days": due,
+                    "review": _review(con, stalled_days=21, limit=10, include_memories=False),
+                    "progress": _progress.progress(con, who=given_to, mark=mark, clock_days=21, stalled_days=21, include_memories=False),
+                    "fronts": fr.list_fronts(con),
+                    "open_register": _progress.open_register(con),
+                    "what_this_is": "The session-start reads in one answer, each under its own tool's name and exactly as that tool "
+                                    "gives it. The review shows the first 10 rows of each list and the open register its first rows: "
+                                    "where a list's count is higher than the rows shown, it is a partial view."}
+        return run(_s)
+
+    @server.tool(description="Every front's words as they stand now, in ONE call: the top of the strategy lane (ground rules for every front), then each active or paused front with its aim, what would win or lose it, where it stands, and counts of what hangs off it. Use it at session start beside session_start, and before any draft, plan or timing answer, instead of opening the fronts one by one. include_closed=True adds won, lost and dropped fronts. open_front still gives one front with everything hanging off it and its versions.")
+    def fronts_now(include_closed: bool = False) -> dict:
+        return run(lambda con: fr.fronts_now(con, include_closed))
 
     @server.tool(description="The open register (the 'open' command) and its one-line footer, counted from the record now: arrivals not taken in, papers drafted and not sent (add the mailbox's own drafts, which live outside the record), live defects (open contradictions), the next clock in both time zones, clocks inside fourteen days, and what's with the person (open items, marks waiting for their reading). States the state; never an instruction.")
     def open_register() -> dict:

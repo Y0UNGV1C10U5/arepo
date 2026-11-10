@@ -403,3 +403,50 @@ def test_a_version_3_database_like_sonics_is_brought_up_to_5_and_moved_in(lanes_
     rep = move_in(con, who="Andy")
     assert rep["fronts"]["fronts"] == ["REPAIRS", "NOTICES"] and rep["evidence_wanted"]["items"] == 5
     assert _blocking(con) == 0
+
+
+def test_session_start_is_one_call_and_matches_the_tools_it_replaces(lanes_db):
+    """One round trip instead of seven: each part is exactly what its own tool gives, and mark=False leaves the bookmark."""
+    from arepo.plug import build_server
+    con = connect(lanes_db)
+    move_in(con, who="Andy")
+    con.close()
+    srv = build_server(lanes_db)
+    one = _call(srv, "session_start", given_to="Andy", mark=False)["result"]
+    assert one["case_info"] == _call(srv, "case_info")["result"]
+    assert one["check"] == _call(srv, "check")["result"]
+    assert one["clocks"] == _call(srv, "clocks")["result"]
+    assert one["clocks_within_21_days"] == _call(srv, "clocks", within_days=21)["result"]
+    assert one["fronts"] == _call(srv, "list_fronts")["result"]
+    assert one["open_register"] == _call(srv, "open_register")["result"]
+    assert one["review"].keys() == _call(srv, "review")["result"].keys()
+    assert one["progress"].keys() == _call(srv, "progress", given_to="Andy", mark=False)["result"].keys()
+    con = connect(lanes_db)
+    marks = lambda: con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    before = marks()
+    _call(srv, "session_start", given_to="Andy", mark=False)
+    assert marks() == before                                   # a review or a scheduled job moves nothing
+    _call(srv, "session_start", given_to="Andy")
+    assert marks() > before                                    # a chat's session start signs the bookmark
+    con.close()
+    assert "error" in _call(srv, "session_start", given_to="")   # the bookmark must be signed
+
+
+def test_fronts_now_gives_every_live_fronts_words_in_one_read(lanes_db):
+    from arepo.plug import build_server
+    con = connect(lanes_db)
+    move_in(con, who="Andy")
+    con.close()
+    srv = build_server(lanes_db)
+    _call(srv, "add_front", title="Deposit", position="Not started.", filed_by="Hermes", aim="Get the deposit back")
+    _call(srv, "add_front", title="Old point", position="Given up.", filed_by="Hermes", state="dropped")
+    now = _call(srv, "fronts_now")["result"]
+    for f in now["fronts"] + now["top_of_lane"]:
+        whole = _call(srv, "open_front", front_id=f["front_id"])["result"]
+        assert f["position"] == whole["position"] and f["version"] == whole["version"]      # the same words, uncut
+    titles = [f["title"] for f in now["fronts"]]
+    assert "Deposit" in titles and "Old point" not in titles and "Old point" not in json.dumps(now["top_of_lane"])
+    assert "dropped" in now["left_out"]
+    deposit = next(f for f in now["fronts"] if f["title"] == "Deposit")
+    assert deposit["aim"] == "Get the deposit back" and deposit["not_written_yet"] == ["what would win it", "what would lose it"]
+    assert "Old point" in [f["title"] for f in _call(srv, "fronts_now", include_closed=True)["result"]["fronts"]]

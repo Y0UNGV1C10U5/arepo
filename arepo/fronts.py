@@ -219,6 +219,38 @@ def list_fronts(con: sqlite3.Connection) -> dict:
             "note": "The strategy lane. The top of the lane applies to every front. Open a front to read it and see what hangs off it."}
 
 
+def fronts_now(con: sqlite3.Connection, include_closed: bool = False) -> dict:
+    """Every front's words as they stand now, in one read: the top of the lane, then each front that's active or paused
+    (include_closed adds the won, lost and dropped). What hangs off each front is counted, not listed: open_front lists it."""
+    listed = list_fronts(con)
+    counts = {f["front_id"]: f for f in listed["fronts"]}
+    top, fronts, left_out = [], [], []
+    for f in con.execute("SELECT * FROM fronts ORDER BY kind = 'front', place"):
+        row = {"front_id": f["front_id"], "title": f["title"], "version": f["version"], "changed_at": f["changed_at"],
+               "position": f["position"]}
+        if f["kind"] == "top of lane":
+            top.append(row)
+            continue
+        if f["state"] not in ("active", "paused") and not include_closed:
+            left_out.append(f"{f['front_id']} ({f['state']})")
+            continue
+        c = counts[f["front_id"]]
+        row.update({"state": f["state"], "aim": f["aim"], "win_if": f["win_if"], "lose_if": f["lose_if"],
+                    "live_notes": c["live_notes"], "live_next_steps": c["live_next_steps"],
+                    "evidence_still_wanted": c["evidence_still_wanted"], "drafts": c["drafts"]})
+        missing = [w for k, w in (("aim", "its aim"), ("win_if", "what would win it"), ("lose_if", "what would lose it")) if not f[k]]
+        if missing:
+            row["not_written_yet"] = missing
+        fronts.append(row)
+    out = {"top_of_lane": top, "fronts": fronts,
+           "what_this_is": "Every front's words in full, as they stand now. Strategy on the workbench: thinking, not facts and not "
+                           "evidence. Where a front's later lines disagree with its earlier ones, the later govern. What hangs off a "
+                           "front (its notes, evidence wanted, drafts) is counted here; open_front lists it."}
+    if left_out:
+        out["left_out"] = "Closed fronts not shown: " + ", ".join(left_out) + ". Pass include_closed=True to read them."
+    return out
+
+
 # --------------------------------------------------------------------------- moving the old timeline's strategy by front in
 STRATEGY_WORDS = ("STRATEGY BY FRONT",)
 
