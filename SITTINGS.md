@@ -366,4 +366,20 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - WebUI share links can't be switched off by a setting in this WebUI version. Hermes and the WebUI are both well behind their newest versions; the upgrade is the next step, with backups and the guard re-tested after it.
 - The Distill 13B triage file is missing everywhere searched; the 12B plain-English report now also has a copy under its proper name.
 
-**Still to do in stage D:** restart the WebUI and the gateway when idle (they still run the morning's guard); the WebUI settings (the Hillside workspace, the default model, the retired profile); the upgrade; voice input; files in and out; your password; your Gmail sign-in.
+**Andy's answers, 10 November 2026 (second card)**
+- Restart and upgrade: go. There was nothing to upgrade: Hermes and the WebUI are both on their newest stable releases (my earlier "well behind" counted the development branches, which was wrong to put that way). Both restarted, and the stronger guard is live and retested.
+- Fonts and PDF libraries: yes. Anton and Latin Modern Roman Caps downloaded, Cinzel copied from the case folder, all installed for Andy's user; pikepdf, pdfplumber and weasyprint in their own Python. LibreOffice embeds all four pleading fonts, and the letterhead renders.
+- The court-day calendar past 31 March 2027: yes, from the court's published calendar. Not done: Los Angeles hasn't put its later 2027 dates online, and two other courts' 2027 calendars differ. Asked again.
+- Share links: "leave it to me". No block.
+- Hermes's built-in skills: hidden from the Hillside profile (its own help skill stays on).
+- Python code running without a card: kept ("realistically I'm always going to approve it, let it run").
+- The older open questions: sent to him on their own card.
+
+**A new stage, at Andy's word (10 November 2026): test rounds before deploying.** Once everything that can be done before deploying is done and I'm happy with it (after the rebuild), Andy runs a few test rounds with Codex and Astra: I build each round's pack and brief, he runs it and brings the returns back, I check every finding against the code and the record and fix what's right, and the next round tests the fixes. Only then deploy (stage F). The order is now: D, E (the rebuild), the test rounds, F (deploy), G (testing), H (review round 4), I (side by side).
+
+**Design choices made (this card)**
+- The fonts are installed for Andy's user, not system-wide, so no admin step was needed, and the LibreOffice snap reads them.
+- The PDF libraries live in their own Python, apart from Arepo's, so neither can break the other.
+- Hermes's built-in skills are switched off by name in the profile's config and stopped from coming back on updates; nothing on disk was removed.
+
+**Still to do in stage D:** the WebUI settings (the Hillside workspace, the model menu, the retired profile), voice input, files in and out, reportlab if Andy says yes, the court-day calendar once Andy chooses, and Andy's own password and Gmail sign-in.
