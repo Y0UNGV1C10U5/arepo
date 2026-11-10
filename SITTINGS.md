@@ -416,3 +416,21 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - Found: another session was writing Sonic's setup log at the same time (the WebUI's look), so two entries were renumbered 203 and 204.
 
 **Still to do in stage D:** his Gmail sign-in. Voice input and files in and out are tested with him in stage I (the WebUI now has his password, which I never handle). Next: stage E, the rebuild.
+
+## Sitting 9: stage E, the rebuild — 10 November 2026
+
+Off the record, under the loader's build exception: a new case database beside the old one, by machine import. The old one is untouched and Hermes still uses it.
+
+**What was done**
+- Steps 1 to 7, 9 and 11 of the rebuild, with the new code run from the stage D copy on Sonic (the installed Arepo is untouched until deploy). BUILD41 imported; every OCR bank the ledger names that exists on Sonic loaded (eight); the backup intake re-run (nothing new); documents confirmed by their own text where it matched; Andy's 12 sign-offs of 9 November carried over, all 12 by the very same file; the working sections moved in (154 notes, 5 fronts, 114 evidence-wanted items); notes filed and told. The record check on the new database is clean, and it now ends with the log's fingerprint.
+- Two code changes on the way: the OCR importer reads the later banks' layouts (they changed three times after August), and `arepo carry-signoffs` carries a person's sign-offs only to the very same file, logging where each came from.
+
+**Design choices made**
+- The rebuild ran the new code from a separate copy, so deploying stays one step on its own (stage F) and the installed Arepo never ran half-new.
+- The e-filing bank exists in two versions; the fuller one (four files, 138 pages) is the one the ledger points at, so it was loaded and the other wasn't.
+
+**Left in stage E**
+- Step 8, seeding drafts and filings: a plan listing every version of the ten papers, for Andy to fill in (paper, status, front). The Consistency Sheet goes into the drafts lane with them.
+- Step 10, re-raising the open items that are still open: Andy's judgement, on the record.
+- Step 12, pointing Hermes at the new database: after deploying, because the installed Arepo can't read the new schema.
+- Waiting on Andy, as before: the photos and their OCR bank (59 page-looks), the 86 facts that cite nothing, and re-ticking the 343 imported facts.
