@@ -422,6 +422,22 @@ def test_a_tick_goes_only_into_the_record_the_plug_reads(world):
     assert action(ask("terminal", {"command": f'arepo check --db "{plug}"'})) == "go"
 
 
+def test_the_guard_reads_the_profile_with_the_yaml_reader_hermes_has(world, tmp_path):
+    """Hermes's own Python has ruamel.yaml (through hermes_yaml), not PyYAML. Without a reader the guard couldn't tell
+    which record the plug reads and would refuse every tick, so it uses whichever reader is there."""
+    pytest.importorskip("ruamel.yaml")
+    ask, case = world["ask"], world["case"]
+    hide = tmp_path / "no-pyyaml"
+    hide.mkdir()
+    (hide / "yaml.py").write_text("raise ImportError('no PyYAML in this Python')\n", encoding="utf-8")
+    env = {"PYTHONPATH": str(hide)}
+    a = ask("terminal", {"command": f'arepo accept P1 --who Andy --db "{case}/CASE.db"'}, env=env)
+    assert action(a) == "approve", a
+    (case / "OLD.db").write_bytes(b"")
+    a = ask("terminal", {"command": f'arepo accept P1 --who Andy --db "{case}/OLD.db"'}, env=env)
+    assert action(a) == "block" and "OLD.db" in a["message"]
+
+
 def test_every_ask_and_refusal_is_logged(world):
     ask = world["ask"]
     ask("terminal", {"command": "arepo accept P1"})

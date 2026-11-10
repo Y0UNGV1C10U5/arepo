@@ -176,13 +176,29 @@ def _db_flag(words: list[str]) -> str | None:
     return None
 
 
+def _yaml_load(text: str):
+    """Read YAML with whichever reader this Python has: PyYAML, or Hermes's own (hermes_yaml, over ruamel.yaml), which
+    is all the WebUI's Python has. With none, ImportError: the caller then refuses ticks."""
+    try:
+        import yaml
+        return yaml.safe_load(text)
+    except ImportError:
+        pass
+    try:
+        import hermes_yaml
+        return hermes_yaml.safe_load(text)
+    except ImportError:
+        pass
+    from ruamel.yaml import YAML
+    return YAML(typ="safe", pure=True).load(text)
+
+
 def _records(profile_dir: str | None) -> tuple[str | None, str | None]:
     """See Settings.records. (None, None) when the profile's config can't be read, so ticks are refused."""
     if not profile_dir:
         return None, None
-    try:
-        import yaml     # Hermes's own settings reader; config.yaml is written by Hermes and may wrap long lines
-        cfg = yaml.safe_load(Path(profile_dir, "config.yaml").read_text(encoding="utf-8")) or {}
+    try:     # a YAML reader, not a pattern: Hermes writes config.yaml itself and wraps long lines
+        cfg = _yaml_load(Path(profile_dir, "config.yaml").read_text(encoding="utf-8")) or {}
         plug = ((cfg.get("mcp_servers") or {}).get("arepo") or {}).get("args") or []
         env = (cfg.get("terminal") or {}).get("docker_env") or {}
     except Exception:
