@@ -263,6 +263,81 @@ def backup(src: str, dst: str) -> str:
     return f"Backed up {src} to {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)."
 
 
+def verify_backup(live: str, backup_path: str) -> dict:
+    """Prove a backup, without changing anything: its bytes match the fingerprint written beside it when it was made
+    (NAME.sha256, if there is one); it opens whole (SQLite's own integrity check); the record check finds nothing to fix
+    in it (for a backup made by this schema); and its log is the live record's own beginning: its last entry is in the
+    live log, with the same fingerprint, so nothing in it was rebuilt or came from another record. A .gz backup is read
+    in memory; nothing is unpacked to disk."""
+    import gzip
+    from .check import run_check
+    out = {"backup": backup_path, "problems": [], "notes": []}
+    if not os.path.isfile(backup_path):
+        out["problems"].append("the file isn't there")
+        return out
+    out["sha256"] = sha256_file(backup_path)
+    side = backup_path + ".sha256"
+    if os.path.isfile(side):
+        with open(side, encoding="utf-8") as f:
+            said = (f.read().split() or [""])[0].lower()
+        if said != out["sha256"]:
+            out["problems"].append(f"its bytes don't match the fingerprint written beside it ({said[:16]}…, now {out['sha256'][:16]}…)")
+    else:
+        out["notes"].append("no fingerprint file beside it (made before they were written)")
+    try:
+        if backup_path.endswith(".gz"):
+            with gzip.open(backup_path, "rb") as g:
+                data = g.read()
+        else:
+            with open(backup_path, "rb") as f:
+                data = f.read()
+        con = sqlite3.connect(":memory:")
+        con.deserialize(data)
+    except (OSError, EOFError, sqlite3.DatabaseError, ValueError) as e:
+        out["problems"].append(f"it can't be opened: {e}")
+        return out
+    con.row_factory = sqlite3.Row
+    try:
+        ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+        if ok != "ok":
+            out["problems"].append(f"SQLite's integrity check failed: {ok}")
+            return out
+        version = get_meta(con, "schema_version")
+        out["schema"] = version
+        entries, bad = verify_audit(con)
+        if bad is not None:
+            out["problems"].append(f"its log breaks at entry {bad}")
+        last = con.execute("SELECT seq, hash, at FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+        out["log_entries"], out["last_entry"] = entries, (dict(last) if last else None)
+        if version == SCHEMA_VERSION:
+            try:
+                _, blocking, _ = run_check(con, files=False)
+            except Exception as e:     # a copy that isn't a whole case record can trip the check itself
+                out["problems"].append(f"the record check couldn't run on it ({type(e).__name__}: {e})")
+            else:
+                if blocking:
+                    out["problems"].append(f"the record check finds {blocking} thing(s) to fix in it")
+        else:
+            out["notes"].append(f"made by schema {version}: checked whole and by its log; the record check is for schema {SCHEMA_VERSION}")
+    finally:
+        con.close()
+    if last is not None and os.path.isfile(live):
+        lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
+        try:
+            row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
+        finally:
+            lv.close()
+        out["in_live_log"] = bool(row and row[0] == last["hash"])
+        if not out["in_live_log"]:
+            out["problems"].append(f"its last log entry ({last['seq']}) isn't in the live record's log with the same fingerprint: "
+                                   "it isn't a copy of this record as it was")
+    elif last is not None:
+        out["notes"].append("the live record isn't there to compare its log with")
+    else:
+        out["notes"].append("its log is empty, so there is nothing to compare with the live record's")
+    return out
+
+
 def next_id(con: sqlite3.Connection, table: str, column: str, prefix: str, width: int = 0) -> str:
     """The next free id like OI7 or DOC0379: one more than the highest number already used with that prefix."""
     best = 0

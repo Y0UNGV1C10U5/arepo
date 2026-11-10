@@ -5,7 +5,9 @@
    holds again. Prints the check's report only when something must be fixed.
 2. When the record has changed since the last backup (its audit log has grown), saves a copy of the database:
    Backups/arepo/{database name}_{YYYY-MM-DD_HHMM}.db.gz beside the database, made with SQLite's own backup (safe while
-   the plug has the database open) and checked whole before it is compressed. Old backups are never deleted.
+   the plug has the database open) and checked whole before it is compressed, with its fingerprint written beside it
+   (NAME.sha256) and then proved (arepo verify-backup: whole, checks clean, its log the live record's own beginning).
+   Old backups are never deleted.
 
 Silent when all is well. Run it with the Python that has Arepo installed (the job's --interpreter). The database is the
 one the profile's Arepo plug opens, unless AREPO_DB or --db names another.
@@ -28,6 +30,15 @@ from clock_alarms import PROFILE, case_db  # noqa: E402  (the same database look
 
 ZONE = ZoneInfo("Australia/Brisbane")
 REPORT_LINES = 60
+
+
+def _sha256(path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def check(con: sqlite3.Connection, files: bool = True) -> list[str]:
@@ -73,6 +84,12 @@ def backup(db_path: str, state_file: Path, now: dt.datetime | None = None) -> li
     with gzip.open(part, "xb") as g:
         g.write(data)
     os.replace(part, out)                          # the finished file takes its name in one step
+    with open(f"{out}.sha256", "x", encoding="utf-8") as f:     # its fingerprint, for arepo verify-backup
+        f.write(f"{_sha256(out)}  {out.name}\n")
+    from arepo.db import verify_backup
+    proof = verify_backup(db_path, str(out))
+    if proof["problems"]:
+        return [f"BACKUP: {out.name} was made but doesn't prove out: " + "; ".join(proof["problems"]) + "."]
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"audit": audit, "db": db_path, "file": str(out), "at": now.isoformat()}), encoding="utf-8")
     return []

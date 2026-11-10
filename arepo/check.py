@@ -302,7 +302,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         say(f"  ✓ Every change ticked to a clock, letter or contradiction ({n_changes}) is kept, as made, with every earlier version.")
 
     # 6. banked letters nobody lists in the register (the case names the banked section that holds its letters)
-    settings = json.loads(con.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
+    row = con.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()
+    settings = json.loads((row[0] if row else None) or "{}")
     corr_sec = settings.get("correspondence_section")
     if corr_sec:
         cited = set()

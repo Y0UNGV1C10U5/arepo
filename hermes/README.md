@@ -116,7 +116,13 @@ folder (Hermes runs a job's script only from there) and run them with the Python
 
 - `clock_alarms.py`: the live clocks falling due today, tomorrow, in 3 days or in 7 days, each in both time zones.
 - `nightly_check.py`: the record check (no AI), reported only when something must be fixed; and, when the record has
-  changed since the last one, a compressed backup of the database in `Backups/arepo/` beside it. Nothing is deleted.
+  changed since the last one, a compressed backup of the database in `Backups/arepo/` beside it, with its fingerprint
+  beside it (`NAME.sha256`), proved as soon as it's made. Nothing is deleted.
+
+Any backup can be proved again at any time, without changing anything: `arepo verify-backup BACKUP…` (the database from
+`AREPO_DB` or `--db`). Each proves out when its bytes match its fingerprint file, it opens whole, the record check finds
+nothing to fix in it, and its log is the live record's own beginning (its last entry is in the live log with the same
+fingerprint, so it wasn't rebuilt and didn't come from another record).
 - `cost_watch.py`: one line when the month passes each $50, or one chat passes each $15.
 
 The guard treats the profile's `scripts/`, `cron/` and `hooks/` folders as rules: the AI can't change what a job runs.

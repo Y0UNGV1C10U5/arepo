@@ -108,6 +108,24 @@ def cmd_backup(a):
     return 0
 
 
+def cmd_verify_backup(a):
+    from .db import verify_backup
+    bad = 0
+    for b in a.backups:
+        r = verify_backup(a.db, b)
+        name = os.path.basename(b)
+        if r["problems"]:
+            bad += 1
+            print(f"PROBLEM  {name}: " + "; ".join(r["problems"]) + ".")
+        else:
+            last = r.get("last_entry") or {}
+            print(f"OK       {name}: whole; the record check finds nothing to fix; its log ({r.get('log_entries', 0)} entries, "
+                  f"the last {str(last.get('hash', ''))[:16]}…) is the live record's own beginning.")
+        for n in r["notes"]:
+            print(f"         note: {n}.")
+    return 2 if bad else 0
+
+
 def cmd_carry_signoffs(a):
     from .confirm import carry_signoffs
     r = carry_signoffs(a.db, a.old, person=a.person, apply=not a.dry_run)
@@ -1044,6 +1062,12 @@ def main(argv=None):
     s.add_argument("--value", default=None)
     s.add_argument("--who", default="")
     s.set_defaults(fn=cmd_setting)
+
+    s = sub.add_parser("verify-backup", help="Prove backups without changing anything: each matches its fingerprint file, opens whole, "
+                                             "checks clean, and its log is the live record's own beginning.")
+    _db_arg(s)
+    s.add_argument("backups", nargs="+", help="Backup files (.db, or .db.gz as the nightly job makes them).")
+    s.set_defaults(fn=cmd_verify_backup)
 
     s = sub.add_parser("proposals", help="List proposals: facts, clocks, letters and contradictions waiting for a tick (or decided).")
     _db_arg(s)

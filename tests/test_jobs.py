@@ -80,21 +80,64 @@ def test_the_nightly_backup_is_made_only_when_the_record_changed_and_is_never_ov
     state = tmp_path / "state" / "last.json"
     when = dt.datetime(2026, 11, 10, 2, 0, tzinfo=BNE)
     assert nightly_mod.backup(str(case), state, when) == []
-    made = sorted((case.parent / "Backups" / "arepo").iterdir())
+    folder = case.parent / "Backups" / "arepo"
+    made = sorted(folder.glob("*.db.gz"))
     assert [p.name for p in made] == ["CASE_2026-11-10_0200.db.gz"]
+    assert (folder / "CASE_2026-11-10_0200.db.gz.sha256").read_text().split()[0] == db.sha256_file(str(made[0]))
     copy = tmp_path / "copy.db"
     copy.write_bytes(gzip.decompress(made[0].read_bytes()))
     assert sqlite3.connect(copy).execute("SELECT count(*) FROM clocks").fetchone()[0] == 6
     assert nightly_mod.backup(str(case), state, when + dt.timedelta(days=1)) == []      # unchanged: no new copy
-    assert len(list((case.parent / "Backups" / "arepo").iterdir())) == 1
-    con = sqlite3.connect(case)
-    con.execute("INSERT INTO audit(at, actor, action, object_id, detail_json, prev_hash, hash) VALUES ('2026-11-10', 'test', 'note', 'x', '{}', '', 'x')")
+    assert len(list(folder.glob("*.db.gz"))) == 1
+    con = db.connect(str(case))
+    db.audit(con, "test", "note", "x", {})
     con.commit()
     con.close()
     assert nightly_mod.backup(str(case), state, when + dt.timedelta(days=1)) == []      # changed: a second copy
-    assert len(list((case.parent / "Backups" / "arepo").iterdir())) == 2
+    assert len(list(folder.glob("*.db.gz"))) == 2
     state.unlink()
     assert "already exists" in nightly_mod.backup(str(case), state, when)[0]            # never overwritten
+
+
+def test_every_backup_is_proved_by_its_fingerprint_and_its_log(tmp_path, case, capsys):
+    """A backup proves out when its bytes match the fingerprint written beside it, it opens whole, it checks clean, and its
+    log is the live record's own beginning. A changed byte, or a copy of another record, doesn't."""
+    from arepo.cli import main
+    con = db.connect(str(case))
+    db.audit(con, "test", "note", "w", {})                  # a record's log is never empty
+    con.commit()
+    con.close()
+    state = tmp_path / "state" / "last.json"
+    when = dt.datetime(2026, 11, 10, 2, 0, tzinfo=BNE)
+    assert nightly_mod.backup(str(case), state, when) == []
+    nightly = str(next((case.parent / "Backups" / "arepo").glob("*.db.gz")))
+    plain = str(tmp_path / "plain.db")
+    db.backup(str(case), plain)
+    con = db.connect(str(case))
+    db.audit(con, "test", "note", "x", {})                  # the live record moves on: its backups are still its beginning
+    con.commit()
+    con.close()
+    for b in (nightly, plain):
+        r = db.verify_backup(str(case), b)
+        assert r["problems"] == [] and r["in_live_log"] is True, r
+    assert "no fingerprint file" in db.verify_backup(str(case), plain)["notes"][0]
+    assert main(["verify-backup", "--db", str(case), nightly, plain]) == 0
+    assert capsys.readouterr().out.count("OK ") == 2
+    bent = tmp_path / "bent.db.gz"                           # one changed byte, its fingerprint file copied with it
+    data = bytearray(Path(nightly).read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    bent.write_bytes(bytes(data))
+    Path(str(bent) + ".sha256").write_text(Path(nightly + ".sha256").read_text())
+    assert any("don't match the fingerprint" in p for p in db.verify_backup(str(case), str(bent))["problems"])
+    other = tmp_path / "Other Matter" / "CASE.db"            # another record's backup, shown as this one's
+    other.parent.mkdir()
+    oc = db.connect(str(other), create=True)
+    db.audit(oc, "someone", "note", "y", {"other": True})
+    oc.commit()
+    oc.close()
+    r = db.verify_backup(str(case), str(other))
+    assert any("isn't in the live record's log" in p for p in r["problems"])
+    assert main(["verify-backup", "--db", str(case), str(other)]) == 2
 
 
 def test_the_nightly_check_is_silent_on_a_clean_record(case):
