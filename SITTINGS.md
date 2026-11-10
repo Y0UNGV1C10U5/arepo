@@ -382,4 +382,13 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - The PDF libraries live in their own Python, apart from Arepo's, so neither can break the other.
 - Hermes's built-in skills are switched off by name in the profile's config and stopped from coming back on updates; nothing on disk was removed.
 
+**Andy's answers to the older questions, 10 November 2026**
+- 4 (a copy of every recorded version of a draft kept in Drafts and filings): yes ("that's awesome"). To build before the rebuild.
+- 5 (the log's latest fingerprint shown at the end of every check): yes. To build before the rebuild.
+- 8 (the code review of round 3's fixes and intake): part of the new test rounds.
+- 3 (when a note counts as stalled): he asked what a note is; explained (a working note on the workbench, not the record); asked again.
+- 6 (where intake's page pictures go): not Outputs, which holds his files and mine. Asked where; my pick is a folder of their own named by page stamp. He also asked for a way to see the record for himself instead of trusting it blind: a gallery of every page, organised, showing where each one is used. Proposed: a read-only record viewer.
+- 7 (Word files turned into PDFs by intake): he doubts it (lag; a layout that prints differently from how it displays). The lag is small; the layout risk is real. Proposed: keep asking for a PDF, and convert only on his word, marked as converted.
+- The test rounds: he wants to see, round by round, what was discussed and tested, and what was agreed and not agreed. Each round gets a plain-English report with that table.
+
 **Still to do in stage D:** the WebUI settings (the Hillside workspace, the model menu, the retired profile), voice input, files in and out, reportlab if Andy says yes, the court-day calendar once Andy chooses, and Andy's own password and Gmail sign-in.
