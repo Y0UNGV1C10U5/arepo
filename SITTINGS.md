@@ -461,3 +461,10 @@ Each tester returns a numbered findings table, its coverage, and the same findin
 
 **Left, on the register**
 - Commands in the box start in /root, because Hermes won't keep a host-style working folder there; the SOUL says to use full paths. The cost line can't read Hermes's own database from the box. The browser needs a design before it comes back (the docket watch may want it).
+
+**Andy's answers (10 November 2026), and what was done**
+- 27: the test strings stay as they are ("keep it as my files").
+- 28: the Consistency Sheet in the 15 August archive folder is probably the only one; it goes in with the drafts.
+- 34: go live today, with the test rounds running alongside. Done: Arepo deployed on Sonic (stage F), and Hillside's Hermes now opens the rebuilt record. The tests pass there, the plug answers with its 53 tools, the record check is clean with the same fingerprint as at build, and the record view shows the rebuilt record. The old record is untouched, and Arepo refuses an older schema rather than updating it.
+- 35: once the smoke test passes, switch on the nightly check and backup, the clock alarms and the cost watch. The nightly job ran once by hand: its backup restores cleanly. Found: Hermes's scheduler lives in its one host gateway, which isn't set to start with Sonic, so it stopped when Sonic restarted; the jobs need it running.
+- 36: Andy ran the admin step: Sonic's clock syncs, so the encrypted copy of the case library to Proton Drive started for the first time. It had skipped every run since 6 November, so until today nothing of the case was off Sonic.
