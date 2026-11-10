@@ -37,7 +37,8 @@ FLAGS = ("signature_line_empty", "field_empty", "date_inconsistent_on_face", "ye
          "sidecar_zero_bytes", "page_will_not_render")
 WHY = ("first look", "mark close-up")
 LOOK_DPI, MARK_DPI = 200, 400
-RENDERS = ("Outputs", "Intake renders")          # inside the case folder
+RENDERS = ("Record", "Page pictures")           # inside the case folder: the record's own pictures, one folder a document,
+                                                 # each named by its page stamp (Andy, 10 Nov 2026: not Outputs, which is for his files and ours)
 INBOX = "Inbox"
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".gif", ".bmp", ".webp")
 THIN_WORDS = 20                                  # fewer words than this from every first reading: read again, enlarged

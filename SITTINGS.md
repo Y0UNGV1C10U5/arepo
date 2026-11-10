@@ -399,4 +399,13 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - The court calendar after 31 March 2027: "add them in, write estimated or TBC". Done in the Filing skill's calculator (version 2). Found on the way: the statewide list now puts Farmworkers Day 2027 on 9 April, not 31 March; both days are TBC.
 - reportlab: yes, installed.
 
-**Still to do in stage D:** the two changes he said yes to (a copy of each recorded draft version; the log's fingerprint at the end of each check), the record viewer, the page-pictures folder and Datasette if he says yes, the WebUI workspace and intake through the WebUI, voice input, files in and out, and his own password and Gmail sign-in.
+**Andy's answers, 10 November 2026 (fourth card)**
+- 15: the review lists notes nobody has touched in 21 days, as a reminder only (as built).
+- 16: page pictures go in `Record/Page pictures/` in the case folder, one folder a document, each picture named by its page stamp (built). The friendly viewer waits until later in the rollout: it doesn't block deploying.
+- 17: Datasette, now: the record read-only in his browser over Tailscale, with an icon on Sonic's desktop.
+- 18: Hillside chats are separate and see only the case folder: the profile's working folder is the case folder (the WebUI's file panel shows it), and the WebUI's workspace list for the profile holds only it.
+- 19: files come in through the chat (Hermes files each one into the Inbox and the tray), the WebUI's file panel, or the Inbox folder by hand (anything over the WebUI's 20 MB upload limit).
+- 20 and 21: he set the WebUI password; the Google sign-in is his to run.
+- Found: a Hillside chat in the WebUI had its toolsets narrowed to Google only (the composer's toolset chip), so it had no terminal and no plug. The chip's "Use active profile defaults" puts them back.
+
+**Still to do in stage D:** the two changes he said yes to (a copy of each recorded draft version; the log's fingerprint at the end of each check), voice input, files in and out, and his Gmail sign-in. Later in the rollout: the friendly record viewer.

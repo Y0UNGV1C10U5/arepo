@@ -89,7 +89,7 @@ def test_a_new_document_is_taken_in_eyes_first_and_joins_the_record(case):
     with pytest.raises(ArepoError, match="Render SMP000007 first"):
         ik.look(con, one, who="Hermes", page_type="native_text", marks="none", contested=False, note="A letter.")
     pic = ik.render(con, one, who="Hermes")
-    assert os.path.exists(pic["on_disk"]) and pic["dpi"] == 200 and pic["file"].startswith("Outputs/Intake renders/")
+    assert os.path.exists(pic["on_disk"]) and pic["dpi"] == 200 and pic["file"].startswith("Record/Page pictures/") and pic["file"].split("/")[-1].startswith("SMP000007 page")
     with pytest.raises(ArepoError, match="page type"):
         ik.look(con, one, who="Hermes", page_type="letter", marks="none", contested=False, note="A letter.")
     ik.look(con, one, who="Hermes", page_type="native_text", marks="none", contested="no", note="A typed one-page notice with a heading.")
