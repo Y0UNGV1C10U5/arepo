@@ -25,7 +25,8 @@ def _png() -> bytes:
 
 
 def _text_of(path):
-    return subprocess.run(["pdftotext", path, "-"], capture_output=True).stdout.decode("utf-8", "replace")
+    """The PDF's words with each run of spaces and line breaks made one space: each program wraps lines its own way."""
+    return " ".join(subprocess.run(["pdftotext", path, "-"], capture_output=True).stdout.decode("utf-8", "replace").split())
 
 
 def _email(case, html_body=None):
