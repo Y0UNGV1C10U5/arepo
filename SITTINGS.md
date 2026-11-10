@@ -468,3 +468,21 @@ Each tester returns a numbered findings table, its coverage, and the same findin
 - 34: go live today, with the test rounds running alongside. Done: Arepo deployed on Sonic (stage F), and Hillside's Hermes now opens the rebuilt record. The tests pass there, the plug answers with its 53 tools, the record check is clean with the same fingerprint as at build, and the record view shows the rebuilt record. The old record is untouched, and Arepo refuses an older schema rather than updating it.
 - 35: once the smoke test passes, switch on the nightly check and backup, the clock alarms and the cost watch. The nightly job ran once by hand: its backup restores cleanly. Found: Hermes's scheduler lives in its one host gateway, which isn't set to start with Sonic, so it stopped when Sonic restarted; the jobs need it running.
 - 36: Andy ran the admin step: Sonic's clock syncs, so the encrypted copy of the case library to Proton Drive started for the first time. It had skipped every run since 6 November, so until today nothing of the case was off Sonic.
+- 37: the gateway is on and starts with Sonic. 38: Andy is running the smoke test himself.
+
+## Sitting 11: cards Andy can answer alone — 10 November 2026
+
+Andy asked not to have to ask about the guard's approval cards, and said the technical calls are mine ("i dont know enough about it to be making the decision"). His yes was to two things: fewer cards, and cards that say which button to press.
+
+**Decided (mine, recorded here)**
+- Every card is whole sentences: what the call does, which button fits, and "Never press Always allow or Skip all". Only Allow once or Deny is ever right on a guard card. "Allow session" would be harmless for most cards (each approval is scoped to one exact call), but one rule is easier to keep than a table of scopes, and Skip all would turn the guard's other asks into yeses.
+- The words of the cards also decide which calls count as changing the record, the ones refused when nobody would be asked. They're named once (RECORD_WORDS), and a test checks each kind is still refused.
+- The SOUL (v1.3) tells the AI to write each new file's whole path as plain text in its code, dated, in Outputs, and to put a batch of files in a new dated folder. The guard reads those and lets them through without a card.
+
+**Found while testing, and fixed with it**
+- The guard judged Python's file writes from loose words. Code that read a case file by its path was refused whatever it wrote: the very pattern the new SOUL rule asks for. And some overwrites went through: a loop over a folder's files, a name with a worked-out date, reportlab's `build`, any name fragment with a dot in it. Reproduced with probes first; now each write call is followed back through the syntax tree to where it lands. A new file at a plain path (even one put together from plain pieces) goes through, a file already there is refused, a name worked out as the code runs gets a card unless its folder didn't exist before the code ran, and Python fed to the terminal by a heredoc is read the same way. A name that refers to itself can't make the guard hang: each expression is followed once.
+- 155 tests pass here; on Sonic 150 pass and 5 skip. Through Hermes's own Python, the SOUL loads whole and the installed guard judges sample calls as designed.
+
+**Left, on the register**
+- Under Skip all (or /yolo), the guard's asks that don't change the record (a Valuation paper, PaneRelay, a schedule or skill change, a name it can't read) are answered yes by Hermes itself; only record changes are refused. Refusing all of them when nobody would be asked belongs with the bigger wall.
+- The guard knows the common ways Python writes files (open, pathlib, pandas, savefig, PIL and reportlab saves, shutil, zip files); a library it doesn't know writes unseen. That's the fence-not-lock limit already on the register.
