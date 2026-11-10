@@ -446,3 +446,18 @@ Off the record, under the loader's build exception: a new case database beside t
 Each tester returns a numbered findings table, its coverage, and the same findings in plain English. Then I reproduce each finding with a test before deciding, fix what's right, and write the round report: what was tested, what each tester found, what was agreed and fixed or not agreed, and why. Test 3 (Andy's own questions) moves to round 2, through the new plug; its Hermes half runs after deploying.
 
 **Found while preparing it (mine, for the round 1 fixes):** on Sonic, LibreOffice is a snap that can't read /tmp, and it's named `libreoffice`, not `soffice`. Arepo's arrivals fall back to Chrome there, and the arrivals tests skip on Sonic. Also, a few test strings echo the case's own papers (a hearing time with its department, a first name, some papers' names); Astra's copy replaces them, and the repo's own copy waits for Andy's word.
+
+## Sitting 10: the rollout plan and the box — 10 November 2026
+
+**Andy's decisions**
+- 33: sandbox Hillside's Hermes ("yes let's sandbox Hermes").
+- Keeping other agents out of the case folder too ("absolutely want that looked at and fixed"), as its own phase after the skeleton.
+- A rollout plan he'll stick to, with a register so nothing slips, aimed at a working skeleton of Hillside in Hermes as soon as possible. The plan is a Claude Doc ("Hillside on Hermes — rollout plan"); it carries the register (R1 onwards) and the working agreement: one phase at a time, anything new gets a register row first.
+
+**What changed**
+- The box: Hillside's terminal, file and code tools now run in a Docker box built from the pleading image already on Sonic, with nothing downloaded. It holds the case folder at its own path (read-write) and the profile's skills, reference notes and kit (read-only), with no network. The browser is off for this profile, Google's server can't read local files, and the SOUL (v1.2) tells the AI about the box. Hermes's own tools were tested against it with no AI: a made-up file outside can't be read, searched or opened by code, and the PDF tools, fonts and LibreOffice work inside.
+- The guard keeps Hermes's image and video tools (which run beside Hermes, not in the box) to the case folder, the chat's attachments and Hermes's caches. 150 tests pass.
+- Found: Hermes cuts a context file at 20,000 characters when it can't tell the model's window, which would have cut the SOUL short. The profile now pins the limit, so the SOUL always loads whole.
+
+**Left, on the register**
+- Commands in the box start in /root, because Hermes won't keep a host-style working folder there; the SOUL says to use full paths. The cost line can't read Hermes's own database from the box. The browser needs a design before it comes back (the docket watch may want it).
