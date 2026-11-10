@@ -239,7 +239,8 @@ CREATE TABLE IF NOT EXISTS contradictions (
   added_at      TEXT,
   added_by      TEXT,
   from_proposal TEXT,
-  version       INTEGER NOT NULL DEFAULT 1
+  version       INTEGER NOT NULL DEFAULT 1,
+  side          TEXT                       -- schema 8: 'our record' (a defect to fix), 'their evidence' (an asset), or empty (not sorted yet)
 );
 
 CREATE TABLE IF NOT EXISTS clocks (
@@ -255,7 +256,13 @@ CREATE TABLE IF NOT EXISTS clocks (
   added_by        TEXT,
   from_proposal   TEXT,
   status          TEXT,                    -- NULL or 'open': live. Anything else (vacated, done, met, moved) as written: not live
-  version         INTEGER NOT NULL DEFAULT 1
+  version         INTEGER NOT NULL DEFAULT 1,
+  -- schema 8: what kind of clock it is, and whose move. Empty on a clock carried over until a ticked change fills it.
+  kind            TEXT,                    -- 'date' (one day; empty means the same), 'window' (from starts_on to ends_on) or 'condition'
+  starts_on       TEXT,                    -- a window's first day (YYYY-MM-DD)
+  ends_on         TEXT,                    -- a window's last day (YYYY-MM-DD)
+  condition_text  TEXT,                    -- for a condition: what has to happen first, in words
+  owner           TEXT                     -- whose move it is: Andy, the other side, the court, or both, as written
 );
 
 -- Every version of a clock, letter or contradiction, once it has changed: version 1 is the row as first recorded, each
@@ -282,7 +289,7 @@ BEGIN SELECT RAISE(ABORT, 'Every version is kept as made.'); END;
 -- worked out from its words; one ticked in, or already changed, keeps the day its tick gave it. A row is never written
 -- over another with the same number.
 CREATE TRIGGER IF NOT EXISTS clocks_changed_by_tick BEFORE UPDATE OF clock_id, label, due_text, due_second_zone, source_status,
-  legacy_ref, added_at, added_by, from_proposal, status, version ON clocks
+  legacy_ref, added_at, added_by, from_proposal, status, version, kind, starts_on, ends_on, condition_text, owner ON clocks
 WHEN NOT (NEW.version = OLD.version + 1 AND NEW.clock_id = OLD.clock_id
           AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.clock_id AND version = NEW.version))
 BEGIN SELECT RAISE(ABORT, 'A clock changes only by a ticked change, and every version is kept.'); END;
@@ -761,3 +768,158 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
   text,
   tokenize = 'porter unicode61'
 );
+
+
+-- ============================================================================================ schema 8: the joins
+-- Rulings: Andy's standing decisions about how the case is run, each with its status: in force, superseded (by which ruling)
+-- or waiting on Andy's word. On the workbench, not in the record: versioned like a front, never ticked.
+CREATE TABLE IF NOT EXISTS rulings (
+  ruling_id     TEXT PRIMARY KEY,               -- 'RU1', 'RU2', ...
+  title         TEXT NOT NULL,
+  words         TEXT NOT NULL,                  -- the ruling in its own words
+  ruled_on      TEXT,                           -- when it was made, as written
+  source        TEXT,                           -- where it was made: a note, a chat, a document
+  status        TEXT NOT NULL CHECK (status IN ('in force','superseded','waiting on Andy')),
+  superseded_by TEXT,                           -- the ruling that replaced it
+  came_from     TEXT,
+  version       INTEGER NOT NULL,
+  changed_at    TEXT NOT NULL,
+  changed_by    TEXT NOT NULL,
+  why           TEXT,
+  legacy_ref    TEXT
+);
+CREATE TABLE IF NOT EXISTS ruling_versions (
+  ruling_id     TEXT NOT NULL REFERENCES rulings(ruling_id),
+  version       INTEGER NOT NULL,
+  title         TEXT NOT NULL,
+  words         TEXT NOT NULL,
+  ruled_on      TEXT,
+  source        TEXT,
+  status        TEXT NOT NULL,
+  superseded_by TEXT,
+  came_from     TEXT,
+  changed_at    TEXT NOT NULL,
+  changed_by    TEXT NOT NULL,
+  why           TEXT,
+  PRIMARY KEY (ruling_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS rulings_start_at_one BEFORE INSERT ON rulings WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new ruling starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS rulings_keep_first AFTER INSERT ON rulings
+BEGIN
+  INSERT INTO ruling_versions(ruling_id, version, title, words, ruled_on, source, status, superseded_by, came_from, changed_at, changed_by, why)
+  VALUES (NEW.ruling_id, NEW.version, NEW.title, NEW.words, NEW.ruled_on, NEW.source, NEW.status, NEW.superseded_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS rulings_one_version_at_a_time BEFORE UPDATE ON rulings
+WHEN NEW.version != OLD.version + 1 OR NEW.ruling_id != OLD.ruling_id
+BEGIN SELECT RAISE(ABORT, 'A ruling changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS rulings_keep_each AFTER UPDATE ON rulings
+BEGIN
+  INSERT INTO ruling_versions(ruling_id, version, title, words, ruled_on, source, status, superseded_by, came_from, changed_at, changed_by, why)
+  VALUES (NEW.ruling_id, NEW.version, NEW.title, NEW.words, NEW.ruled_on, NEW.source, NEW.status, NEW.superseded_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS rulings_no_delete BEFORE DELETE ON rulings
+BEGIN SELECT RAISE(ABORT, 'Every ruling is kept. Change its status instead.'); END;
+CREATE TRIGGER IF NOT EXISTS ruling_versions_no_update BEFORE UPDATE ON ruling_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a ruling is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS ruling_versions_no_delete BEFORE DELETE ON ruling_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a ruling is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS rulings_no_replace BEFORE INSERT ON rulings WHEN EXISTS (SELECT 1 FROM rulings WHERE ruling_id = NEW.ruling_id)
+BEGIN SELECT RAISE(ABORT, 'A ruling can''t be written over; it changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS ruling_versions_no_replace BEFORE INSERT ON ruling_versions
+WHEN EXISTS (SELECT 1 FROM ruling_versions WHERE ruling_id = NEW.ruling_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a ruling is kept as it was written.'); END;
+
+-- Decisions owed: each question waiting on Andy, what it holds up, and his answer once he gives it.
+CREATE TABLE IF NOT EXISTS decisions (
+  decision_id TEXT PRIMARY KEY,                 -- 'Q1', 'Q2', ...
+  question    TEXT NOT NULL,                    -- what Andy has to decide
+  blocks      TEXT,                             -- what waits on his answer
+  status      TEXT NOT NULL CHECK (status IN ('open','answered','dropped')),
+  answer      TEXT,                             -- his answer, in his words, once given
+  asked_on    TEXT,                             -- when it was first put to him, as written
+  came_from   TEXT,
+  version     INTEGER NOT NULL,
+  changed_at  TEXT NOT NULL,
+  changed_by  TEXT NOT NULL,
+  why         TEXT,
+  legacy_ref  TEXT
+);
+CREATE TABLE IF NOT EXISTS decision_versions (
+  decision_id TEXT NOT NULL REFERENCES decisions(decision_id),
+  version     INTEGER NOT NULL,
+  question    TEXT NOT NULL,
+  blocks      TEXT,
+  status      TEXT NOT NULL,
+  answer      TEXT,
+  asked_on    TEXT,
+  came_from   TEXT,
+  changed_at  TEXT NOT NULL,
+  changed_by  TEXT NOT NULL,
+  why         TEXT,
+  PRIMARY KEY (decision_id, version)
+);
+CREATE TRIGGER IF NOT EXISTS decisions_start_at_one BEFORE INSERT ON decisions WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new decision owed starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_keep_first AFTER INSERT ON decisions
+BEGIN
+  INSERT INTO decision_versions(decision_id, version, question, blocks, status, answer, asked_on, came_from, changed_at, changed_by, why)
+  VALUES (NEW.decision_id, NEW.version, NEW.question, NEW.blocks, NEW.status, NEW.answer, NEW.asked_on, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_one_version_at_a_time BEFORE UPDATE ON decisions
+WHEN NEW.version != OLD.version + 1 OR NEW.decision_id != OLD.decision_id
+BEGIN SELECT RAISE(ABORT, 'A decision owed changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_keep_each AFTER UPDATE ON decisions
+BEGIN
+  INSERT INTO decision_versions(decision_id, version, question, blocks, status, answer, asked_on, came_from, changed_at, changed_by, why)
+  VALUES (NEW.decision_id, NEW.version, NEW.question, NEW.blocks, NEW.status, NEW.answer, NEW.asked_on, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
+BEGIN SELECT RAISE(ABORT, 'Every decision owed is kept. Change its status instead.'); END;
+CREATE TRIGGER IF NOT EXISTS decision_versions_no_update BEFORE UPDATE ON decision_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a decision owed is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS decision_versions_no_delete BEFORE DELETE ON decision_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a decision owed is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS decisions_no_replace BEFORE INSERT ON decisions WHEN EXISTS (SELECT 1 FROM decisions WHERE decision_id = NEW.decision_id)
+BEGIN SELECT RAISE(ABORT, 'A decision owed can''t be written over; it changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS decision_versions_no_replace BEFORE INSERT ON decision_versions
+WHEN EXISTS (SELECT 1 FROM decision_versions WHERE decision_id = NEW.decision_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a decision owed is kept as it was written.'); END;
+
+-- How things depend on each other, on the workbench: X waits on Y (X can't happen until Y has), X follows Y (X is planned
+-- to come after Y). The order check reads these. Kept as made; one that no longer holds is ended, never deleted.
+CREATE TABLE IF NOT EXISTS depends (
+  from_id    TEXT NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('waits on','follows')),
+  on_id      TEXT NOT NULL,
+  why        TEXT,
+  added_at   TEXT NOT NULL,
+  added_by   TEXT NOT NULL,
+  ended_at   TEXT,
+  ended_by   TEXT,
+  ended_why  TEXT,
+  PRIMARY KEY (from_id, kind, on_id),
+  CHECK (from_id != on_id)
+);
+CREATE INDEX IF NOT EXISTS depends_on ON depends(on_id);
+CREATE TRIGGER IF NOT EXISTS depends_only_ended BEFORE UPDATE ON depends
+WHEN NOT (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.from_id = OLD.from_id AND NEW.kind = OLD.kind
+          AND NEW.on_id = OLD.on_id AND NEW.why IS OLD.why AND NEW.added_at = OLD.added_at AND NEW.added_by = OLD.added_by)
+BEGIN SELECT RAISE(ABORT, 'A dependency is kept as it was made; one that no longer holds is ended, once.'); END;
+CREATE TRIGGER IF NOT EXISTS depends_no_delete BEFORE DELETE ON depends
+BEGIN SELECT RAISE(ABORT, 'A dependency is kept as it was made; one that no longer holds is ended, not deleted.'); END;
+
+-- When each outside channel was last read in full (Gmail, the court portal, e-filing, paper mail, Proton), by whom and how.
+CREATE TABLE IF NOT EXISTS channel_reads (
+  read_no     INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel     TEXT NOT NULL,
+  read_at     TEXT NOT NULL,                    -- when the read happened (ISO, with its zone)
+  read_by     TEXT NOT NULL,
+  how         TEXT,                             -- the tool used, or the person's word
+  note        TEXT,
+  recorded_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS channel_reads_no_update BEFORE UPDATE ON channel_reads
+BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded.'); END;
+CREATE TRIGGER IF NOT EXISTS channel_reads_no_delete BEFORE DELETE ON channel_reads
+BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded.'); END;

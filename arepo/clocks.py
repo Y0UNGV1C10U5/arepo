@@ -156,23 +156,35 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
             raise ArepoError("Within how many days is a whole number.") from None
         if not 0 <= within_days <= 3650:
             raise ArepoError("Within how many days is a whole number from 0 to 3650.")
-    rows = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND due_date >= ? AND " + LIVE + " ORDER BY due_date, clock_id", (today.isoformat(),)).fetchall()
+    # A window stays on the list until its last day has passed; its place in the order is its first day.
+    rows = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND (due_date >= ? OR (kind = 'window' AND ends_on >= ?)) AND "
+                       + LIVE + " ORDER BY due_date, clock_id", (today.isoformat(), today.isoformat())).fetchall()
     out = []
     for r in rows:
-        days = (dt.date.fromisoformat(r["due_date"]) - today).days
+        days = max((dt.date.fromisoformat(r["due_date"]) - today).days, 0)
         if within_days is not None and days > within_days:
             continue
         due_time = r["due_time"]
-        out.append({"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_to_go": days,
-                    "as_written": r["due_text"], "second_zone_as_written": r["due_second_zone"],
-                    **both_zones(r["due_date"], due_time, zones), "source_status": r["source_status"]})
+        c = {"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_to_go": days,
+             "as_written": r["due_text"], "second_zone_as_written": r["due_second_zone"],
+             **both_zones(r["due_date"], due_time, zones), "source_status": r["source_status"]}
+        if r["kind"] == "window":
+            first, last = dt.date.fromisoformat(r["starts_on"]), dt.date.fromisoformat(r["ends_on"])
+            c["window"] = {"from": say_day(first), "to": say_day(last), "ends_on": r["ends_on"],
+                           "open_now": first <= today <= last}
+        if r["owner"]:
+            c["whose_move"] = r["owner"]
+        out.append(c)
     out.sort(key=lambda c: (c["due_date"], c["clock_id"]))
-    undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"])
-               for r in con.execute("SELECT clock_id, label, due_text FROM clocks WHERE due_date IS NULL AND " + LIVE + " ORDER BY clock_id")]
+    undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"],
+                    **({"waits_for": r["condition_text"]} if r["condition_text"] else {}), **({"whose_move": r["owner"]} if r["owner"] else {}))
+               for r in con.execute("SELECT clock_id, label, due_text, condition_text, owner FROM clocks WHERE due_date IS NULL AND "
+                                    + LIVE + " ORDER BY clock_id")]
     return {"today": say_day(today), "first_zone": zone_label(zones[0]), "within_days": within_days, "clocks": out,
             "no_plain_date": {"count": len(undated), "items": undated},
-            "note": ("Clocks whose words don't name a plain day aren't placed in order: read them as written. "
-                     "A clock that has passed drops off this list but stays in the record.")}
+            "note": ("Clocks whose words don't name a plain day aren't placed in order: read them as written; a condition says "
+                     "what it waits for. A window is placed by its first day and stays until its last. A clock that has passed "
+                     "drops off this list but stays in the record.")}
 
 
 # A clock counts (for the next clock, the 21-day check and the register) while its status is empty or 'open'. Any other

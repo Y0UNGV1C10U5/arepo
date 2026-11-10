@@ -61,8 +61,13 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
     arrivals += [{"doc_id": d["doc_id"], "file": d["file"], "state": f"being taken in: {d['pages_done']} of {d['pages']} pages done"}
                  for d in t["in_progress"]]
     unsent = [dict(r) for r in con.execute("SELECT draft_id, title, kind, changed_at FROM drafts WHERE status = 'draft' ORDER BY draft_id")]
-    defects = [dict(r) for r in con.execute("SELECT d_id, title, why FROM contradictions WHERE status = 'open' "
-                                            "ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
+    # A defect is an open contradiction in our own record, or one not sorted yet. One inside the other side's evidence (their
+    # two papers disagreeing) is an asset, not a defect: it's counted apart.
+    defects = [dict(r) for r in con.execute("SELECT d_id, title, why, side FROM contradictions WHERE status = 'open' "
+                                            "AND (side IS NULL OR side != 'their evidence') ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
+    theirs = [dict(r) for r in con.execute("SELECT d_id, title FROM contradictions WHERE status = 'open' AND side = 'their evidence' "
+                                           "ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
+    unsorted = sum(1 for d in defects if not d["side"])
     soon = upcoming(con, within_days=clock_days, as_of=as_of)
     nxt = upcoming(con, as_of=as_of)["clocks"][:1]
     items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
@@ -81,21 +86,75 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
                       + (f" / {c['in_second_zone']}" if c.get("in_second_zone") else "") + f" ({_n(c['days_to_go'], 'day')})")
     if with_you:
         fields.append(f"{with_you} with you")
-    cut = lambda xs: xs[:limit]
+    def cut(xs, how):
+        """Every list says how much of it is shown, and how to get the rest: a list cut short is never read as whole."""
+        return {"count": len(xs), "shown": min(len(xs), limit), "items": xs[:limit],
+                **({"more": f"{len(xs) - limit} more not shown: {how}"} if len(xs) > limit else {})}
     return {
         "footer": "open: " + (" · ".join(fields) if fields else "none"),
-        "arrived_not_taken_in": {"count": len(arrivals), "items": cut(arrivals), "from": "the intake tray"},
-        "drafted_not_sent": {"count": len(unsent), "items": cut(unsent),
+        "arrived_not_taken_in": {**cut(arrivals, "intake_tray lists them all"), "from": "the intake tray"},
+        "drafted_not_sent": {**cut(unsent, "list_drafts lists them all"),
                              "from": "drafts and filings still at draft; the mailbox's own drafts live outside the record and are added by whoever shows this"},
-        "live_defects": {"count": len(defects), "items": cut(defects), "from": "open contradictions"},
+        "live_defects": {**cut(defects, "contradictions(status='open') lists them all"),
+                         "from": "open contradictions in our record, or not sorted yet" + (f" ({unsorted} not sorted)" if unsorted else "")},
+        "contradictions_in_their_evidence": {**cut(theirs, "contradictions(status='open') lists them all"),
+                                             "from": "open contradictions inside the other side's evidence: assets, not defects"},
+        "last_read": channels_last_read(con),
         "next_clock": nxt[0] if nxt else None,
         f"clocks_inside_{clock_days}_days": {"count": len(soon["clocks"]), "items": soon["clocks"], "from": "the clocks, nearest first"},
         "clocks_with_no_plain_date": soon["no_plain_date"]["count"],
-        "with_you": {"count": with_you, "open_items": cut(items), "marks_waiting_for_your_reading": cut(marks),
+        "with_you": {"count": with_you, "open_items": cut(items, "list_open_items lists them all"),
+                     "marks_waiting_for_your_reading": cut(marks, "mark_candidates lists them"),
                      "from": "open items, and marks waiting for your reading"},
         "what_this_is": ("The open register, counted from the record now. It states the state: no instructions, no deadline pressure, "
                          "no pressure to send. The footer is its one-line summary."),
     }
+
+
+CHANNELS = ("Gmail", "court portal", "e-filing", "paper mail", "Proton")
+
+
+def channels_last_read(con: sqlite3.Connection) -> dict:
+    """When each outside channel was last read in full, by whom and how (or 'never recorded'): how fresh the record's view
+    of the world is. Andy's five channels first, then any other channel a read was recorded for."""
+    rows = {}
+    for r in con.execute("SELECT channel, read_at, read_by, how FROM channel_reads ORDER BY read_at, read_no"):
+        rows[r["channel"]] = dict(r)
+    out = []
+    for ch in list(CHANNELS) + [c for c in rows if c not in CHANNELS]:
+        r = rows.get(ch)
+        out.append({"channel": ch, "last_read": r["read_at"] if r else None, "by": r["read_by"] if r else None,
+                    "how": r["how"] if r else None} if r else {"channel": ch, "last_read": None, "note": "never recorded"})
+    return {"channels": out, "from": "channel reads recorded with record_channel_read; a channel read but not recorded shows as never"}
+
+
+def record_channel_read(con: sqlite3.Connection, *, channel: str, read_by: str, how: str = None, read_at: str = None,
+                        note: str = None) -> dict:
+    """Record that an outside channel was read in full: when (now, unless read_at says otherwise), by whom and how."""
+    import datetime as _dt
+    from .db import audit, begin_write, now
+    channel = " ".join((channel or "").split())
+    read_by = (read_by or "").strip()
+    if not channel or not read_by:
+        raise ArepoError("Say which channel was read (Gmail, court portal, e-filing, paper mail, Proton) and who read it.")
+    match = next((c for c in CHANNELS if c.lower() == channel.lower()), None)
+    channel = match or channel
+    when = (read_at or "").strip() or now()
+    try:
+        _dt.datetime.fromisoformat(when)
+    except ValueError:
+        raise ArepoError("When it was read is written like 2026-11-10T18:30:00+10:00.") from None
+    begin_write(con)
+    try:
+        cur = con.execute("INSERT INTO channel_reads(channel, read_at, read_by, how, note, recorded_at) VALUES (?,?,?,?,?,?)",
+                          (channel, when, read_by, (how or "").strip() or None, (note or "").strip() or None, now()))
+        audit(con, read_by, "channel-read", channel, {"read_at": when, "how": how, "read_no": cur.lastrowid})
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return {"channel": channel, "read_at": when, "message": f"Recorded: {channel} read in full, {when}, by {read_by}."
+            + ("" if match else " (Not one of the five usual channels; recorded as written.)")}
 
 
 def _since(con) -> tuple:

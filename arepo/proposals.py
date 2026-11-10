@@ -28,10 +28,43 @@ FIELDS = {"clock": ("label", "due_text", "due_second_zone", "source_status", "du
           "letter": ("date_text", "channel", "parties", "content", "status", "bank_ref"),
           "contradiction": ("title", "evidence", "why", "status")}
 NAMES = {"clock": "a clock", "letter": "a letter", "contradiction": "a contradiction", "change": "a change"}
+# Columns added in schema 8. A row's fingerprints carry them only once they're filled, so every fingerprint made before
+# schema 8 still holds; once filled, they're covered like the rest, and change only by a ticked change.
+LATER = {"clock": ("kind", "starts_on", "ends_on", "condition_text", "owner"), "letter": (), "contradiction": ("side",)}
+LATER_ALL = frozenset(f for fs in LATER.values() for f in fs)
+CLOCK_KINDS = ("date", "window", "condition")
+SIDES = ("our record", "their evidence")
 # What a ticked change may alter. A clock's status ('vacated', 'done', 'met') takes it off the live clocks; its words stay.
-CHANGEABLE = {"clock": ("label", "due_text", "due_date", "due_time", "due_second_zone", "status"),
+CHANGEABLE = {"clock": ("label", "due_text", "due_date", "due_time", "due_second_zone", "status") + LATER["clock"],
               "letter": ("date_text", "channel", "parties", "content", "status"),
-              "contradiction": ("title", "evidence", "why", "status")}
+              "contradiction": ("title", "evidence", "why", "status") + LATER["contradiction"]}
+
+
+def _val(row, f):
+    """A column of a row, or of a kept snapshot that was made before the column existed (then None)."""
+    return row.get(f) if isinstance(row, dict) else (row[f] if f in row.keys() else None)
+
+
+def _clock_shape(merged: dict) -> None:
+    """A clock's kind and the fields that go with it agree: a window has its first and last day, in order; a condition says
+    what has to happen first. Raises with the reason; nothing is proposed."""
+    from .clocks import check_date
+    kind = merged.get("kind")
+    if kind not in (None,) + CLOCK_KINDS:
+        raise ArepoError(f"A clock's kind is one of {', '.join(CLOCK_KINDS)}, not '{kind}'. Nothing was proposed.")
+    for f in ("starts_on", "ends_on"):
+        if merged.get(f):
+            merged[f] = check_date(merged[f], "A window's first and last day")
+    if kind == "window":
+        if not (merged.get("starts_on") and merged.get("ends_on")):
+            raise ArepoError("A window has a first day (starts_on) and a last day (ends_on). Nothing was proposed.")
+        if merged["starts_on"] > merged["ends_on"]:
+            raise ArepoError(f"The window starts on {merged['starts_on']}, after it ends on {merged['ends_on']}. Nothing was proposed.")
+    elif merged.get("starts_on") or merged.get("ends_on"):
+        raise ArepoError("Only a window has a first and last day (starts_on, ends_on). Make its kind 'window', or leave them empty. "
+                         "Nothing was proposed.")
+    if kind == "condition" and not merged.get("condition_text"):
+        raise ArepoError("A condition says what has to happen first (condition_text). Nothing was proposed.")
 BY_LETTER = {"K": "clock", "C": "letter", "D": "contradiction"}
 SOURCES = ("a page stamp (HILL000123), banked entry (P6.13.2, O0012.3), letter (C12), fact (F0040), settled statement (ST3), "
            "clock (K4) or contradiction (D9)")
@@ -99,12 +132,25 @@ def _propose(con, kind: str, payload: dict, proposed_by: str, title: str) -> dic
             "message": f"Proposed {NAMES[kind]}. It is not in the record. It waits for a person's tick."}
 
 
-def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str, sources, proposed_by: str, due_time=None, rule=None,
-                  due_text=None, due_second_zone=None) -> dict:
-    """A new live date: a deadline, a hearing, a response due. due_date is the day in the case's first time zone."""
+def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str = None, sources, proposed_by: str, due_time=None, rule=None,
+                  due_text=None, due_second_zone=None, kind=None, starts_on=None, ends_on=None, condition_text=None,
+                  owner=None) -> dict:
+    """A new live date: a deadline, a hearing, a response due. due_date is the day in the case's first time zone. One date
+    per clock. kind 'window' (from starts_on to ends_on; due_date is its first day) or 'condition' (condition_text says what
+    has to happen first; it may have no date yet). owner: whose move it is."""
     from .clocks import check_date, check_time, parse_due
     label = _words(label, "What falls due (the clock's label)")
-    due_date = check_date(due_date)
+    shape = {"kind": (kind or "").strip().lower() or None, "starts_on": (starts_on or "").strip() or None,
+             "ends_on": (ends_on or "").strip() or None, "condition_text": re.sub(r"\s+", " ", (condition_text or "").strip()) or None}
+    _clock_shape(shape)
+    if shape["kind"] == "window":
+        due_date = due_date or shape["starts_on"]
+        if due_date != shape["starts_on"]:
+            raise ArepoError(f"A window's day (due_date) is its first day, {shape['starts_on']}. Nothing was proposed.")
+    if shape["kind"] == "condition" and not (due_date or "").strip():
+        due_date = None
+    else:
+        due_date = check_date(due_date)
     due_time = check_time(due_time)
     due_text = re.sub(r"\s+", " ", (due_text or "").strip()) or None
     if due_text:
@@ -117,7 +163,8 @@ def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str, sources
     rule = re.sub(r"\s+", " ", (rule or "").strip()) or None
     src = _sources(con, sources, 1)
     payload = {"label": label, "due_date": due_date, "due_time": due_time, "due_text": due_text, "rule": rule,
-               "due_second_zone": (due_second_zone or "").strip() or None, "sources": src}
+               "due_second_zone": (due_second_zone or "").strip() or None, "sources": src,
+               **{k: v for k, v in shape.items() if v}, **({"owner": owner.strip()} if (owner or "").strip() else {})}
     return _propose(con, "clock", payload, proposed_by, label)
 
 
@@ -141,7 +188,9 @@ def propose_contradiction(con: sqlite3.Connection, *, title: str, evidence: str,
 def row_sha(kind: str, row) -> str:
     """The fingerprint of a clock, letter or contradiction ticked in: its words, who ticked it in, when, and from which proposal."""
     table, idcol, _ = KINDS[kind]
-    fields = [kind, row[idcol]] + [row[f] for f in FIELDS[kind]] + [row["added_at"], row["added_by"], row["from_proposal"]]
+    fields = [kind, _val(row, idcol)] + [_val(row, f) for f in FIELDS[kind]] + [_val(row, "added_at"), _val(row, "added_by"),
+                                                                              _val(row, "from_proposal")]
+    fields += [[f, _val(row, f)] for f in LATER[kind] if _val(row, f) is not None]
     return hashlib.sha256(canonical(fields).encode("utf-8")).hexdigest()
 
 
@@ -159,14 +208,22 @@ def accept(con: sqlite3.Connection, p, *, who: str, note: str, at: str) -> str:
     src = payload["sources"]
     if kind == "clock":
         zones = case_zones(con)
-        when = both_zones(payload["due_date"], payload.get("due_time"), zones)
-        due_text = payload.get("due_text") or (when["in_first_zone"] if payload.get("due_time") else
-                                                say_day(dt.date.fromisoformat(payload["due_date"])))
-        second = payload.get("due_second_zone") or when.get("in_second_zone")
+        if payload.get("due_date"):
+            when = both_zones(payload["due_date"], payload.get("due_time"), zones)
+            due_text = payload.get("due_text") or (when["in_first_zone"] if payload.get("due_time") else
+                                                    say_day(dt.date.fromisoformat(payload["due_date"])))
+            if payload.get("kind") == "window" and not payload.get("due_text"):
+                due_text = (f"from {say_day(dt.date.fromisoformat(payload['starts_on']))} "
+                            f"to {say_day(dt.date.fromisoformat(payload['ends_on']))}")
+            second = payload.get("due_second_zone") or when.get("in_second_zone")
+        else:
+            due_text, second = payload.get("due_text") or f"when {payload['condition_text']}", payload.get("due_second_zone")
         status = "rests on " + ", ".join(src) + (f"; counted: {payload['rule']}" if payload.get("rule") else "")
         con.execute("INSERT INTO clocks(clock_id, label, due_text, due_second_zone, source_status, legacy_ref, due_date, due_time, added_at, "
-                    "added_by, from_proposal) VALUES (?,?,?,?,?,NULL,?,?,?,?,?)",
-                    (rid, payload["label"], due_text, second, status, payload["due_date"], payload.get("due_time"), at, who, p["proposal_id"]))
+                    "added_by, from_proposal, kind, starts_on, ends_on, condition_text, owner) VALUES (?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?)",
+                    (rid, payload["label"], due_text, second, status, payload.get("due_date"), payload.get("due_time"), at, who,
+                     p["proposal_id"], payload.get("kind"), payload.get("starts_on"), payload.get("ends_on"),
+                     payload.get("condition_text"), payload.get("owner")))
     elif kind == "letter":
         con.execute("INSERT INTO correspondence(corr_id, date_text, channel, parties, content, status, bank_ref, legacy_ref, added_at, added_by, "
                     "from_proposal) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?)",
@@ -241,8 +298,9 @@ def _row(con: sqlite3.Connection, row_id: str):
 
 
 def snapshot(row) -> dict:
-    """The whole row, as kept in row_versions (its version number is the key, so it isn't in here)."""
-    return {k: row[k] for k in row.keys() if k != "version"}
+    """The whole row, as kept in row_versions (its version number is the key, so it isn't in here). A schema-8 column
+    that's still empty is left out, so a version kept before schema 8 still matches the row."""
+    return {k: row[k] for k in row.keys() if k != "version" and not (k in LATER_ALL and row[k] is None)}
 
 
 def snapshot_sha(snap: dict) -> str:
@@ -279,6 +337,21 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
             elif "due_date" not in new:
                 raise ArepoError(f"The words '{new['due_text']}' don't name a plain day. Say the day it now falls due (due_date), "
                                  "or that it has none (due_date empty). Nothing was proposed.")
+    if kind == "clock" and any(f in new for f in LATER["clock"]):
+        if new.get("kind") is not None:
+            new["kind"] = new["kind"].lower()
+        merged = {f: new.get(f, row[f]) for f in ("kind", "starts_on", "ends_on", "condition_text")}
+        _clock_shape(merged)
+        for f in ("starts_on", "ends_on"):
+            if f in new:
+                new[f] = merged[f]
+        if merged.get("kind") == "window" and new.get("due_date", row["due_date"]) != merged["starts_on"]:
+            new["due_date"] = merged["starts_on"]
+    if kind == "contradiction" and new.get("side") is not None:
+        new["side"] = new["side"].lower()
+        if new["side"] not in SIDES:
+            raise ArepoError(f"A contradiction's side is '{SIDES[0]}' (a defect in our record, to fix) or '{SIDES[1]}' "
+                             "(the other side's evidence disagreeing with itself, an asset). Nothing was proposed.")
     unchanged = [f for f, v in new.items() if row[f] == v]
     if len(unchanged) == len(new):
         raise ArepoError(f"{rid} already says that. Nothing was proposed.")
