@@ -408,4 +408,11 @@ Off the record, under the loader's build exception (4a). The notes are added as 
 - 20 and 21: he set the WebUI password; the Google sign-in is his to run.
 - Found: a Hillside chat in the WebUI had its toolsets narrowed to Google only (the composer's toolset chip), so it had no terminal and no plug. The chip's "Use active profile defaults" puts them back.
 
-**Still to do in stage D:** the two changes he said yes to (a copy of each recorded draft version; the log's fingerprint at the end of each check), voice input, files in and out, and his Gmail sign-in. Later in the rollout: the friendly record viewer.
+**Andy's answers, 10 November 2026 (fifth card), and what was done**
+- 16: the friendly viewer later. 17: Hermes now knows where the read-only record view is (a line in its memory). 22: the WebUI takes files up to 200 MB.
+- 18: yes, the WebUI calls the folder a chat works in its workspace; the folder chip under the message box names it, and the file panel shows it.
+- 19: he asked whether Arepo clears the Inbox once files are taken in. No: nothing in the case folder is moved or deleted, and the record points at each file where it lies. The tray is what empties.
+- Built (his earlier yeses): every recorded draft version is kept as its own copy in Drafts and filings, so editing the working file never loses one, and recording the edited file again is simply the next version; and the record check ends with the log's latest fingerprint, for him to keep a copy of elsewhere.
+- Found: another session was writing Sonic's setup log at the same time (the WebUI's look), so two entries were renumbered 203 and 204.
+
+**Still to do in stage D:** his Gmail sign-in. Voice input and files in and out are tested with him in stage I (the WebUI now has his password, which I never handle). Next: stage E, the rebuild.
