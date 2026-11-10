@@ -570,3 +570,16 @@ in the profile's config; SOUL v1.10 (how to tick, one or several; what the box h
 restarted when idle. Proved end to end: a batch tick run in a box built like Hermes's, on a throwaway copy of the live
 record, then the record check (clean); the live record read from the box (clean, its file unchanged); the installed guard
 asked about real tick commands from Hermes's own Python; Hermes's own config loader showing the box's mounts and settings.
+
+**Sitting 13, continued: proving the record's safety nets** (the outside review's H15 and H16)
+- `arepo verify-backup` proves a backup without changing anything: its bytes match the fingerprint written beside it, it
+  opens whole, the record check finds nothing to fix in it, and its log is the live record's own beginning (its last
+  entry sits in the live log with the same fingerprint). The nightly backup writes that fingerprint and proves itself.
+- On Sonic: every existing backup proves out against the record it came from; a fresh one, made as the nightly job makes
+  it, was restored into the case folder's Temp and checked in full: the same log head as the live record, every held
+  file matching. The one finding was by design: a record keeps its drafts beside itself, so a restore goes back into
+  the case folder, beside the records, not elsewhere.
+- Crash: a tick of a whole list killed at over 30 points through its work and at its commit: all of the list in or none,
+  every time, the record whole (here and inside the box, SQLite 3.40.1). Two writers and a stream of backups at once:
+  nothing lost or doubled, every backup proves out. Across the box's wall: with the host holding the write lock, the
+  box's tick waited its turn and landed.
