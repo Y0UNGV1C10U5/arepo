@@ -430,7 +430,7 @@ def test_the_guard_reads_the_profile_with_the_yaml_reader_hermes_has(world, tmp_
     hide = tmp_path / "no-pyyaml"
     hide.mkdir()
     (hide / "yaml.py").write_text("raise ImportError('no PyYAML in this Python')\n", encoding="utf-8")
-    env = {"PYTHONPATH": str(hide)}
+    env = {"PYTHONPATH": os.pathsep.join(p for p in (str(hide), os.environ.get("PYTHONPATH", "")) if p)}
     a = ask("terminal", {"command": f'arepo accept P1 --who Andy --db "{case}/CASE.db"'}, env=env)
     assert action(a) == "approve", a
     (case / "OLD.db").write_bytes(b"")
