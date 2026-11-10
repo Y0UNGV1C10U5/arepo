@@ -1,5 +1,6 @@
 """The record guard Hermes runs before the AI's tool calls. Every rule is tested both ways: the
 allowed call goes ahead, and the barred one is refused or asks first. Made-up folders only."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -11,8 +12,20 @@ import pytest
 GUARD = Path(__file__).resolve().parent.parent / "hermes" / "record_guard.py"
 
 
+def _importable(module):
+    try:
+        return importlib.util.find_spec(module) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 @pytest.fixture
 def world(tmp_path):
+    # The guard reads Hermes's settings with a YAML reader. In a Python without one it refuses every tick, as it should,
+    # and these tests would fail for that reason alone: say so plainly instead.
+    if not (_importable("yaml") or _importable("ruamel.yaml")):
+        pytest.fail("The guard's tests need a YAML reader: PyYAML, or ruamel.yaml as Hermes's own Python has. "
+                    "Install the dev extras: pip install -e \".[dev]\"", pytrace=False)
     home = tmp_path / "home"
     case = home / "CLL" / "Made Up Matter — 00XX000"
     (case / "Outputs").mkdir(parents=True)

@@ -10,7 +10,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "reportlab>=4"]
+# The guard's tests read a Hermes profile's settings as the guard does: with PyYAML, and with ruamel.yaml, the reader
+# Hermes's own Python has. Without a YAML reader the guard refuses every tick, as it should, so its tests need one.
+dev = ["pytest>=8", "reportlab>=4", "PyYAML>=6", "ruamel.yaml>=0.18"]
 
 [project.scripts]
 arepo = "arepo.cli:main"
