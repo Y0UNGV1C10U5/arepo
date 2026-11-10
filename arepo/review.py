@@ -299,9 +299,13 @@ def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: 
     corpus = Corpus(con)
     out["new_in_the_record"] = new_in_record(con, corpus, limit)
 
-    def listing(sql, args=()):
+    def listing(sql, args=(), rest="call review with a larger limit, or list_notes, list_evidence_wanted or list_drafts"):
+        """Every list says how much of it is shown and how to get the rest: a list cut short is never read as whole."""
         rows = [dict(r) for r in con.execute(sql, args)]
-        return {"count": len(rows), "items": rows[:limit]}
+        out_ = {"count": len(rows), "shown": min(len(rows), limit), "items": rows[:limit]}
+        if len(rows) > limit:
+            out_["more"] = f"{len(rows) - limit} more not shown: {rest}"
+        return out_
 
     k = lambda kinds: ",".join("'" + x + "'" for x in kinds)
     out["stalled"] = listing(f"SELECT note_id, kind, title, changed_at FROM notes WHERE status IN ('open','working') AND kind IN ({k(STALL_KINDS)}) "
@@ -314,14 +318,20 @@ def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: 
                          "(SELECT l.note_id FROM note_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY kind, changed_at DESC"),
         "evidence_wanted": listing("SELECT item_id, state, title FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted') "
                                    "AND item_id NOT IN (SELECT l.from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY place"),
-        "drafts": listing("SELECT draft_id, kind, status, title FROM drafts WHERE front_id IS NULL ORDER BY draft_id")}
+        "drafts": listing("SELECT draft_id, kind, status, title FROM drafts WHERE front_id IS NULL ORDER BY draft_id"),
+        # Standing notes (rulings, trackers, housekeeping) are counted apart: many belong in the rulings register now.
+        "standing_notes": listing("SELECT note_id, title FROM notes WHERE status IN ('open','working') AND kind = 'standing' AND note_id NOT IN "
+                                  "(SELECT l.note_id FROM note_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') "
+                                  "ORDER BY CAST(substr(note_id, 2) AS INTEGER)", rest="list_notes(kind='standing')")}
     out["likely_duplicates"] = duplicates(con, corpus, limit)
 
     theories = []
     for t in con.execute("SELECT note_id, title, body, next_move, changed_at FROM notes WHERE kind = 'theory' AND status IN ('open','working')"):
         theories.append({"note_id": t["note_id"], "title": t["title"], "next_move": t["next_move"], "rating": _rating(t["body"]), "changed_at": t["changed_at"]})
     theories.sort(key=lambda t: (t["rating"] is None, -(t["rating"] or 0), t["changed_at"]))
-    out["theories_to_work"] = {"count": len(theories), "items": theories[:min(limit, 5)],
+    shown = min(limit, 5)
+    out["theories_to_work"] = {"count": len(theories), "shown": min(len(theories), shown), "items": theories[:shown],
+                               **({"more": f"{len(theories) - shown} more not shown: list_notes(kind='theory')"} if len(theories) > shown else {}),
                                "how": "Work each against the record: search and open what bears on it, then update the theory with a page that backs it or a problem."}
 
     q = lambda sql: con.execute(sql).fetchone()[0]
