@@ -186,3 +186,51 @@ def confirm_by_content(db_path: str, *, who: str, apply: bool = True, workers: i
         return results
     finally:
         con.close()
+
+
+def carry_signoffs(db_path: str, old_db_path: str, *, person: str = "Andy", apply: bool = True) -> dict:
+    """Carry a person's sign-offs from an earlier database of the same case into this one (the rebuild, stage E).
+
+    A sign-off in the old database (a 'confirm-held' log entry signed by the person) is carried to a document here only
+    when this database holds, for a document still waiting to be confirmed, a file with exactly the same fingerprint as
+    the one the person signed off there. Anything else is left for the person. Each carried sign-off is written to this
+    log naming the old database, the old log entry, its time and its words. The old database is only read."""
+    import json
+    import sqlite3
+    old = sqlite3.connect(f"file:{old_db_path}?mode=ro", uri=True)
+    old.row_factory = sqlite3.Row
+    entries = old.execute("SELECT seq, at, detail_json FROM audit WHERE action = 'confirm-held' AND actor = ? ORDER BY seq",
+                          (person,)).fetchall()
+    signed = []
+    for e in entries:
+        d = json.loads(e["detail_json"])
+        for doc in d.get("documents", []):
+            r = old.execute("SELECT file_name, held_sha256 FROM documents WHERE doc_id = ?", (doc,)).fetchone()
+            signed.append({"entry": e["seq"], "at": e["at"], "note": d.get("note", ""), "old_doc": doc,
+                           "file_name": r["file_name"] if r else None, "sha256": r["held_sha256"] if r else None})
+    old.close()
+    con = connect(db_path)
+    waiting = {}
+    for r in con.execute("SELECT doc_id, held_sha256 FROM documents WHERE held_how = 'name, not yet confirmed' AND held_sha256 IS NOT NULL"):
+        waiting.setdefault(r["held_sha256"], []).append(r["doc_id"])
+    carried, left = [], []
+    for s in signed:
+        docs = waiting.get(s["sha256"]) if s["sha256"] else None
+        (carried if docs else left).append({**s, "new_docs": docs or []})
+    if apply and carried:
+        from .record import confirm_held
+        by_entry = {}
+        for c in carried:
+            by_entry.setdefault((c["entry"], c["at"], c["note"]), []).extend(c["new_docs"])
+        name = os.path.basename(old_db_path)
+        try:
+            for (entry, at, note), docs in by_entry.items():
+                confirm_held(con, sorted(set(docs)), who=f"{person} (carried over from {name})",
+                             note=f"Carried over from {name}, log entry {entry} ({at}), where {person} signed these off: \"{note}\" "
+                                  "Each file's fingerprint here is the one signed off there.")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+    con.close()
+    return {"signed_in_old": len(signed), "carried": carried, "left_for_the_person": left, "applied": bool(apply and carried)}

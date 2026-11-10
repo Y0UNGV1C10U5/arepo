@@ -108,6 +108,18 @@ def cmd_backup(a):
     return 0
 
 
+def cmd_carry_signoffs(a):
+    from .confirm import carry_signoffs
+    r = carry_signoffs(a.db, a.old, person=a.person, apply=not a.dry_run)
+    print(("Dry run, nothing changed. " if a.dry_run else "") + f"{r['signed_in_old']} sign-offs by {a.person} in the old database; "
+          f"{len(r['carried'])} carried over (the same file, by fingerprint); {len(r['left_for_the_person'])} left for {a.person}.")
+    for c in r["carried"]:
+        print(f"  carried  {c['old_doc']} -> {', '.join(c['new_docs'])}  {c['file_name']}")
+    for c in r["left_for_the_person"]:
+        print(f"  left     {c['old_doc']}  {c['file_name']}  (no waiting document here holds that exact file)")
+    return 0
+
+
 def cmd_confirm(a):
     from .record import confirm_held, to_confirm
     if a.by_content:
@@ -686,6 +698,14 @@ def main(argv=None):
     s.add_argument("--db", required=True)
     s.add_argument("--who", default="arepo")
     s.set_defaults(fn=cmd_migrate)
+
+    s = sub.add_parser("carry-signoffs", help="Carry a person's sign-offs from an earlier database of this case (the rebuild), only "
+                                             "where the very same file (by fingerprint) is waiting here. The old database is only read.")
+    s.add_argument("--db", required=True)
+    s.add_argument("--old", required=True, help="The earlier database.")
+    s.add_argument("--person", default="Andy")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_carry_signoffs)
 
     s = sub.add_parser("backup", help="Make a whole, consistent copy of a case database, safe while it's in use.")
     s.add_argument("--db", required=True)

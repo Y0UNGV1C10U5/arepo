@@ -139,3 +139,34 @@ def test_a_different_page_count_is_never_a_match(located, tmp_path):
     con.commit()
     results = {r["file_name"]: r for r in confirm_by_content(located, who="test", apply=False)}
     assert not results["lease.pdf"]["matches"] and "2 pages" in results["lease.pdf"]["reason"]
+
+
+def test_sign_offs_carry_over_only_to_the_very_same_file(sample_db, tmp_path):
+    """The rebuild: a person's sign-off in the old database reaches the new one only where the new one is waiting on a
+    file with exactly the same fingerprint. Made-up records."""
+    import shutil
+    from arepo.confirm import carry_signoffs
+    from arepo.db import connect
+    from arepo.record import confirm_held
+    db, _ = sample_db
+    con = connect(db)
+    docs = [r[0] for r in con.execute("SELECT doc_id FROM documents ORDER BY doc_id LIMIT 3")]
+    for i, d in enumerate(docs):
+        con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = 'name, not yet confirmed' WHERE doc_id = ?",
+                    (f"file{i}.pdf", f"{i:064x}", d))
+    con.commit()
+    con.close()
+    old = str(tmp_path / "old.db")
+    shutil.copy(db, old)
+    oc = connect(old)
+    confirm_held(oc, docs[:2], who="Andy", note="He knows these.")
+    oc.execute("UPDATE documents SET held_sha256 = ? WHERE doc_id = ?", ("f" * 64, docs[1]))   # the second file differs here
+    oc.commit()
+    oc.close()
+    r = carry_signoffs(db, old, person="Andy")
+    assert [c["new_docs"] for c in r["carried"]] == [[docs[0]]] and [c["old_doc"] for c in r["left_for_the_person"]] == [docs[1]]
+    con = connect(db)
+    how = dict(con.execute("SELECT doc_id, held_how FROM documents WHERE doc_id IN (?,?,?)", docs).fetchall())
+    assert how == {docs[0]: "confirmed by a person", docs[1]: "name, not yet confirmed", docs[2]: "name, not yet confirmed"}
+    last = con.execute("SELECT actor, detail_json FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    assert last[0] == "Andy (carried over from old.db)" and "He knows these." in last[1] and "log entry" in last[1]
