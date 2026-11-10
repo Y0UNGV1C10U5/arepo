@@ -260,6 +260,31 @@ def test_the_plugin_gives_the_same_answers_inside_hermes(world, tmp_path):
         os.environ["HOME"] = home_before or ""
 
 
+def test_image_tools_look_only_at_the_case_folder_and_its_own_attachments(world):
+    """vision_analyze and video_analyze run beside Hermes, not in the box its terminal runs in, so the guard
+    keeps them to the case folder, the chat's attachments and Hermes's own caches."""
+    ask, case, home, profile = world["ask"], world["case"], world["home"], world["profile"]
+    pic = case / "Record" / "Page pictures" / "SMP000001.png"
+    attached = home / ".hermes" / "webui" / "attachments" / "pasted.png"
+    cached = profile / "image_cache" / "shot.png"
+    private = home / "Pictures" / "private.png"
+    for f in (pic, attached, cached, private):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"made up")
+    settings = json.loads(world["settings"].read_text(encoding="utf-8"))
+    settings["media_roots"] = [str(home / ".hermes" / "webui" / "attachments")]
+    world["settings"].write_text(json.dumps(settings), encoding="utf-8")
+    for fine in (str(pic), "file://" + str(pic), str(attached), str(cached), "https://example.com/a.png",
+                 "data:image/png;base64,AAAA"):
+        assert action(ask("vision_analyze", {"image_url": fine, "question": "What is on the page?"})) == "go", fine
+    for barred in (str(private), "file://" + str(private), "~/Pictures/private.png", "Pictures/private.png",
+                   str(case / ".." / ".." / "Pictures" / "private.png")):
+        answer = ask("vision_analyze", {"image_url": barred, "question": "?"})
+        assert action(answer) == "block" and "case folder" in answer["message"], barred
+    assert action(ask("video_analyze", {"video_url": str(home / "Videos" / "x.mp4")})) == "block"
+    assert action(ask("video_analyze", {"video_url": str(case / "Inbox" / "clip.mp4")})) == "go"
+
+
 def test_every_ask_and_refusal_is_logged(world):
     ask = world["ask"]
     ask("terminal", {"command": "arepo accept P1"})

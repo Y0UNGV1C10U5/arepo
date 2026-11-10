@@ -30,6 +30,7 @@ written in this file; the case folders are found from the settings when it runs:
   case_databases   extra case database files (any .db under a case root already counts)
   profile_dir      the Hermes profile this guard protects
   locked_words     words that, in a file name, put the file behind the Valuation lock
+  media_roots      folders besides the case folders that the image and video tools may look in (chat attachments)
   log              a file to log every ask and refusal to (optional)
   state_dir        where it remembers each chat's working folder (optional)
 """
@@ -90,6 +91,11 @@ class Settings:
         self.log = raw.get("log")
         state = raw.get("state_dir") or (os.path.join(self.profile_dir, "cache", "record_guard") if self.profile_dir else None)
         self.state_dir = state
+        # Besides the case folders, where Hermes's image and video tools (which run beside Hermes, not in its
+        # terminal's box) may look: the chat's attachments (media_roots) and the profile's own caches.
+        self.media_roots = [_real(p) for p in raw.get("media_roots", [])] + (
+            [_real(os.path.join(self.profile_dir, d)) for d in ("cache", "image_cache", "audio_cache")]
+            if self.profile_dir else [])
         # What a call can name a case folder by: its full path, and each case folder's own name.
         self.markers = []
         for root in self.case_roots:
@@ -98,6 +104,9 @@ class Settings:
                 self.markers += [e.name for e in os.scandir(root) if e.is_dir() and len(e.name) >= 10]
             except OSError:
                 pass
+
+    def in_media(self, path: str) -> bool:
+        return any(_under(path, r) for r in self.media_roots)
 
     def in_case(self, path: str | None) -> bool:
         return bool(path) and any(_under(path, r) for r in self.case_roots)
@@ -564,6 +573,13 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         word = s.locked_word(os.path.basename(target.rstrip("/"))) or (tool == "search_files" and s.locked_word(str(args.get("pattern") or "")))
         if word:
             asks.append(f"opens a paper behind the Valuation lock ('{word}'); approve only with Valuation loaded")
+    elif tool in ("vision_analyze", "video_analyze"):
+        src = str(args.get("image_url") or args.get("video_url") or args.get("path") or "").strip()
+        if src and not re.match(r"(?i)(https?|data):", src):
+            local = _flatten_home(src[7:] if src.lower().startswith("file://") else src, s.home)
+            p = _real(local) if os.path.isabs(local) else None
+            if p is None or not (s.in_case(p) or s.in_media(p)):
+                blocks.append(_MEDIA)
     elif tool == "cronjob_manage":
         if str(args.get("action") or "").lower() in CRON_CHANGES:
             asks.append("creates or changes a scheduled job")
@@ -610,6 +626,9 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
                 "rule_key": f"record-guard-{digest}"}, new_cwd
     return None, new_cwd
 
+
+_MEDIA = ("The image and video tools look only at files in the case folder, the chat's attachments and "
+          "Hermes's own caches. Give the file's full path in the case folder.")
 
 _RULES = ("The AI can't change the rules it runs under: the profile's config, SOUL, hooks, skills, "
           "reference notes or changelog, or Hermes's own settings. Andy does that in a build session.")
@@ -670,7 +689,7 @@ def _log(s: Settings, payload: dict, answer: dict) -> None:
 
 
 QUICK_PASS = frozenset({"terminal", "process_manage", "execute_code", "write_file", "patch", "read_file", "search_files",
-                        "skill_manage", "cronjob_manage"})
+                        "skill_manage", "cronjob_manage", "vision_analyze", "video_analyze"})
 
 
 def respond(payload: dict, settings_path: str | Path) -> dict | None:

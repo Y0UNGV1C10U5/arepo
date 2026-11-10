@@ -25,6 +25,8 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
 - **The AI can't change the rules it runs under:** the profile's config, SOUL, hooks, skills,
   reference notes and changelog, or Hermes's own settings.
 - **Scheduled jobs and skill changes** ask first.
+- **Image and video tools** look only at the case folder, the chat's attachments and Hermes's own
+  caches. They run beside Hermes, not in the box a sandboxed profile's terminal runs in.
 
 It reads the words of a call, so it's a fence against slips, not a lock. A call written to hide
 what it does can get past it. The record's own rule stands behind it: nothing changes the record
@@ -37,7 +39,9 @@ Every ask and refusal is logged, one line each, to the file the settings name.
 
 See `record_guard.example.json`. `case_roots` are the folders that hold case folders; any `.db`
 under one counts as a case database. `profile_dir` is the profile to protect. `locked_words` are
-the words that put a file behind the Valuation lock. `log` and `state_dir` are optional.
+the words that put a file behind the Valuation lock. `media_roots` are the folders besides the case
+folders that the image and video tools may look in (the chat's attachments). `log`, `state_dir` and
+`media_roots` are optional.
 
 ### Wiring it into a profile
 
