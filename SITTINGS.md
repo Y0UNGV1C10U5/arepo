@@ -539,3 +539,34 @@ contradictions, hanging things on fronts) is on-the-record work for Andy with He
 - Found while building: linking a ruling or decision to a front wasn't logged, and the checker caught it as tampering. Fixed: such links are logged ("lane-link"), and the checker knows rulings and decisions hang on fronts.
 - Deployed by loader 4a's own route: a new case database beside the old (Arepo's backup, then its 7-to-8 update), the old one untouched as the way back, switched only after a dry run on a copy, with Hermes idle and the live log head unchanged during the copy. SOUL v1.9 tells Hermes about the brief, Gate 8's line from it ("not linked yet", never a guessed "none"), and the joins.
 - Left for the record itself (on the record, Andy with Hermes): filling the joins — hanging each front's clocks on it, splitting multi-date clocks, sorting contradictions by side, moving standing rulings into the register, filing the decisions owed, recording what waits on what. Until then the brief shows the gaps, by name.
+
+## Sitting 13: ticks from the chat, and proving the box — 10 November 2026
+
+**Found**: neither review caught it. Hermes's box (the sandboxed terminal) had no `arepo` command, so "tick P12" had nothing
+to run: since the box went in, no tick, settle, sign-off or intake step could go through Hermes at all.
+
+**Built** (tests: 170 and 1 skipped here, the same under Python 3.11; in the box itself, Python 3.11 with SQLite 3.40.1 and
+LibreOffice 7.4, everything but the plug's own tests, which need the plug's libraries and run on the host; the guard's tests
+under Hermes's own Python):
+- The box gets the command line: the package mounted read-only at its own path, a launcher (`hermes/box/arepo`) as
+  `/usr/local/bin/arepo`, `PYTHONPATH`, and `AREPO_DB` naming the record the plug reads. `--db` defaults to `AREPO_DB`
+  (a new database is still always named). One tick can cover a list: all go in, or none.
+- The guard sends a change only into the record the plug reads. Two records now sit side by side (schema 8 beside the old
+  one), and the old one tells the AI to run `arepo migrate`: a tick or a migration naming any other database is refused,
+  so is a command that sets `AREPO_DB`, so is every tick while the box's `AREPO_DB` and the plug's `--db` disagree, and so
+  is every tick when the plug can't be found. The guard reads the profile with whatever YAML reader its Python has: Hermes's
+  own Python carries ruamel.yaml, not PyYAML, so a PyYAML-only guard would have refused every tick inside the WebUI.
+- Arrivals (emails, web pages, text, data, transcripts made into PDFs): proving the box found three faults. LibreOffice 7.4
+  (the box's) left page 1 blank and dropped the first lines, the ones naming the original and its fingerprint: it now opens
+  the page as a Writer document. On Sonic itself no maker worked at all (the tests had skipped there): Chrome 157 makes no
+  PDF with scripting switched off from its command line (the page now carries its own no-scripts, nothing-fetched rule), and
+  LibreOffice there is a snap that can't see /tmp (it now works in its own folder). And whatever program makes a PDF, it is
+  kept only if the words naming its original can be read back out of it.
+- A fresh install had been failing since the hermes/ kit was added ("Multiple top-level packages"): the packages are named.
+  One flaky test (two timestamps a second apart) fixed.
+
+**Deployed** (backups beside each thing first): the code by bundle; the guard plugin; two read-only mounts and `docker_env`
+in the profile's config; SOUL v1.10 (how to tick, one or several; what the box holds; what the guard refuses); Hermes
+restarted when idle. Proved end to end: a batch tick run in a box built like Hermes's, on a throwaway copy of the live
+record, then the record check (clean); the live record read from the box (clean, its file unchanged); the installed guard
+asked about real tick commands from Hermes's own Python; Hermes's own config loader showing the box's mounts and settings.

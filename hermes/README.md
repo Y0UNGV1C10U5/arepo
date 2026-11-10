@@ -86,7 +86,7 @@ would have nothing to run. The box gets Arepo's command line from the profile's 
 ```yaml
 terminal:
   docker_volumes:
-  - /path/to/arepo:/path/to/arepo:ro                          # Arepo's code, read-only, at its own path
+  - /path/to/arepo/arepo:/path/to/arepo/arepo:ro              # the package only, read-only, at its own path
   - /path/to/arepo/hermes/box/arepo:/usr/local/bin/arepo:ro   # the launcher, on the box's PATH
   docker_env:
     PYTHONPATH: /path/to/arepo
@@ -94,8 +94,9 @@ terminal:
     AREPO_DB: /the/same/database/as/the/plug.db               # mcp_servers → arepo → --db
 ```
 
-The box's own Python runs it (3.11 or later; the command line needs only the standard library, and
-Pillow for the mark close-ups). With `AREPO_DB` set, `arepo accept P12 P13 --who Andy` needs no `--db`;
+Only the package goes in, not the checkout: the box sees no venv, no git history and not this kit (the guard's
+code stays outside). The box's own Python runs it (3.11 or later; the command line needs only the standard
+library, and Pillow for the mark close-ups). With `AREPO_DB` set, `arepo accept P12 P13 --who Andy` needs no `--db`;
 several proposals in one command go in together or not at all. Switching to a new database means
 changing both settings, then restarting the WebUI and the gateway: until they agree, the guard
 refuses every tick. A changed mount list starts a new box for each chat; with `container_persistent`
