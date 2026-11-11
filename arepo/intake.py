@@ -28,7 +28,7 @@ import tempfile
 import zipfile
 
 from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
-from .drafts import case_folder
+from .drafts import case_folder, confined
 from .prints import vouch
 
 PAGE_TYPES = ("native_text", "scan", "hybrid", "image_only", "blank")
@@ -151,6 +151,7 @@ def source_path(con, doc) -> str:
         zpath, member = held.split(" → ", 1)
         work = os.path.join(_render_dir(con, doc), "source " + _safe(os.path.basename(member)))
         if not os.path.exists(work):
+            confined(con, work)
             os.makedirs(os.path.dirname(work), exist_ok=True)
             try:
                 with zipfile.ZipFile(zpath) as zf:
@@ -240,6 +241,7 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
     try:
         if kept is None:
             folder = os.path.join(case_folder(con), INBOX, f"{now()[:10]} intake")
+            confined(con, os.path.join(folder, "x"))
             os.makedirs(folder, exist_ok=True)
             with open(real, "rb") as f:
                 dest = _new_file(os.path.join(folder, os.path.basename(real)), f.read())
@@ -397,6 +399,7 @@ def render(con, stamp: str, *, who: str, box=None, why: str = None) -> dict:
     im.save(buf, "PNG")
     data = buf.getvalue()
     folder = _render_dir(con, doc)
+    confined(con, os.path.join(folder, "x"))
     os.makedirs(folder, exist_ok=True)
     name = f"{p['stamp']} {'close-up' if box else 'page'} {works_out}dpi.png"
     begin_write(con)
@@ -458,6 +461,9 @@ def look(con, stamp: str, *, who: str, page_type: str, marks, contested, note: s
         if not pictures:
             raise ArepoError(f"Render {p['stamp']} first (render_page) and look at the picture; the look is made from it alone.")
         prev = _latest_look(con, p["page_id"])
+        if prev and prev["contested_flag"] == "yes" and not (prev["mark_status"] or "").startswith("resolved"):
+            raise ArepoError(f"The last look at {p['stamp']} found something contested. That look stands until its mark is read from a "
+                             "close-up (read_mark) and resolved (resolve_mark); a new look can't set it aside.")
         if prev and prev["extract_methods"]:
             raise ArepoError(f"{p['stamp']}'s machine text has been read, so a new look now would be read through it. A look is kept as "
                              "written; a better original is a new document, taken in on its own.")
@@ -568,10 +574,36 @@ def _read_text(con, doc, it, p, look_render) -> dict:
     """Every reading the page supports: its text layer (PDFs) and Tesseract on the look's picture in the primary mode and
     one alternate; a thin result is read again enlarged 2x in modes 6, 11 and 4."""
     out = {"layout": "", "ocr": "", "methods": []}
+    work = tempfile.mkdtemp()
+    try:
+        return _read_text_from(con, doc, it, p, look_render, out, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)       # Arepo's own scratch copies, outside the case folder
+
+
+def _checked_copy(path: str, sha: str, work: str, what: str) -> str:
+    """A private copy of a file, made only if its bytes are the ones fingerprinted: the copy is what gets read, so a file
+    changed after it was looked at can't supply the words (the outside review's B28)."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        raise ArepoError(f"{what} isn't where the record says ({path}). Nothing was read.") from None
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise ArepoError(f"{what} has changed since it was looked at, so its words can't be read from it. Nothing was read. "
+                         "Put the original back, or take the new file in as its own document.")
+    copy = os.path.join(work, f"{len(os.listdir(work))}{os.path.splitext(path)[1]}")
+    with open(copy, "wb") as f:
+        f.write(data)
+    return copy
+
+
+def _read_text_from(con, doc, it, p, look_render, out, work) -> dict:
     if it["container"] == "pdf":
-        out["layout"] = _run(["pdftotext", "-layout", "-f", str(p["page_num"]), "-l", str(p["page_num"]), source_path(con, doc), "-"]).replace("\f", "").rstrip()
+        src = _checked_copy(source_path(con, doc), it["sha256"], work, f"{doc['file_name']}")
+        out["layout"] = _run(["pdftotext", "-layout", "-f", str(p["page_num"]), "-l", str(p["page_num"]), src, "-"]).replace("\f", "").rstrip()
         out["methods"].append("pdftotext -layout")
-    pic = _on_disk(con, look_render["file_path"])
+    pic = _checked_copy(_on_disk(con, look_render["file_path"]), look_render["sha256"], work, f"The picture of {p['stamp']} that was looked at")
     readings = {m: _ocr(pic, m) for m in ("6", "4")}
     out["methods"].append(f"tesseract psm 6 and psm 4 on the {look_render['dpi']}-dpi picture")
     if max(len(_words(t)) for t in readings.values()) < THIN_WORDS and len(_words(out["layout"])) < THIN_WORDS:
@@ -707,7 +739,7 @@ def checks(con, doc_id: str) -> dict:
     all_looks = con.execute("SELECT * FROM page_reviews WHERE intake_doc = ?", (doc_id,)).fetchall()
     order = sum(1 for r in all_looks if (int(r["text_bytes_layout"] or 0) > 0 or int(r["text_bytes_tess"] or 0) > 0)
                 and not (r["eyes_on_note"] or "").strip())
-    marks = sum(1 for r in looks if r["contested_flag"] == "yes" and not (r["mark_status"] or "").startswith("resolved"))
+    marks = sum(1 for r in all_looks if r["contested_flag"] == "yes" and not (r["mark_status"] or "").startswith("resolved"))
     flags = {}
     for r in looks:
         for f in [x.strip() for x in (r["flag"] or "").split(";") if x.strip()]:

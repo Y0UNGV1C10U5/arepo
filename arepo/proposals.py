@@ -154,6 +154,7 @@ def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str = None, 
     due_time = check_time(due_time)
     due_text = re.sub(r"\s+", " ", (due_text or "").strip()) or None
     if due_text:
+        _one_day(due_text, due_date)
         said_day, said_time = parse_due(due_text)
         if said_day and said_day != due_date:
             raise ArepoError(f"The words '{due_text}' name {said_day}, not {due_date}. Make them agree. Nothing was proposed.")
@@ -167,6 +168,16 @@ def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str = None, 
                **{k: v for k, v in shape.items() if v}, **({"owner": owner.strip()} if (owner or "").strip() else {})}
     return _propose(con, "clock", payload, proposed_by, label)
 
+
+def _one_day(words: str, due_date) -> None:
+    """Words that name more than one day can't sit beside a single date: which day the calendar keeps would be a guess
+    (the outside review's B7)."""
+    from .clocks import days_named
+    days = days_named(words)
+    if due_date and len(days) > 1:
+        raise ArepoError(f"The words '{words}' name more than one day ({', '.join(sorted(days))}), so a single date beside them "
+                         "would be a guess. Leave the date out (it's kept as written, with no day), or make the words name one day. "
+                         "Nothing was proposed.")
 
 def propose_letter(con: sqlite3.Connection, *, date: str, channel: str, parties: str, content: str, status: str, sources,
                    proposed_by: str) -> dict:
@@ -324,6 +335,7 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
         if new.get("due_time") is not None:
             new["due_time"] = check_time(new["due_time"])
         if new.get("due_text") is not None:
+            _one_day(new["due_text"], new.get("due_date", row["due_date"]))
             said_day, said_time = parse_due(new["due_text"])
             if said_day:
                 if "due_date" in new and new["due_date"] != said_day:
@@ -347,6 +359,9 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
                 new[f] = merged[f]
         if merged.get("kind") == "window" and new.get("due_date", row["due_date"]) != merged["starts_on"]:
             new["due_date"] = merged["starts_on"]
+    elif kind == "clock" and "due_date" in new and row["kind"] == "window" and new["due_date"] != row["starts_on"]:
+        raise ArepoError(f"{rid} is a window: its day is its first day, {row['starts_on']}. To move it, change when the window "
+                         "starts or ends (starts_on, ends_on). Nothing was proposed.")
     if kind == "contradiction" and new.get("side") is not None:
         new["side"] = new["side"].lower()
         if new["side"] not in SIDES:

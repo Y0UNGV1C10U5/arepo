@@ -118,14 +118,21 @@ def channels_last_read(con: sqlite3.Connection) -> dict:
     """When each outside channel was last read in full, by whom and how (or 'never recorded'): how fresh the record's view
     of the world is. Andy's five channels first, then any other channel a read was recorded for."""
     rows = {}
-    for r in con.execute("SELECT channel, read_at, read_by, how FROM channel_reads ORDER BY read_at, read_no"):
-        rows[r["channel"]] = dict(r)
+    for r in sorted(con.execute("SELECT channel, read_at, read_by, how, read_no FROM channel_reads").fetchall(),
+                    key=lambda r: (_instant(r["read_at"]), r["read_no"])):
+        rows[r["channel"]] = {k: r[k] for k in ("channel", "read_at", "read_by", "how")}
     out = []
     for ch in list(CHANNELS) + [c for c in rows if c not in CHANNELS]:
         r = rows.get(ch)
         out.append({"channel": ch, "last_read": r["read_at"] if r else None, "by": r["read_by"] if r else None,
                     "how": r["how"] if r else None} if r else {"channel": ch, "last_read": None, "note": "never recorded"})
     return {"channels": out, "from": "channel reads recorded with record_channel_read; a channel read but not recorded shows as never"}
+
+
+def _instant(when: str):
+    """A moment written with its zone, as one point in time (a time with no zone is taken as UTC)."""
+    t = dt.datetime.fromisoformat(when)
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
 
 
 def record_channel_read(con: sqlite3.Connection, *, channel: str, read_by: str, how: str = None, read_at: str = None,
@@ -141,9 +148,11 @@ def record_channel_read(con: sqlite3.Connection, *, channel: str, read_by: str, 
     channel = match or channel
     when = (read_at or "").strip() or now()
     try:
-        _dt.datetime.fromisoformat(when)
+        moment = _instant(when)
     except ValueError:
         raise ArepoError("When it was read is written like 2026-11-10T18:30:00+10:00.") from None
+    if moment > _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(minutes=5):
+        raise ArepoError(f"{when} hasn't happened yet: a read is recorded once it's done. Nothing was recorded.")
     begin_write(con)
     try:
         cur = con.execute("INSERT INTO channel_reads(channel, read_at, read_by, how, note, recorded_at) VALUES (?,?,?,?,?,?)",
@@ -244,6 +253,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
     if not 1 <= stalled_days <= 3650 or not 0 <= clock_days <= 3650:
         raise ArepoError("Stalled days run from 1 to 3650, and clock days from 0 to 3650.")
     seq, since, last_by = _since(con)
+    head = con.execute("SELECT max(seq) FROM audit").fetchone()[0] or 0      # what this update reads up to
     at = as_of or now()
     cutoff = (dt.datetime.fromisoformat(at) - dt.timedelta(days=stalled_days)).isoformat()
     m = _what_moved(con, seq)
@@ -329,9 +339,10 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
     if mark:
         begin_write(con)
         try:
-            audit(con, who, "progress", None, {"from_seq": seq, "from": since, "to": at})
-            end = con.execute("SELECT max(seq) FROM audit").fetchone()[0]
-            set_meta(con, BOOKMARK, json.dumps({"at": at, "seq": end, "by": who}))
+            audit(con, who, "progress", None, {"from_seq": seq, "from": since, "to": at, "to_seq": head})
+            # Only as far as what was read: anything written while this update was being put together comes next time
+            # (the outside review's B5).
+            set_meta(con, BOOKMARK, json.dumps({"at": at, "seq": head, "by": who}))
             con.commit()
         except Exception:
             con.rollback()

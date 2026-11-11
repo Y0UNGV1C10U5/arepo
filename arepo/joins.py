@@ -297,25 +297,24 @@ def order_check(con: sqlite3.Connection) -> dict:
     before that one, it says so ('falls before'); if their dates overlap, it says it may ('may fall before'). Loops are named."""
     from .clocks import say_day
     edges = _edges(con)
-    found, loops = [], []
+    found, loops, loop_sets = [], [], set()
     for start in sorted(edges):
-        mine = _span(con, start)
-        if not mine:
-            continue
+        mine = _span(con, start)                       # loops are looked for from every item, dated or not (B27)
         stack, seen = [(start, [start])], set()
         while stack:
             node, path = stack.pop()
             for kind, nxt in edges.get(node, []):
                 p = path + [f"{kind} {nxt}"]
                 if nxt == start or nxt in path:
-                    loop = " ".join(p)
-                    if loop not in loops:
-                        loops.append(loop)
+                    members = frozenset([start] + [x.rsplit(" ", 1)[-1] for x in p[1:]])
+                    if members not in loop_sets:
+                        loop_sets.add(members)
+                        loops.append(" ".join(p))
                     continue
                 if nxt in seen:
                     continue
                 seen.add(nxt)
-                theirs = _span(con, nxt)
+                theirs = _span(con, nxt) if mine else None
                 if theirs:
                     if mine[1] < theirs[0]:
                         verdict = "falls before"
@@ -377,7 +376,7 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
             "SELECT d.decision_id, d.question, d.blocks FROM decisions d JOIN lane_links l ON l.from_id = d.decision_id "
             "WHERE l.target_id = ? AND d.status = 'open' ORDER BY d.decision_id", (fid,))]
         rulings = [dict(r) for r in con.execute(
-            "SELECT r.ruling_id, r.title, r.status FROM rulings r JOIN lane_links l ON l.from_id = r.ruling_id "
+            "SELECT r.ruling_id, r.title, r.words, r.status FROM rulings r JOIN lane_links l ON l.from_id = r.ruling_id "
             "WHERE l.target_id = ? AND r.status != 'superseded' ORDER BY r.ruling_id", (fid,))]
         papers = [dict(r) for r in con.execute("SELECT draft_id, title, kind, status FROM drafts WHERE front_id = ? ORDER BY draft_id", (fid,))]
         contra = [dict(r) for r in con.execute(
@@ -396,7 +395,7 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
                        **({"not_written_yet": missing} if missing else {})})
     loose_q = [dict(r) for r in con.execute("SELECT decision_id, question, blocks FROM decisions WHERE status = 'open' AND decision_id NOT IN "
                                             "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY decision_id")]
-    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
+    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, words, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
                                             "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY ruling_id")]
     unhung = [r[0] for r in con.execute(f"SELECT clock_id FROM clocks WHERE {LIVE} AND clock_id NOT IN "
                                         "(SELECT target_id FROM lane_links l JOIN fronts f ON f.front_id = l.from_id) ORDER BY clock_id")]

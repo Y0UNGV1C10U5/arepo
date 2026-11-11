@@ -653,3 +653,22 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   changed to the new one.
 - The reviewers' own tests are in tests/test_round1_*.py; those fixed now pass, the rest stay marked as known faults.
   214 pass, 19 known faults, one skipped.
+
+**Sitting 14, continued: the rest of Codex's findings from test round 1**
+- Intake: a look that found something contested stands until its mark is read and resolved (B15); a page, or machine
+  text read at an intake, can be a fact's source only once its document is in the record (B16); the words are read
+  from a private copy of the very file and picture that were looked at, checked against their fingerprints (B28); the
+  check fingerprints the pictures looks were made from, and the originals arrivals were made from (B17, B19).
+- Every write the plug makes into the case folder is refused if a link on the way leads outside it (B18, C4).
+- A PDF made from an arrival is kept only if its "made from" lines can be read back; with no pdftotext, nothing is
+  made (B20).
+- Calendar: a window's day stays its first day (B6); words naming two days can't sit beside one date (B7); the brief
+  gives each ruling's own words (B8); the newest channel read is the latest moment whatever its zone, and a read can't
+  be in the future (B9); loops are found whether or not anything in them has a date (B27); the progress bookmark moves
+  only as far as what the update read (B5).
+- Confirming by content compares against the larger side and counts figures of any length (B21, C13). An OCR bank
+  whose last fenced block never closes is refused (B23). A whole OCR file's card names its documents (B24).
+- The guard refuses a Python write to the rules Hermes runs under (B13). The scheduled jobs read the profile's settings
+  with a YAML reader (B25). The box's network probes run real code, and the probe script fails if any probe fails (B14).
+- Two of the reviewers' tests were written where there's no network, or assumed refusing was the only answer; each is
+  changed so it keeps its point (marked in the test). 233 pass, one skipped; none of Codex's findings is still open.

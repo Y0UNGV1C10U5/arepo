@@ -88,7 +88,6 @@ def test_change_version_provenance_cannot_be_replaced(sample_db):
     assert run_check(con)[1] > 0, "CLEAN after changing the tick's identity, time, reason and sources with the log unchanged"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B5: a progress bookmark advances over a concurrent write it never reported")
 def test_progress_cannot_skip_a_concurrent_note(sample_db, monkeypatch):
     from arepo import progress, notes
     db = sample_db[0]

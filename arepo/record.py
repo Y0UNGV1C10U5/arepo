@@ -156,7 +156,9 @@ def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_ch
     out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? ORDER BY stamp", (bank_id,))]
     out["how_read"] = ("machine-read (OCR): a finding aid, not the page's exact words" if b["grade"] == "machine-read"
                        else "word for word, as banked from the old appendix")
-    out["source_cards"] = _cards_for(con, [r[0] for r in con.execute("SELECT DISTINCT doc_id FROM pages WHERE bank_id = ?", (bank_id,))])
+    out["source_cards"] = _cards_for(con, [r[0] for r in con.execute(
+        "SELECT DISTINCT doc_id FROM pages WHERE bank_id = ? OR bank_id IN (SELECT bank_id FROM bank WHERE parent_id = ?) ORDER BY doc_id",
+        (bank_id, bank_id))])
     return out
 
 
@@ -405,10 +407,14 @@ def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: s
 
 def _source_kind(con: sqlite3.Connection, s: str):
     """What a cited source is in this record: (fact_sources ref_kind) or None if it isn't here."""
-    b = con.execute("SELECT kind FROM bank WHERE bank_id = ?", (s,)).fetchone()
+    b = con.execute("SELECT kind, parent_id FROM bank WHERE bank_id = ?", (s,)).fetchone()
     if b:
+        # Machine text read at an intake that hasn't finished isn't in the record yet (the outside review's B16).
+        if con.execute("SELECT 1 FROM intakes WHERE status = 'open' AND bank_file IN (?, ?)", (s, b["parent_id"])).fetchone():
+            return None
         return "bank_pinpoint" if b["kind"] in ("pinpoint", "ocr_page") else "bank_section"
-    if con.execute("SELECT 1 FROM pages WHERE stamp = ?", (s,)).fetchone():
+    if con.execute("SELECT 1 FROM pages p JOIN documents d ON d.doc_id = p.doc_id WHERE p.stamp = ? AND d.status = 'in record'",
+                   (s,)).fetchone():
         return "page"
     if con.execute("SELECT 1 FROM correspondence WHERE corr_id = ?", (s,)).fetchone():
         return "correspondence"

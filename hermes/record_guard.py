@@ -1045,6 +1045,8 @@ def _judge_writes(s: Settings, targets: list[tuple[str, str, str]], names_case: 
             unseen = unseen or (names_case and moves) or s.in_case(cwd)
             continue
         p = _real(p)
+        if s.is_control(p):
+            return "control"                    # the rules it runs under (the outside review's B13)
         if not s.in_case(p):
             continue
         if kind == "into" and os.path.isdir(p):
@@ -1089,7 +1091,9 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
     if tree is not None:
         verdict = _judge_writes(s, _PyPaths(tree).targets(), bool(names_case or case_paths or s.in_case(cwd)),
                                 "chdir" in flat, cwd)
-        if verdict == "keep":
+        if verdict == "control":
+            blocks.append(_RULES)
+        elif verdict == "keep":
             blocks.append(_KEEP)
         elif verdict == "unseen":
             asks.append(_PY_UNSEEN)

@@ -6,7 +6,6 @@ import pytest
 from arepo.db import connect
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B21: confirming by content accepts a short surviving fragment as a whole-document match")
 def test_content_confirmation_must_not_accept_a_truncated_page():
     from arepo.confirm import judge
     shared = "The parties agree that this document records the terms of their discussion about the repair work and access"
@@ -40,7 +39,6 @@ def test_carry_signoff_must_bind_the_file_at_signoff(sample_db, tmp_path):
     assert not result["applied"], result
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B23: an unterminated OCR fence silently drops its page's text")
 def test_unclosed_ocr_fence_must_not_silently_lose_text(tmp_path):
     from arepo.importers.ocr_bank import parse_ocr_bank
     from arepo.db import ArepoError
@@ -53,7 +51,6 @@ def test_unclosed_ocr_fence_must_not_silently_lose_text(tmp_path):
     assert "The inspection was cancelled." in files[0]["pages"][0]["text"], files
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B24: whole-file OCR reads omit source cards even when their pages have known documents")
 def test_whole_ocr_file_read_must_identify_its_original(sample_db, tmp_path):
     from arepo.importers.ocr_bank import import_ocr_bank
     from arepo.record import open_bank
@@ -66,7 +63,6 @@ def test_whole_ocr_file_read_must_identify_its_original(sample_db, tmp_path):
     assert open_bank(con, page.split('.')[0])["source_cards"]["documents"], "H11 fix returns an empty card list on a whole-file read"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B25: scheduled alarms and backups cannot read valid inline-list plug settings")
 def test_scheduled_jobs_must_find_inline_yaml_database(tmp_path, monkeypatch):
     import importlib.util
     from pathlib import Path

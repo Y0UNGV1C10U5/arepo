@@ -63,6 +63,7 @@ def parse_ocr_bank(path: str):
             continue
         if cur_page is not None and line.strip().startswith("```"):
             in_fence = True
+            fence_line = i
             cur_page["block"] = []
             continue
         if cur_file is None:
@@ -71,6 +72,10 @@ def parse_ocr_bank(path: str):
             cur_page["loose"].append((i, line))
         elif line.strip() and line.strip() != "---":
             cur_file["notes"].append(line)
+    if in_fence:
+        raise ArepoError(f"The fenced block that opens at line {fence_line} of {os.path.basename(path)} ({cur_page['name']}, page "
+                         f"{cur_page['page']}) is never closed, so its words can't be read whole. Close it with ``` and load the "
+                         "bank again. Nothing was loaded.")
     for f in files:
         for p in f["pages"]:
             loose = p.pop("loose")

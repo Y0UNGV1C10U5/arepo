@@ -32,6 +32,21 @@ def case_folder(con: sqlite3.Connection) -> str:
     raise ArepoError("This database has no folder on disk, so drafts can't be kept beside it.")
 
 
+def confined(con: sqlite3.Connection, path: str) -> str:
+    """The path, if a file written there lands inside the case folder. Refused when a shortcut (a link) on the way leads
+    outside: the plug runs on the host, so a link left inside the box's case folder must not carry its writes anywhere else
+    (the outside review of 10 November 2026, B18 and C4)."""
+    root = case_folder(con)
+    d = os.path.dirname(os.path.abspath(path))
+    while not os.path.exists(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)                     # the nearest folder that's there decides where new ones land
+    real = os.path.realpath(d)
+    if os.path.commonpath([root, real]) != root:
+        raise ArepoError(f"Writing {os.path.basename(path)} would land outside the case folder ({real}), through a link on the way. "
+                         "Nothing was written. Remove the link, then try again.")
+    return path
+
+
 def _check(kind=None, status=None):
     if kind is not None and kind not in KINDS:
         raise ArepoError(f"A draft's kind is one of: {', '.join(KINDS)}.")
@@ -117,6 +132,7 @@ def _copy_in(con, draft_id: str, title: str, real: str, sha: str, copies: list) 
     can take back what it made and nothing else."""
     folder = case_folder(con)
     dest_dir = os.path.join(folder, FOLDER, _safe(f"{draft_id} {title}"))
+    confined(con, os.path.join(dest_dir, "x"))
     for d in (os.path.dirname(dest_dir), dest_dir):
         if not os.path.isdir(d):
             os.mkdir(d)

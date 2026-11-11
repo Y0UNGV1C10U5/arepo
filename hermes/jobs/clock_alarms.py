@@ -20,15 +20,34 @@ THRESHOLDS = (0, 1, 3, 7)
 PROFILE = Path(__file__).resolve().parent.parent
 
 
+def _yaml(text: str):
+    """The settings, read with whichever YAML reader this Python has (as the record guard reads them); None with none."""
+    for load in (lambda t: __import__("yaml").safe_load(t), lambda t: __import__("hermes_yaml").safe_load(t),
+                 lambda t: __import__("ruamel.yaml", fromlist=["YAML"]).YAML(typ="safe", pure=True).load(t)):
+        try:
+            return load(text)
+        except ImportError:
+            continue
+    return None
+
+
 def case_db(profile: Path = PROFILE) -> str:
-    """The case database the profile's Arepo plug opens."""
+    """The case database the profile's Arepo plug opens: the last --db in mcp_servers → arepo → args, however the YAML is
+    laid out (a list down the page or inline). A Python with no YAML reader falls back to the list-down-the-page form."""
     if os.environ.get("AREPO_DB"):
         return os.environ["AREPO_DB"]
     text = (Path(profile) / "config.yaml").read_text(encoding="utf-8")
-    m = re.search(r"^\s*-\s*--db\s*\n\s*-\s*(.+?)\s*$", text, re.M)
-    if not m:
-        raise SystemExit("CLOCK ALARMS: can't find the case database in config.yaml (mcp_servers → arepo → --db).")
-    return m.group(1).strip().strip("'\"")
+    cfg = _yaml(text)
+    if isinstance(cfg, dict):
+        args = [str(a) for a in (((cfg.get("mcp_servers") or {}).get("arepo") or {}).get("args") or [])]
+        named = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--db"] + [a[5:] for a in args if a.startswith("--db=")]
+        if named:
+            return named[-1]
+    else:
+        m = re.search(r"^\s*-\s*--db\s*\n\s*-\s*(.+?)\s*$", text, re.M)
+        if m:
+            return m.group(1).strip().strip("'\"")
+    raise SystemExit("CLOCK ALARMS: can't find the case database in config.yaml (mcp_servers → arepo → --db).")
 
 
 def open_ro(path: str) -> sqlite3.Connection:

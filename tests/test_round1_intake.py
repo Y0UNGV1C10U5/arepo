@@ -27,7 +27,6 @@ def fake_text(monkeypatch):
                                                    "methods": ["test OCR"], "ocr_mode": "6"})
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B15: a second look erases a contested mark from the intake completion checks")
 def test_relooking_must_not_bypass_a_contested_mark(lanes_db, monkeypatch):
     con, doc, stamp, _ = image_intake(lanes_db, contested=True)
     fake_text(monkeypatch)
@@ -44,7 +43,6 @@ def test_relooking_must_not_bypass_a_contested_mark(lanes_db, monkeypatch):
     assert run_check(con)[1] > 0, "INTAKE COMPLETE and CLEAN despite an earlier contested look with no reading at all"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B16: an unfinished unread intake page is accepted as a fact's source")
 def test_unfinished_intake_page_cannot_support_an_approved_fact(lanes_db):
     con, doc, stamp, _ = image_intake(lanes_db)
     try:
@@ -58,7 +56,6 @@ def test_unfinished_intake_page_cannot_support_an_approved_fact(lanes_db):
     assert run_check(con)[1] > 0, "Approved fact on an unfinished unread intake page, with CLEAN"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B17: kept intake pictures are never re-fingerprinted by the record check")
 def test_altered_kept_render_must_be_detected(lanes_db, monkeypatch):
     con, doc, stamp, render = image_intake(lanes_db)
     fake_text(monkeypatch)
@@ -70,7 +67,6 @@ def test_altered_kept_render_must_be_detected(lanes_db, monkeypatch):
     assert run_check(con)[1] > 0, "CLEAN after destroying the exact picture used for the eyes-first look"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B18: plug output folders follow symlinks into folders outside the case on the host")
 def test_draft_copy_output_cannot_escape_the_case(lanes_db, tmp_path):
     from arepo import drafts
     con = connect(lanes_db)
@@ -87,7 +83,6 @@ def test_draft_copy_output_cannot_escape_the_case(lanes_db, tmp_path):
     assert not list(outside.rglob("*")), "The host-side plug wrote through a symlink outside the mounted case"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B19: original arrival files are not checked after their converted PDFs enter the tray")
 def test_arrival_original_cannot_disappear_under_a_clean_check(lanes_db, monkeypatch):
     from arepo import arrivals
     import io
@@ -107,7 +102,6 @@ def test_arrival_original_cannot_disappear_under_a_clean_check(lanes_db, monkeyp
     assert run_check(con)[1] > 0, "CLEAN although the original promised beside the converted PDF is gone"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B20: PDF provenance verification fails open when pdftotext cannot run")
 def test_provenance_banner_check_must_fail_closed(monkeypatch):
     from arepo import arrivals
     markup = arrivals._page("x", arrivals._made("text", "original.txt", "ab" * 32), "<p>words</p>")
@@ -120,7 +114,6 @@ def test_provenance_banner_check_must_fail_closed(monkeypatch):
 
 
 @pytest.mark.skipif(not all(shutil.which(t) for t in ("pdfinfo", "pdftotext", "pdftoppm")), reason="requires Poppler")
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B28: PDF extraction reopens unchecked source bytes after the eyes-first render")
 def test_extracted_text_must_come_from_the_file_that_was_looked_at(lanes_db, monkeypatch):
     from reportlab.pdfgen import canvas
     con = connect(lanes_db)

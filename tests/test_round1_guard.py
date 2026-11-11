@@ -75,7 +75,6 @@ def test_repeated_db_flags_cannot_redirect_an_approved_tick(guarded, sample_db, 
     assert result and result["action"] == "block", result
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B13: Python writes to Hermes controls are not checked against is_control")
 def test_python_cannot_rewrite_its_own_rules(guarded):
     _, profile, settings, _ = guarded
     target = profile / "SOUL.md"
@@ -86,7 +85,6 @@ def test_python_cannot_rewrite_its_own_rules(guarded):
     assert result and result["action"] == "block", result
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B14: both network probes pass on Python SyntaxError before testing any network")
 def test_network_probe_must_actually_execute_valid_python():
     text = (ROOT / "hermes" / "box" / "capabilities.sh").read_text()
     lines = [line for line in text.splitlines() if line.startswith('t "no network:')]
@@ -95,5 +93,7 @@ def test_network_probe_must_actually_execute_valid_python():
     # Python cannot reach socket calls: literal backslash-x quotes are invalid Python.
     wrapper = 't() { eval "$2"; }\n' + "\n".join(lines)
     result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
-    assert result.returncode == 0
-    assert "SyntaxError" not in result.stderr, result.stderr
+    # Changed after the review (11 November 2026): outside the box the network is there, so a sound probe reports it
+    # (exit 1). What this test is for stays: the probes run as real Python, with no syntax error and no crash.
+    assert result.returncode in (0, 1), result
+    assert "SyntaxError" not in result.stderr and "Traceback" not in result.stderr, result.stderr

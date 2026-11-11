@@ -35,6 +35,21 @@ def _date(y: int, m: int, d: int):
         return None
 
 
+def days_named(text: str) -> set:
+    """Every real day the words name, as YYYY-MM-DD (the same readings parse_due uses)."""
+    t, found = (text or "").strip(), set()
+    for m in ISO.finditer(t):
+        found.add(_date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+    for m in US.finditer(t):
+        y = int(m.group(3))
+        found.add(_date(y + 2000 if y < 100 else y, int(m.group(1)), int(m.group(2))))
+    for m in DAY_MONTH.finditer(t):
+        found.add(_date(int(m.group(3)), MONTHS[m.group(2)[:3].lower()], int(m.group(1))))
+    for m in MONTH_DAY.finditer(t):
+        found.add(_date(int(m.group(3)), MONTHS[m.group(1)[:3].lower()], int(m.group(2))))
+    return {d.isoformat() for d in found if d is not None}
+
+
 def parse_due(text: str):
     """(the day it falls due as YYYY-MM-DD, the time as HH:MM) from a clock's words, or None for either when they don't say
     it plainly: no date, more than one date, an approximate or pending date, a date that doesn't exist, or a weekday that

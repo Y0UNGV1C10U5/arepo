@@ -222,7 +222,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         " (s.ref_kind IN ('bank_section','bank_pinpoint') AND EXISTS (SELECT 1 FROM bank b WHERE b.bank_id = s.target_id))"
         " OR (s.ref_kind = 'correspondence' AND EXISTS (SELECT 1 FROM correspondence c WHERE c.corr_id = s.target_id))"
         " OR (s.ref_kind = 'contradiction' AND EXISTS (SELECT 1 FROM contradictions d WHERE d.d_id = s.target_id))"
-        " OR (s.ref_kind = 'page' AND EXISTS (SELECT 1 FROM pages p WHERE p.stamp = s.target_id))"
+        " OR (s.ref_kind = 'page' AND EXISTS (SELECT 1 FROM pages p JOIN documents d ON d.doc_id = p.doc_id"
+        "     WHERE p.stamp = s.target_id AND d.status = 'in record'))"
         " OR (s.ref_kind = 'statement' AND EXISTS (SELECT 1 FROM statements t WHERE t.statement_id = s.target_id))"
         " OR s.ref_kind = 'external')) ORDER BY f.fact_id").fetchall()
     if bad_refs:
@@ -371,6 +372,34 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say("  • Files on disk weren't checked this time.")
     reported["file_problems"] = file_problems
+
+    # 8b. the pictures intake's looks were made from, and the originals arrivals were made from, are where the record says
+    #     and unchanged (the outside review's B17 and B19)
+    if files:
+        import os
+        from .drafts import case_folder
+        from .intake import _on_disk
+        pics = con.execute("SELECT render_id, file_path, sha256 FROM renders ORDER BY render_id").fetchall()
+        bad_pics = [f"{r['render_id']} ({'missing' if s is None else 'changed'} at {r['file_path']})"
+                    for r in pics for s in [held_file_sha(_on_disk(con, r["file_path"]))] if s != r["sha256"]]
+        root, made = case_folder(con), []
+        for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' ORDER BY seq"):
+            d = json.loads(detail)
+            made += [(rel, sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
+                     + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []] if rel and sha]
+        bad_orig = [f"{rel} ({'missing' if s is None else 'changed'})" for rel, sha in made
+                    for s in [held_file_sha(os.path.join(root, *rel.split("/")))] if s != sha]
+        reported["kept_pictures_and_originals_problems"] = len(bad_pics) + len(bad_orig)
+        if bad_pics or bad_orig:
+            blocking += len(bad_pics) + len(bad_orig)
+            if bad_pics:
+                say(f"  ✗ {len(bad_pics)} of the {len(pics)} page pictures looks were made from are missing or changed: " + ", ".join(bad_pics[:6]) + ".")
+            if bad_orig:
+                say(f"  ✗ {len(bad_orig)} of the {len(made)} originals and copies arrivals were made from are missing or changed: "
+                    + ", ".join(bad_orig[:6]) + ".")
+        else:
+            say(f"  ✓ All {len(pics)} page pictures looks were made from, and all {len(made)} originals and copies arrivals were made from, "
+                "are where the record says, and unchanged.")
 
     # 9. every intake finished: its files took their place
     stuck = [k[len("intake:"):] for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'intake:%'") if not json.loads(v).get("finished")]

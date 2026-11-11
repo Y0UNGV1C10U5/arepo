@@ -8,7 +8,6 @@ from arepo.db import ArepoError, connect
 from test_round1_integrity import tick
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B6: a date-only change can move a window's due date outside its own window")
 def test_window_date_change_must_preserve_its_first_day(sample_db):
     con = connect(sample_db[0])
     tick(con, proposals.propose_clock(con, label="Inspection window", kind="window", starts_on="2026-12-01",
@@ -24,7 +23,6 @@ def test_window_date_change_must_preserve_its_first_day(sample_db):
     assert r[0] == r[1], "CLEAN although the calendar sorts and alarms on a day outside the approved window"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B7: a new clock accepts words with multiple dates alongside an arbitrary single due date")
 def test_new_clock_must_not_accept_ambiguous_due_words(sample_db):
     con = connect(sample_db[0])
     try:
@@ -36,7 +34,6 @@ def test_new_clock_must_not_accept_ambiguous_due_words(sample_db):
     assert run_check(con)[1] > 0, "CLEAN with two possible dates in the words and only one in the calendar"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B8: the brief reduces governing rulings to titles and omits their operative words")
 def test_brief_must_include_the_rule_needed_to_plan(lanes_db):
     from arepo.fronts import add_front
     from arepo.joins import add_ruling, brief
@@ -49,7 +46,6 @@ def test_brief_must_include_the_rule_needed_to_plan(lanes_db):
     assert "Do not make an offer until the inspection has finished." in json.dumps(result), result
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B9: channel freshness sorts ISO strings rather than instants across time zones")
 def test_channel_freshness_must_compare_actual_times(sample_db):
     from arepo.progress import record_channel_read, channels_last_read
     con = connect(sample_db[0])
@@ -59,7 +55,6 @@ def test_channel_freshness_must_compare_actual_times(sample_db):
     assert row["last_read"] == "2026-11-10T20:00:00+00:00", row
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="B27: the order check omits dependency cycles unless a dated clock is in the cycle")
 def test_order_check_must_report_an_undated_deadlock(sample_db):
     from arepo.joins import add_decision, add_dependency, order_check
     con = connect(sample_db[0])

@@ -159,20 +159,24 @@ def _letters(text: str) -> str:
 
 def _faithful(pdf: str, markup: str) -> bool:
     """Does the PDF say, in words a reader can find, what it was made from (the "made" lines at its top)? A program can
-    make a PDF that looks fine and has lost them. True when there's nothing to check or no pdftotext to check with."""
+    make a PDF that looks fine and has lost them. True when there's nothing to check. When it can't be checked (no pdftotext,
+    or it doesn't finish), False: a PDF nobody could read back is never kept as faithful (the outside review's B20)."""
     m = MADE.search(markup)
     if not m:
         return True
     want = _letters(html.unescape(re.sub(r"<[^>]+>", " ", m.group(1))))
     try:
         got = subprocess.run(["pdftotext", pdf, "-"], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
     return want in _letters(got)
 
 
 def page_to_pdf(markup: str, name: str) -> tuple:
     """(the PDF's bytes, the program that made it) from a page of HTML, made offline. Tries each program this computer has."""
+    if MADE.search(markup) and not shutil.which("pdftotext"):
+        raise ArepoError("pdftotext isn't on this computer, so a PDF made here can't be checked against what it was made from. "
+                         "Install it (on Ubuntu: sudo apt install poppler-utils), then try again. Nothing was added.")
     with tempfile.TemporaryDirectory() as work:
         src = os.path.join(work, re.sub(r"[^\w.-]+", "_", os.path.splitext(name)[0])[:60] + ".html")
         with open(src, "w", encoding="utf-8") as f:
@@ -290,7 +294,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     """Put an arrival in the intake tray as a PDF (or as the PDF or picture it already is). The original is kept: a file
     from outside the case folder is copied into its Inbox; whatever is made from it is saved beside it under a new name.
     Returns the documents now in the tray, what was made, and anything that couldn't go in, with why."""
-    from .drafts import case_folder, locate
+    from .drafts import case_folder, confined, locate
     from .intake import add_document
     who = (who or "").strip()
     if not who:
@@ -308,6 +312,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         raise ArepoError(f"{name} is a kind of file ({ext or 'no ending'}) intake can't read or make into a PDF here. Save it as a PDF and "
                          "put that in the tray. Nothing was added.")
     folder = os.path.join(case_folder(con), *ARRIVALS, f"{now()[:10]} arrivals")
+    confined(con, os.path.join(folder, "x"))
     sha = sha256_file(real)
     original = real
     if kept is None:                                   # from outside the case folder: the original is copied in first

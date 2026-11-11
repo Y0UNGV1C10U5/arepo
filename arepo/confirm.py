@@ -30,13 +30,15 @@ CONFIRMED = "confirmed by content"
 
 
 def words(text: str) -> Counter:
-    return Counter(w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3)
+    return Counter(w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 or w.isdigit())
 
 
 def overlap(a: Counter, b: Counter) -> float:
-    """Share of the smaller side's words found on the other side (each word counted as often as it appears)."""
-    small = min(sum(a.values()), sum(b.values()))
-    return sum((a & b).values()) / small if small else 0.0
+    """Share of the larger side's words found on the other side (each word counted as often as it appears). Against the
+    larger side, a short surviving piece of a page, or a page with a lot added, can't pass as the same page (the outside
+    review's B21 and C13); figures count whatever their length."""
+    big = max(sum(a.values()), sum(b.values()))
+    return sum((a & b).values()) / big if big else 0.0
 
 
 def _run(args, timeout=300) -> str:

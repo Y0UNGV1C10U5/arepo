@@ -18,6 +18,7 @@ import os
 import re
 
 from .db import ArepoError, audit, begin_write, next_id, now
+from .drafts import confined
 
 GROUPS = {"signature": ("signature",), "stamp": ("stamp", "seal"), "handwriting": ("handwrit", "initial", "handwritten"),
           "tick": ("checkbox", "tick", "check box", "checkmark"), "circled token": ("circl",), "redaction": ("redact",)}
@@ -195,6 +196,7 @@ def _close_up(con, stamp: str, box, who: str):
     im.save(buf, "PNG")
     data = buf.getvalue()
     folder = _render_dir(con, doc)
+    confined(con, os.path.join(folder, "x"))
     os.makedirs(folder, exist_ok=True)
     why = "third source" if box else "third source: finding the mark"
     begin_write(con)
