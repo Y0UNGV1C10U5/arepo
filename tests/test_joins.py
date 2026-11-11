@@ -310,3 +310,24 @@ def test_in_the_box_arepo_opens_the_record_the_plug_reads(sample_db, tmp_path, m
     assert [x[0] for x in con.execute("SELECT side FROM contradictions WHERE d_id IN ('D1','D2') ORDER BY d_id")] == ["their evidence"] * 2
     assert run_check(con)[1] == 0
     assert os.access(repo / "hermes" / "box" / "arepo", os.X_OK)
+
+
+def test_the_order_check_reads_times_and_leaves_out_what_is_no_longer_live(sample_db):
+    """The outside review's C22: an 8 am step 'following' a 4 pm hearing that day raised nothing, and a vacated date could."""
+    from arepo import joins
+    con = connect(sample_db[0])
+    for label, day, time in (("Hearing", "2026-12-04", "16:00"), ("File the notes", "2026-12-04", "08:00"),
+                             ("Old date, vacated", "2026-12-01", None)):
+        p = proposals.propose_clock(con, label=label, due_date=day, due_time=time, sources=["C1"], proposed_by="m")
+        record.decide_proposal(con, p["proposal_id"], accept=True, who="Andy")
+        con.commit()
+    ids = {r["label"]: r["clock_id"] for r in con.execute("SELECT clock_id, label FROM clocks")}
+    joins.add_dependency(con, from_id=ids["File the notes"], kind="follows", on_id=ids["Hearing"], who="Andy", why="after it")
+    col = joins.order_check(con)["collisions"]
+    assert len(col) == 1 and col[0]["verdict"] == "falls before" and "08:00" in col[0]["says"] and "16:00" in col[0]["says"]
+    joins.add_dependency(con, from_id=ids["Hearing"], kind="follows", on_id=ids["Old date, vacated"], who="Andy", why="after it")
+    p = proposals.propose_change(con, row_id=ids["Old date, vacated"], changes={"status": "vacated"}, why="vacated", sources=["C1"],
+                                 proposed_by="m")
+    record.decide_proposal(con, p["proposal_id"], accept=True, who="Andy")
+    con.commit()
+    assert [c["behind"] for c in joins.order_check(con)["collisions"]] == [ids["Hearing"]]

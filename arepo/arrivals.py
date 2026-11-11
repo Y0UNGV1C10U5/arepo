@@ -331,12 +331,10 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker})
         return out
 
+    pending = []
+
     def tray(file_path: str, said: str):
-        try:
-            res = add_document(con, file_path, who=who, source=said)
-            in_tray.append({"doc_id": res["doc_id"], "file": res["file"]})
-        except ArepoError as e:
-            not_taken.append({"file": os.path.basename(file_path), "why": str(e)})
+        pending.append((file_path, said))      # into the tray at the end, all together (the outside review's C18)
 
     if ext in AS_IS:
         tray(original, src or "arrived as it is")
@@ -383,8 +381,18 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         markup = web_page(data, name, sha) if ext in WEB_EXT else text_page(data, name, sha)
         pdf = save_pdf(markup, os.path.splitext(name)[0], f"the {'web page' if ext in WEB_EXT else 'file'} {name}")
         tray(pdf, (src + "; " if src else "") + f"made from {name} (sha256 {sha[:16]}…)")
+    # Every document the arrival makes goes into the tray with the arrival's own log entry, in one go: if anything fails,
+    # none of it is in the record (the files made on disk stay, new and unread).
     begin_write(con)
     try:
+        for file_path, said in pending:
+            try:
+                res = add_document(con, file_path, who=who, source=said, commit=False)
+                in_tray.append({"doc_id": res["doc_id"], "file": res["file"]})
+            except ArepoError as e:
+                if not con.in_transaction:          # it failed part way through writing: the whole arrival stops
+                    raise
+                not_taken.append({"file": os.path.basename(file_path), "why": str(e)})
         audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None,
               {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "sha256": sha,
                "made": [{"file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"), "sha256": m["sha256"], "made_by": m["made_by"]}

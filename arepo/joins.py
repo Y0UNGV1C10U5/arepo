@@ -280,15 +280,23 @@ def _cycle(con, start: str):
 
 # --------------------------------------------------------------------------------------------- dates and the order check
 def _span(con, item_id: str):
-    """(first day, last day) an item can happen on, as dates, or None if it has no date: a clock's day, a window's first and
-    last day. A condition, a note or a decision has no date of its own."""
-    r = con.execute("SELECT due_date, kind, starts_on, ends_on, status FROM clocks WHERE clock_id = ?", (item_id,)).fetchone()
-    if not r or not r["due_date"]:
+    """(earliest, latest) moment an item can happen at, or None if it has no date: a clock's day (at its time, when it has
+    one; otherwise any time that day), a window's first day to its last. A condition, a note or a decision has no date of
+    its own, and a clock that's no longer live (met, moved, vacated) is left out, so an old date can't raise a false
+    alarm (the outside review's C22)."""
+    from .clocks import LIVE
+    r = con.execute(f"SELECT due_date, due_time, kind, starts_on, ends_on, ({LIVE}) AS live FROM clocks WHERE clock_id = ?",
+                    (item_id,)).fetchone()
+    if not r or not r["due_date"] or not r["live"]:
         return None
     if r["kind"] == "window" and r["starts_on"] and r["ends_on"]:
-        return dt.date.fromisoformat(r["starts_on"]), dt.date.fromisoformat(r["ends_on"])
+        return (dt.datetime.combine(dt.date.fromisoformat(r["starts_on"]), dt.time.min),
+                dt.datetime.combine(dt.date.fromisoformat(r["ends_on"]), dt.time.max))
     d = dt.date.fromisoformat(r["due_date"])
-    return d, d
+    if r["due_time"]:
+        at = dt.datetime.combine(d, dt.time.fromisoformat(r["due_time"]))
+        return at, at
+    return dt.datetime.combine(d, dt.time.min), dt.datetime.combine(d, dt.time.max)
 
 
 def order_check(con: sqlite3.Connection) -> dict:
@@ -336,7 +344,10 @@ def order_check(con: sqlite3.Connection) -> dict:
 
 def _say(span, say_day) -> str:
     a, b = span
-    return say_day(a) if a == b else f"{say_day(a)} to {say_day(b)}"
+    day = lambda m: say_day(m.date()) + ("" if m.time() in (dt.time.min, dt.time.max) else m.strftime(", %H:%M"))
+    if a.date() == b.date():
+        return day(a) if a == b or (a.time() == dt.time.min and b.time() == dt.time.max) else f"{day(a)} to {b.strftime('%H:%M')}"
+    return f"{day(a)} to {day(b)}"
 
 
 # ------------------------------------------------------------------------------------------------------------ the brief

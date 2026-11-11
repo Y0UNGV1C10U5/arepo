@@ -226,7 +226,7 @@ def _next_stamps(con, n: int) -> list:
     return [f"{prefix}{best + k:06d}" for k in range(1, n + 1)]
 
 
-def add_document(con, path: str, *, who: str, allow_outside: bool = False, source: str = None) -> dict:
+def add_document(con, path: str, *, who: str, allow_outside: bool = False, source: str = None, commit: bool = True) -> dict:
     """Put one new file in the tray as a document waiting for intake. A file already in the case folder stays where it is;
     from the command line a file from elsewhere is copied into the case folder's Inbox (never over anything). The same file
     by fingerprint as a document already in the record is refused."""
@@ -256,7 +256,8 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
                      (source or "").strip() or ("added from outside the case folder" if kept is None else "found in the case folder"),
                      now(), real, sha, "copied in" if kept is None else "fingerprint"))
         vouch(con, [("document", did)], who, "intake-add", did, {"file": _kept(con, real), "sha256": sha})
-        con.commit()
+        if commit:                    # an arrival adds all its documents, and its own log entry, as one
+            con.commit()
     except Exception:
         con.rollback()
         raise

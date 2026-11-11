@@ -193,3 +193,28 @@ def test_chrome_makes_the_pdf_and_no_script_in_the_page_runs(monkeypatch):
         f.flush()
         words = sp.run(["pdftotext", f.name, "-"], capture_output=True).stdout.decode()
     assert by == "Chrome" and "The heater is broken." in words and "SCRIPT RAN" not in words
+
+
+def test_an_arrival_goes_into_the_tray_whole_or_not_at_all(lanes_db, monkeypatch):
+    """The outside review's C18: an email's documents went into the tray one by one, so a failure part way left some in."""
+    from pathlib import Path
+    from arepo import arrivals, intake
+    from arepo.db import ArepoError, connect
+    case = Path(lanes_db).parent
+    original = case / "message.txt"
+    original.write_text("A fictional original message.")
+    monkeypatch.setattr(arrivals, "page_to_pdf", lambda *a: (b"%PDF-1.4 made up", "test converter"))
+    real_add = intake.add_document
+
+    def add_then_fail(con, path, **kw):
+        res = real_add(con, path, **kw)
+        raise RuntimeError("the disk filled up")
+
+    monkeypatch.setattr(arrivals, "add_document", add_then_fail, raising=False)
+    monkeypatch.setattr(intake, "add_document", add_then_fail)
+    con = connect(lanes_db)
+    before = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    with pytest.raises(RuntimeError):
+        arrivals.arrive(con, str(original), who="AI")
+    assert con.execute("SELECT count(*) FROM documents").fetchone()[0] == before
+    assert not con.execute("SELECT 1 FROM audit WHERE action IN ('arrive', 'intake-add')").fetchone()
