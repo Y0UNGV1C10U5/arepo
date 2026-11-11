@@ -45,7 +45,7 @@ def test_changing_a_note_adds_a_version_and_keeps_the_old_one(sample_db):
         wb.update_note(con, "N1", who="Andy", why="no reason", body="Who did the manager call, and when?")
     with pytest.raises(ArepoError, match="why"):
         wb.update_note(con, "N1", who="Andy", why="", status="parked")
-    wb.update_note(con, "N1", who="Andy", why="nothing in the letters", status="dead end")
+    wb.update_note(con, "N1", who="Andy", why="nothing in the letters", status="dead end", ticked=True)
     n = wb.open_note(con, "N1", history=True)
     assert n["status"] == "dead end" and [v["version"] for v in n["versions"]] == [1, 2, 3]
     assert n["versions"][0]["body"] == "Who did the manager call?" and n["versions"][1]["changed_by"] == "Hermes"
@@ -249,7 +249,7 @@ INSERT INTO fs3 SELECT * FROM fact_sources; DROP TABLE fact_sources; ALTER TABLE
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(db)
-    assert "version 8" in migrate(db, who="test")
+    assert "version 9" in migrate(db, who="test")
     con = connect(db)
     assert con.execute("SELECT count(*) FROM fact_sources").fetchone()[0] == n_sources
     assert "'statement'" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'fact_sources'").fetchone()[0]

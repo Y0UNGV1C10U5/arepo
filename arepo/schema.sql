@@ -923,3 +923,20 @@ CREATE TRIGGER IF NOT EXISTS channel_reads_no_update BEFORE UPDATE ON channel_re
 BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded.'); END;
 CREATE TRIGGER IF NOT EXISTS channel_reads_no_delete BEFORE DELETE ON channel_reads
 BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded.'); END;
+
+-- Schema 9 (Andy, 11 November 2026: "keep the original labels"). The old record's own words for a moved-in item: a theory's
+-- Status cell (REJECTED, SUPERSEDED, ADOPTED ...), an evidence row's status words (HELD, LOCATED, CLOSED ...). Arepo's own
+-- status stays underneath for sorting; this is what a person reads. Set once, never changed or removed.
+CREATE TABLE IF NOT EXISTS labels (
+  object_id  TEXT PRIMARY KEY,                -- the note (N12) or evidence item (L10) it belongs to
+  words      TEXT NOT NULL,                   -- the old record's own words, as written
+  came_from  TEXT NOT NULL,                   -- where in the old record they were read
+  added_at   TEXT NOT NULL,
+  added_by   TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS labels_no_update BEFORE UPDATE ON labels
+BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: once set, it never changes.'); END;
+CREATE TRIGGER IF NOT EXISTS labels_no_delete BEFORE DELETE ON labels
+BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: it is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS labels_no_replace BEFORE INSERT ON labels WHEN EXISTS (SELECT 1 FROM labels WHERE object_id = NEW.object_id)
+BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: once set, it never changes.'); END;

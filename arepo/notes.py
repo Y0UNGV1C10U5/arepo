@@ -13,6 +13,8 @@ import re
 import sqlite3
 
 from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now, stamp_sha
+from . import sight
+from .labels import add_label, label_of, with_labels
 
 KINDS = ("strategy", "theory", "idea", "lead", "memory", "observation", "decision", "next step", "standing", "summary", "general")
 STATUSES = ("open", "working", "parked", "dead end", "done", "in record", "merged")
@@ -131,8 +133,10 @@ def _clean(s):
 
 
 def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: str, came_from=None, jogged_by=None,
-             links=(), status: str = "open", why: str = "", legacy_ref=None, next_move=None, commit: bool = True, log: bool = True) -> str:
-    """File a working note. Returns its id (N1, N2, ...). Never touches the record."""
+             links=(), status: str = "open", why: str = "", legacy_ref=None, next_move=None, commit: bool = True, log: bool = True,
+             label=None, label_came_from=None) -> str:
+    """File a working note. Returns its id (N1, N2, ...). Never touches the record. label: for a note moved in from the old
+    record, its own words for where the note stands (a theory's Status cell), kept as its label."""
     kind = (kind or "").strip().lower()
     status = (status or "open").strip().lower()
     _check_words(kind, status)
@@ -154,6 +158,8 @@ def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: 
                     (nid, kind, title, body, status, came_from, jogged_by, next_move, now(), who, why, legacy_ref))
         _add_links(con, nid, links, who)
         _index_note(con, nid, title, body)
+        if label:
+            add_label(con, nid, label, who=who, came_from=label_came_from or "the old record")
         if log:
             row = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
             audit(con, who, "note-add", nid, {"version": 1, "kind": kind, "status": status, "links": links, "why": why,
@@ -169,7 +175,8 @@ def add_note(con: sqlite3.Connection, *, kind: str, title: str, body: str, who: 
 
 
 def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, title=None, body=None, status=None, kind=None,
-                came_from=None, jogged_by=None, next_move=None, add_links=(), commit: bool = True, _merged_into=None) -> dict:
+                came_from=None, jogged_by=None, next_move=None, add_links=(), commit: bool = True, _merged_into=None,
+                ticked: bool = False) -> dict:
     """Change a working note by adding a version; the earlier versions stay as they were. Links can be added without a new version.
     next_move: None leaves it as it is; an empty string clears it."""
     who, why = (who or "").strip(), (why or "").strip()
@@ -190,6 +197,8 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
             raise ArepoError(f"There's no working note {note_id}. Notes look like N12.")
         if n["status"] == "merged" and not _merged_into:
             raise ArepoError(f"{note_id} was merged into {n['merged_into']}. Change that note instead.")
+        if status and status not in LIVE and status != n["status"] and not ticked:
+            sight.refuse(f"Marking it {status}", note_id, f"arepo note-edit {note_id} --status {sight.quoted(status)} --who \"Andy\" --why {sight.quoted(why)}")
         links = _clean_links(con, add_links, note_id)
         new = {"kind": kind or n["kind"], "title": (title or "").strip() or n["title"], "body": (body or "").strip() or n["body"],
                "status": status or n["status"],
@@ -229,7 +238,7 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
         raise
 
 
-def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why: str, commit: bool = True) -> dict:
+def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why: str, commit: bool = True, ticked: bool = False) -> dict:
     """Fold a duplicate into the note it repeats. The spare is marked 'merged' (never deleted) and everything it was linked to,
     including the fronts it hung on, is linked to the note it went into. Folding in any words the spare has that the other lacks
     is a separate update_note, so it carries its own reason."""
@@ -248,8 +257,10 @@ def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why
             raise ArepoError(f"{spare} was already merged into {rows[spare]['merged_into']}.")
         if rows[into]["status"] == "merged":
             raise ArepoError(f"{into} was itself merged into {rows[into]['merged_into']}. Merge into that note instead.")
+        if not ticked:
+            sight.refuse(f"Folding it into {into}", spare, f"arepo note-merge {spare} {into} --who \"Andy\" --why {sight.quoted(why)}")
         carried = [r[0] for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? AND target_id != ?", (spare, into))]
-        res = update_note(con, spare, who=who, why=why, status="merged", add_links=[into], commit=False, _merged_into=into)
+        res = update_note(con, spare, who=who, why=why, status="merged", add_links=[into], commit=False, _merged_into=into, ticked=True)
         moved = _add_links(con, into, [t for t in carried if t != into], who)
         if moved:
             audit(con, who, "note-link", into, {"targets": moved, "carried_from": spare})
@@ -279,16 +290,18 @@ def open_note(con: sqlite3.Connection, note_id: str, history: bool = False) -> d
         out["settled_as"] = settled
     if n["status"] == "merged":
         out["note"] = f"Merged into {n['merged_into']}: read that one."
+    out["label"] = label_of(con, note_id)
     meta = ("version", "changed_at", "changed_by", "why", "status")
     out["versions"] = [({k: v[k] for k in v.keys() if k != "note_id"} if history else {k: v[k] for k in meta})
                        for v in con.execute("SELECT * FROM note_versions WHERE note_id = ? ORDER BY version", (note_id,))]
     return out
 
 
-def list_notes(con: sqlite3.Connection, kind=None, status="live", limit: int = 100, offset: int = 0, front=None) -> dict:
-    """status: 'live' (open or working, the default), 'all', or one status. front: only notes hung on that front."""
+def list_notes(con: sqlite3.Connection, kind=None, status="all", limit: int = 100, offset: int = 0, front=None) -> dict:
+    """status: 'all' (the default: nothing is left out), 'live' (open or working), or one status. front: only notes hung on
+    that front. Each note carries its label: the old record's own words, for anything moved in."""
     kind = kind.strip().lower() if kind else None
-    status = (status or "live").strip().lower()
+    status = (status or "all").strip().lower()
     _check_words(kind, None if status in ("live", "all") else status)
     sql = "SELECT note_id, kind, status, title, next_move, version, changed_at, changed_by FROM notes WHERE 1=1"
     args = []
@@ -303,10 +316,11 @@ def list_notes(con: sqlite3.Connection, kind=None, status="live", limit: int = 1
     total = con.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
     sql += " ORDER BY changed_at DESC, CAST(substr(note_id, 2) AS INTEGER) LIMIT ? OFFSET ?"
     args += [max(1, min(int(limit), 500)), max(0, int(offset))]
-    rows = [{k: r[k] for k in r.keys()} for r in con.execute(sql, args)]
+    rows = with_labels(con, [{k: r[k] for k in r.keys()} for r in con.execute(sql, args)], "note_id")
     return {"total": total, "offset": offset, "status_shown": status, "notes": rows,
-            "note": "Working notes: thinking, not facts. Most recently changed first. Titles only; open one to read it. "
-                    "'live' means open or working; parked, dead-end, done, in-record and merged notes are kept and searchable (status='all')."}
+            "note": "Working notes: thinking, not facts. Most recently changed first. Titles only; open one to read it. Every note "
+                    "unless a status was asked for. Where a note has a label, that is the old record's own words for where it stands "
+                    "(REJECTED, SUPERSEDED ...): show Andy the label, not Arepo's status."}
 
 
 # ---------------------------------------------------------------------------------------------- settled statements
@@ -335,7 +349,7 @@ def settle(con: sqlite3.Connection, note_id: str, *, who: str, given_by=None, te
     row = con.execute("SELECT * FROM statements WHERE statement_id = ?", (sid,)).fetchone()
     audit(con, who, "settle", sid, {"from_note": note_id, "from_version": n["version"], "given_by": gb, "replaces": replaces,
                                     "sha256": statement_sha(words, gb), "stamp": statement_stamp(row)})
-    update_note(con, note_id, who=who, why=f"settled as {sid}", status="in record", add_links=[sid], commit=False)
+    update_note(con, note_id, who=who, why=f"settled as {sid}", status="in record", add_links=[sid], commit=False, ticked=True)
     return sid
 
 
@@ -573,7 +587,9 @@ def notes_from_legacy(con: sqlite3.Connection, *, who: str, sections=None, dry_r
                 nid = add_note(con, kind=kind_here, title=title, body=p["body"], who=who, status=status,
                                came_from=f"the old timeline, BUILD{build}: {label}, line {line_no}",
                                why=why, legacy_ref=f"{r['source_file']} line {line_no}",
-                               next_move=column(p, "what changes"), commit=False, log=False)
+                               next_move=column(p, "what changes"), commit=False, log=False,
+                               label=column(p, "status") if kind_here == "theory" else None,
+                               label_came_from="its Status cell in the old theory bank")
                 row = con.execute("SELECT * FROM notes WHERE note_id = ?", (nid,)).fetchone()
                 hashes[nid], stamps[nid] = row_sha(row), row_stamp(row)
             con.execute("UPDATE legacy_sections SET converted_to = 'notes' WHERE section_id = ?", (r["section_id"],))

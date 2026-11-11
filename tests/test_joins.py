@@ -27,7 +27,7 @@ def test_a_version_7_record_comes_up_to_8_with_every_fingerprint_still_holding(s
     _tick(con, proposals.propose_clock(con, label="A made-up reply", due_date="2027-01-20", sources=["C1"], proposed_by="m")["proposal_id"])
     con.close()
     old = make_old_db(db, str(tmp_path / "v7.db"), "7")
-    assert "up to version 8" in migrate(old, who="test")
+    assert "up to version 9" in migrate(old, who="test")
     con = connect(old)
     text, blocking, _ = run_check(con)
     assert blocking == 0, text                                     # nothing made before schema 8 reads as altered
@@ -174,7 +174,7 @@ def test_rulings_and_decisions_owed_are_versioned_lanes_the_check_covers(sample_
     assert (r1, q1) == ("RU1", "Q1")
     joins.update_ruling(con, r1, who="Andy", why="made up: his word in chat", status="in force")
     r2 = joins.add_ruling(con, title="Offer after the hearing", words="Made up: replaced.", who="Andy")["ruling_id"]
-    joins.update_ruling(con, r1, who="Andy", why="made up: replaced by RU2", superseded_by=r2)
+    joins.update_ruling(con, r1, who="Andy", why="made up: replaced by RU2", superseded_by=r2, ticked=True)
     assert joins.open_ruling(con, r1)["status"] == "superseded" and len(joins.open_ruling(con, r1)["versions"]) == 3
     with pytest.raises(ArepoError, match="his words"):
         joins.update_decision(con, q1, who="Hermes", why="w", status="answered")

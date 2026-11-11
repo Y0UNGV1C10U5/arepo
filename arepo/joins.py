@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import sqlite3
 
-from . import lanes
+from . import lanes, sight
 from .db import ArepoError, audit, begin_write, next_id, now
 
 RULING_STATUSES = ("in force", "superseded", "waiting on Andy")
@@ -67,16 +67,20 @@ def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, sta
 
 
 def update_ruling(con: sqlite3.Connection, ruling_id: str, *, who: str, why: str, title=None, words=None, ruled_on=None, source=None,
-                  status=None, superseded_by=None, add_fronts=None) -> dict:
+                  status=None, superseded_by=None, add_fronts=None, ticked: bool = False) -> dict:
     who, why = lanes.who_why(who, why, "changing the ruling")
     if status is not None and status not in RULING_STATUSES:
         raise ArepoError(f"A ruling's status is one of: {', '.join(RULING_STATUSES)}.")
     begin_write(con)
     try:
-        lanes.must_get(con, lanes.RULING, ruling_id, RULING_LOOKS)
+        old = lanes.must_get(con, lanes.RULING, ruling_id, RULING_LOOKS)
         if superseded_by:
             lanes.must_get(con, lanes.RULING, superseded_by, RULING_LOOKS)
             status = status or "superseded"
+        if status == "superseded" and old["status"] != "superseded" and not ticked:
+            sight.refuse("Marking it superseded", ruling_id, f"arepo ruling-edit {ruling_id} --status superseded"
+                         + (f" --superseded-by {superseded_by.strip()}" if (superseded_by or "").strip() else "")
+                         + f" --who \"Andy\" --why {sight.quoted(why)}")
         v = lanes.update(con, lanes.RULING, ruling_id, {"title": _clean(title), "words": (words or "").strip() or None,
                                                         "ruled_on": _clean(ruled_on), "source": _clean(source), "status": status,
                                                         "superseded_by": _clean(superseded_by)}, who=who, why=why)
@@ -131,7 +135,7 @@ def add_decision(con: sqlite3.Connection, *, question: str, who: str, blocks=Non
 
 
 def update_decision(con: sqlite3.Connection, decision_id: str, *, who: str, why: str, question=None, blocks=None, status=None,
-                    answer=None, asked_on=None, add_fronts=None) -> dict:
+                    answer=None, asked_on=None, add_fronts=None, ticked: bool = False) -> dict:
     who, why = lanes.who_why(who, why, "changing the decision owed")
     if status is not None and status not in DECISION_STATUSES:
         raise ArepoError(f"A decision owed's status is one of: {', '.join(DECISION_STATUSES)}.")
@@ -143,7 +147,9 @@ def update_decision(con: sqlite3.Connection, decision_id: str, *, who: str, why:
             raise ArepoError("An answered decision carries Andy's answer, in his words.")
     begin_write(con)
     try:
-        lanes.must_get(con, lanes.DECISION, decision_id, DECISION_LOOKS)
+        old = lanes.must_get(con, lanes.DECISION, decision_id, DECISION_LOOKS)
+        if status == "dropped" and old["status"] != "dropped" and not ticked:
+            sight.refuse("Dropping it", decision_id, f"arepo decision-edit {decision_id} --status dropped --who \"Andy\" --why {sight.quoted(why)}")
         v = lanes.update(con, lanes.DECISION, decision_id, {"question": (question or "").strip() or None, "blocks": _clean(blocks),
                                                             "status": status, "answer": (answer or "").strip() or None,
                                                             "asked_on": _clean(asked_on)}, who=who, why=why)

@@ -15,6 +15,11 @@ def make_old_db(src_db: str, dst_db: str, version: str) -> str:
     with open(os.path.join(FIXTURES, f"schema_v{version}.sql"), encoding="utf-8") as f:
         con.executescript(f.read())
     con.execute("ATTACH DATABASE ? AS src", (src_db,))
+    # Every row is copied as it stands, version rows included, so the triggers that would write a version row for each copied
+    # item (or refuse the copy) are set aside while copying and put back exactly as they were.
+    triggers = list(con.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'trigger'"))
+    for name, _ in triggers:
+        con.execute(f"DROP TRIGGER main.{name}")
     tables = [r[0] for r in con.execute("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
                                         "AND name NOT LIKE 'search_index%'")]
     for t in tables:
@@ -22,6 +27,8 @@ def make_old_db(src_db: str, dst_db: str, version: str) -> str:
         cols = [r[1] for r in con.execute(f"PRAGMA main.table_info({t})") if r[1] in have]
         con.execute(f"INSERT INTO main.{t}({', '.join(cols)}) SELECT {', '.join(cols)} FROM src.{t}")
     con.execute("INSERT INTO main.search_index(kind, object_id, title, text) SELECT kind, object_id, title, text FROM src.search_index")
+    for _, sql in triggers:
+        con.execute(sql)
     con.execute("UPDATE main.meta SET value = ? WHERE key = 'schema_version'", (version,))
     con.commit()
     con.execute("DETACH DATABASE src")

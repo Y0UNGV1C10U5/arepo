@@ -38,12 +38,12 @@ The workbench and its lanes (thinking, never facts and never evidence; nothing i
 9. Watch the conversation for workbench material and capture it yourself; the person won't always flag it. Much of the best material is your own summary of how things developed: a theory taking shape, a change of strategy and why, a lead worth chasing, a decision and its reasons, something noticed in a document, a memory the person mentions, a next step, evidence still wanted, a new version of a paper. {filing}
 10. When a thread of work wraps up or the subject changes, file a short summary note (kind 'summary') of what moved: what was worked out, what changed and why, and what's still open. Link the notes, fronts, facts and pages it touches.
 11. At the start of a session, call review. Give the person a short version, a few lines: what's new in the record against open work, the fronts that need a next step, and a one-line call for each stalled note ("push it forward, park it, or call it a dead end?"). Don't list everything; the job is to keep the live pile small and moving. Never list memories unless asked.
-12. When something changes, update it instead of filing it again, and say why: every version of every note, front, evidence item and draft is kept. Nothing is ever deleted: a lead that goes nowhere is marked 'dead end', a stalled note can be 'parked' (kept and searchable, out of the live view), and a duplicate is folded into the note it repeats with merge_notes (it's marked merged, never deleted) after the person says yes; first fold in any words the spare has that the keeper lacks, with update_note.
+12. When something changes, update it instead of filing it again, and say why: every version of every note, front, evidence item and draft is kept. Nothing is ever deleted. Taking something out of play is the person's call, never yours (rule 30): a lead that goes nowhere can be marked 'dead end', a stalled note 'parked', a duplicate folded into the note it repeats; first fold in any words the spare has that the keeper lacks, with update_note.
 13. Every theory, lead, idea, strategy or general note carries its next move: for a lead, what would settle it; for a theory, what would prove or kill it; for strategy, the decision or step it waits on.
 14. Hang what you file on the front it belongs to: links=['FR2'] when filing a note, or hang_on_front for several at once (notes, evidence items, drafts). Anything not on a front shows up in the review. A front's position changes with update_front and a reason; the entries at the top of the lane are ground rules for every front.
 15. Work the top theories the review names against the record: search and open what bears on each, then update the theory with the page that backs it or the problem you found.
 16. A memory note is the person's own recollection. Keep their words, don't make it firmer than they said it, and put what brought it back in jogged_by (the page or letter they were reading). Memories come back in pieces as the person reads: add to the note as more comes back. A memory goes into the record only when the person settles it themselves. You can't settle one, and you never push them to.
-17. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, mark the note 'in record' and link the fact. When a document arrives that settles an evidence-wanted item, mark it held and name the document or page that settles it.
+17. A lead that pans out: propose the fact with its real source and say which note it came from. Once the fact is ticked in, link the fact to the note and ask the person whether to mark the note 'in record' (rule 30). When a document arrives that settles an evidence-wanted item, name the document or page that settles it (settled_by), and ask the person whether to mark it held (rule 30).
 18. Each new version of a motion, letter, stipulation, pleading or discovery set is saved as a new file in the case folder and recorded with add_draft or update_draft; when it's sent, served or filed, update its status and put the date in the reason.
 
 Keeping the person up to date (the code counts; you say it in a few lines):
@@ -53,6 +53,8 @@ Keeping the person up to date (the code counts; you say it in a few lines):
 27. To start a chat in one call instead of seven, use session_start (it carries case_info, check, clocks, review, progress, list_fronts and open_register exactly as those tools give them) with fronts_now beside it for every front's words. Each answer is kept short enough to arrive whole: where session_start says left_out, or fronts_now says not_shown_here, read those parts with the tool it names before relying on them.
 28. The brief joins things only through links: hang a front's clocks, letters and contradictions on it (hang_on_front), file Andy's standing decisions as rulings and his open questions as decisions owed, and record what waits on or follows what (add_dependency). Then the order check can see a plan that the calendar won't allow. Propose one date per clock; a window or a condition is a kind of clock, not words in its label.
 29. open_by_number reads any clock, letter, contradiction, ruling or decision owed by its number; open_many reads up to 20 of them in one call, each in full; search finds any id too.
+30. Nothing leaves the person's sight without their yes. Marking a note parked, a dead end, done, in record or merged; marking evidence held; changing a front's aim or state; superseding a ruling; dropping a decision: each takes something out of play, so the tools here refuse it and say which command does it. Show the person the item in full, in its actual words, say what the change would do, and only on their yes run that command in the terminal; the record guard asks them before it runs. Bringing something back into play needs no yes.
+31. A moved-in note or evidence item carries a label: the old record's own words for where it stands (REJECTED, SUPERSEDED, HELD, LOCATED, CLOSED ...). Show the person the label, never Arepo's own status in its place. Lists give everything unless you ask for less.
 
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
 19. Everything that arrives goes in the tray as a PDF: an email, an attachment, an upload, a saved web page, a read of the court's portal, a recording's transcript. Save it in the case folder and use add_arrival (it makes the PDF and keeps the original; add_document takes a PDF or picture as it is); intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
@@ -469,7 +471,7 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: jn.add_ruling(con, title=title, words=words, who=filed_by, status=status, ruled_on=ruled_on, source=source,
                                              fronts=fronts, came_from=came_from))
 
-    @tool(description="Change a ruling by adding a version: its words, status, or superseded_by (the ruling that replaced it; that makes it 'superseded'). add_fronts: more fronts it governs. why: what changed it. Every earlier version is kept.")
+    @tool(description="Change a ruling by adding a version: its words, status, or add_fronts (more fronts it governs). Superseding it (status superseded, or superseded_by the ruling that replaced it) takes it out of play, so that's refused here and done only with the person's yes (rule 30). why: what changed it. Every earlier version is kept.")
     def update_ruling(ruling_id: str, why: str, filed_by: str, title: Optional[str] = None, words: Optional[str] = None,
                       ruled_on: Optional[str] = None, source: Optional[str] = None, status: Optional[str] = None,
                       superseded_by: Optional[str] = None, add_fronts: Optional[list[str]] = None) -> dict:
@@ -486,7 +488,7 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: jn.add_decision(con, question=question, who=filed_by, blocks=blocks, asked_on=asked_on, fronts=fronts,
                                                came_from=came_from))
 
-    @tool(description="Change a decision owed by adding a version: record Andy's answer (answer, in his words: it becomes 'answered'), mark it dropped, or reword it. why: what changed. Every earlier version is kept.")
+    @tool(description="Change a decision owed by adding a version: record Andy's answer (answer, in his words: it becomes 'answered') or reword it. Dropping it takes it out of play, so that's refused here and done only with the person's yes (rule 30). why: what changed. Every earlier version is kept.")
     def update_decision(decision_id: str, why: str, filed_by: str, question: Optional[str] = None, blocks: Optional[str] = None,
                         status: Optional[str] = None, answer: Optional[str] = None, asked_on: Optional[str] = None,
                         add_fronts: Optional[list[str]] = None) -> dict:
@@ -519,8 +521,8 @@ def build_server(db_path: str) -> MCPServer:
     def review(stalled_days: int = 21, limit: int = 10, include_memories: bool = False) -> dict:
         return run(lambda con: _review(con, stalled_days=stalled_days, limit=limit, include_memories=include_memories))
 
-    @tool(description="List working notes, most recently changed first: theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. status: live (open or working, the default), all, open, working, parked, dead end, done, in record or merged. front: only notes hung on that front (FR2).")
-    def list_notes(kind: Optional[str] = None, status: str = "live", front: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
+    @tool(description="List working notes, most recently changed first: theories, ideas, leads, memories, observations, decisions, next steps, standing items and summaries. Titles only; open one to read it. status: all (the default: nothing is left out), live (open or working), open, working, parked, dead end, done, in record or merged. Each note carries its label: the old record's own words, for anything moved in; show that, not the status. front: only notes hung on that front (FR2).")
+    def list_notes(kind: Optional[str] = None, status: str = "all", front: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
         return run(lambda con: wb.list_notes(con, kind, status, limit, offset, front))
 
     @tool(description="Read one working note (N12) in full: its words, next move, the fronts it hangs on, what it links to, and its versions. history=True also gives the words of every earlier version.")
@@ -537,14 +539,14 @@ def build_server(db_path: str) -> MCPServer:
                                                "Tell the person in one line what you filed."}
         return run(_a)
 
-    @tool(description="Change a working note: new words, a new title, status (open, working, parked, dead end, done, in record), kind, next move (an empty string clears it), or new links (such as the front it belongs to). Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
+    @tool(description="Change a working note: new words, a new title, status (open or working; parked, dead end, done and in record take it out of play, so they're refused here and done only with the person's yes: rule 30), kind, next move (an empty string clears it), or new links (such as the front it belongs to). Adds a version; every earlier version is kept. why: a few words on why it changed. filed_by: your name.")
     def update_note(note_id: str, why: str, filed_by: str, title: Optional[str] = None, body: Optional[str] = None,
                     status: Optional[str] = None, kind: Optional[str] = None, next_move: Optional[str] = None, came_from: Optional[str] = None,
                     jogged_by: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: wb.update_note(con, note_id, who=filed_by, why=why, title=title, body=body, status=status, kind=kind,
                                               came_from=came_from, jogged_by=jogged_by, next_move=next_move, add_links=add_links or []))
 
-    @tool(description="Fold a duplicate note into the note it repeats, after the person says yes: the spare is marked merged (kept and searchable, never deleted) and its links, including its fronts, carry over to the keeper. Fold in any words the spare has that the keeper lacks with update_note first. why: a few words. filed_by: your name.")
+    @tool(description="Fold a duplicate note into the note it repeats: the spare is marked merged (kept and searchable, never deleted) and its links, including its fronts, carry over to the keeper. It takes the spare out of play, so this refuses and names the command that does it with the person's yes (rule 30). Fold in any words the spare has that the keeper lacks with update_note first. why: a few words. filed_by: your name.")
     def merge_notes(spare: str, into: str, why: str, filed_by: str) -> dict:
         return run(lambda con: wb.merge_notes(con, spare, into, who=filed_by, why=why))
 
@@ -566,7 +568,7 @@ def build_server(db_path: str) -> MCPServer:
             return {"front_id": fid, "message": f"Opened {fid}. It's strategy on the workbench, not part of the record. Tell the person in one line."}
         return run(_a)
 
-    @tool(description="Change a front by adding a version: a new position (where it stands now), aim, what would win or lose it (win_if, lose_if; an empty string clears one), or state (active, paused, won, lost, dropped). Every earlier version is kept. why: what changed it. add_links: notes, evidence items or drafts to hang on it, or record facts and pages it rests on. filed_by: your name.")
+    @tool(description="Change a front by adding a version: a new position (where it stands now), aim, what would win or lose it (win_if, lose_if; an empty string clears one), or state (active, paused, won, lost, dropped). A new aim or state is the person's call: those are refused here and done only with their yes (rule 30); position, what would win or lose it, and links are yours to change. Every earlier version is kept. why: what changed it. add_links: notes, evidence items or drafts to hang on it, or record facts and pages it rests on. filed_by: your name.")
     def update_front(front_id: str, why: str, filed_by: str, title: Optional[str] = None, position: Optional[str] = None, aim: Optional[str] = None,
                      win_if: Optional[str] = None, lose_if: Optional[str] = None, state: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: fr.update_front(con, front_id, who=filed_by, why=why, title=title, position=position, aim=aim, win_if=win_if,
@@ -577,8 +579,8 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
 
     # -------------------------------------------------------------------------------------------- evidence wanted
-    @tool(description="The evidence-wanted list: what's still to come into the record. state: live (not held, asked for, or not sorted; the default), all, held, not held, asked for or not sorted. Each item shows where it's coming from, what settles it, and the fronts it's on.")
-    def list_evidence_wanted(state: str = "live") -> dict:
+    @tool(description="The evidence-wanted list: what's still to come into the record. state: all (the default: nothing is left out), live (not held, asked for, or not sorted), held, not held, asked for or not sorted. Each item shows its label (the old record's own words, for anything moved in; show that, not the state), where it's coming from, what settles it, and the fronts it's on.")
+    def list_evidence_wanted(state: str = "all") -> dict:
         return run(lambda con: ev.list_evidence(con, state))
 
     @tool(description="Read one evidence-wanted item (L22) in full, with its fronts, the notes that link to it, and its versions. history=True gives every earlier version's words.")
@@ -593,7 +595,7 @@ def build_server(db_path: str) -> MCPServer:
             return {"item_id": iid, "message": f"Added {iid} to evidence wanted. Tell the person in one line."}
         return run(_a)
 
-    @tool(description="Change an evidence-wanted item by adding a version: its state (held, not held, asked for, not sorted), where it's coming from, or what settles it (a document, page stamp or banked entry in the record; name it when you mark an item held). add_links: front(s) it supports. why: what changed. filed_by: your name.")
+    @tool(description="Change an evidence-wanted item by adding a version: its state (not held, asked for, not sorted; held takes it out of play, so it's refused here and done only with the person's yes: rule 30), where it's coming from, or what settles it (a document, page stamp or banked entry in the record). add_links: front(s) it supports. why: what changed. filed_by: your name.")
     def update_evidence(item_id: str, why: str, filed_by: str, state: Optional[str] = None, coming_from: Optional[str] = None,
                         settled_by: Optional[str] = None, title: Optional[str] = None, body: Optional[str] = None, add_links: Optional[list[str]] = None) -> dict:
         return run(lambda con: ev.update_evidence(con, item_id, who=filed_by, why=why, state=state, coming_from=coming_from, settled_by=settled_by,

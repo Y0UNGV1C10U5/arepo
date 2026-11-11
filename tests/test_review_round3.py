@@ -289,11 +289,15 @@ def test_the_ledger_is_read_from_its_status_words_and_keeps_its_numbers(lanes_db
     move_in(con, who="Andy")
     items = {r["item_id"]: r for r in con.execute("SELECT * FROM evidence_wanted")}
     assert items["L1"]["title"] == "The lease"                        # the ledger's own numbers are never taken or moved
+    # No status column: a word like LOCATED or HELD doesn't make an item held; it stays in play with the row's words as its label.
     assert {k: items[k]["state"] for k in ("L1", "L2", "L3", "L4", "L5", "L6–L8")} == {
-        "L1": "not held", "L2": "not held", "L3": "not held", "L4": "not sorted", "L5": "held", "L6–L8": "not sorted"}
+        "L1": "not held", "L2": "not held", "L3": "not held", "L4": "not sorted", "L5": "not sorted", "L6–L8": "not sorted"}
+    labels = dict(con.execute("SELECT object_id, words FROM labels"))
+    assert {k: labels.get(k) for k in ("L1", "L2", "L3", "L4", "L5", "L6–L8")} == {
+        "L1": "NOT-HELD", "L2": "NOT YET HELD", "L3": "NO LONGER HELD", "L4": None, "L5": "LOCATED", "L6–L8": None}
     assert items["L2"]["title"] == "The invoice \\| the receipt" and items["L2"]["coming_from"] == "NOT YET HELD"
     assert items["L10"]["title"].startswith("A second row") and "L1" in items["L10"]["why"]
-    assert items["L11"]["title"].startswith("A row with no number") and items["L11"]["state"] == "held"
+    assert items["L11"]["title"].startswith("A row with no number") and items["L11"]["state"] == "not sorted" and labels["L11"] == "HELD"
     assert ev.add_evidence(con, title="Later", who="Andy") == "L12"
     assert run_check(con)[1] == 0
 

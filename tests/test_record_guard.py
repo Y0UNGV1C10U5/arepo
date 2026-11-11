@@ -100,6 +100,20 @@ def test_a_tick_asks_first_one_exact_command_at_a_time(world):
     assert action(a) == "approve"
 
 
+def test_taking_something_out_of_play_asks_first(world):
+    """Andy's rule: nothing leaves his sight without his yes. The plug refuses these; the command line asks him first."""
+    ask = world["ask"]
+    for cmd in ('arepo note-edit N12 --status "dead end" --who Andy --why "x"', "arepo note-merge N40 N12 --who Andy --why dup",
+                'arepo evidence-edit L10 --state held --who Andy --why "x"', 'arepo front-edit FR2 --state paused --who Andy --why "x"',
+                "arepo ruling-edit RU2 --status superseded --who Andy --why x", "arepo decision-edit Q3 --status dropped --who Andy --why x"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "can take something out of play" in a["message"] and "in its actual words" in a["message"], cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block", cmd
+    for cmd in ("arepo labels-from-legacy --who Andy", "arepo carry-signoffs --who Andy"):
+        assert action(ask("terminal", {"command": cmd})) == "approve", cmd
+
+
 def test_a_tick_is_refused_when_nobody_would_be_asked(world):
     ask = world["ask"]
     assert action(ask("terminal", {"command": "arepo accept P1"}, env={"HERMES_YOLO_MODE": "1"})) == "block"

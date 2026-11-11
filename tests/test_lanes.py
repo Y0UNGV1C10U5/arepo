@@ -68,9 +68,15 @@ def test_move_in_brings_every_section_across_word_for_word(lanes_db):
 
     # Held vs not held: one item per row, the row's own number kept, the state read only from plain status words.
     items = {r["item_id"]: r for r in con.execute("SELECT * FROM evidence_wanted")}
-    assert {k: v["state"] for k, v in items.items()} == {"L1": "held", "L2": "not held", "L3": "held", "L4–L5": "not sorted",
+    # The ledger has no status column, so the move never marks an item held on a word it finds (Andy, 11 November 2026): L1 says
+    # HELD and L3 LOCATED, and both stay in play; each row's own words are its label.
+    assert {k: v["state"] for k, v in items.items()} == {"L1": "not sorted", "L2": "not held", "L3": "not sorted", "L4–L5": "not sorted",
                                                          "L6": "not sorted", "LN1": "standing"}
-    assert items["L3"]["why"].endswith("because the row says LOCATED")            # the struck-through NOT HELD doesn't count
+    assert "its row says LOCATED, but the old ledger has no status column" in items["L3"]["why"]   # the struck-through NOT HELD doesn't count
+    labels = dict(con.execute("SELECT object_id, words FROM labels"))
+    assert {k: labels.get(k) for k in items} == {"L1": "HELD", "L2": "NOT HELD", "L3": "LOCATED", "L4–L5": None, "L6": "NOT HELD · HELD", "LN1": None}
+    assert {t["T1"]["note_id"]: "ADOPTED 4D.2", t["T2"]["note_id"]: "REJECTED 1/3", t["T3"]["note_id"]: "SUPERSEDED by T1",
+            t["T4"]["note_id"]: "HELD"} == {t[k]["note_id"]: labels[t[k]["note_id"]] for k in ("T1", "T2", "T3", "T4")}
     assert "says both NOT HELD and HELD" in items["L6"]["why"]
     assert items["L2"]["coming_from"] == "NOT HELD — ask the plumber" and items["L2"]["body"].startswith("L: L2\nItem: The plumber's invoice")
     assert items["LN1"]["body"] == "## PART 5 — HELD vs NOT-HELD LEDGER\nWork product held (registered, not transcribed): a case brief."
@@ -98,11 +104,11 @@ def test_a_front_keeps_every_version_and_shows_what_hangs_off_it(lanes_db):
     con = connect(lanes_db)
     move_in(con, who="Andy")
     res = fr.update_front(con, "FR1", who="Andy", why="the plumber's report came in", position="The plumber's report backs the leak.",
-                          aim="Get the hot water fixed and on the record", win_if="A repair order", lose_if="No proof of notice")
+                          aim="Get the hot water fixed and on the record", win_if="A repair order", lose_if="No proof of notice", ticked=True)
     assert res["version"] == 2
     fr.update_front(con, "FR1", who="Andy", why="dropped the loser line for now", lose_if="")
     assert record.open_any(con, "FR1")["lose_if"] is None
-    fr.update_front(con, "FR2", who="Andy", why="parked until the calendar arrives", state="paused")
+    fr.update_front(con, "FR2", who="Andy", why="parked until the calendar arrives", state="paused", ticked=True)
     with pytest.raises(ArepoError, match="no state"):
         fr.update_front(con, "FR3", who="Andy", why="x", state="won")
     with pytest.raises(ArepoError, match="Nothing to change"):
@@ -152,10 +158,10 @@ def test_evidence_items_track_their_state_and_what_settles_them(lanes_db):
     assert iid == "L7"                                   # after every number the old ledger used; 'L4–L5' doesn't confuse it
     with pytest.raises(ArepoError, match="not in the record|is a working note"):
         ev.update_evidence(con, "L2", who="Andy", why="arrived", state="held", settled_by="N1")
-    res = ev.update_evidence(con, "L2", who="Andy", why="the plumber emailed it", state="held", settled_by="SMP000004")
+    res = ev.update_evidence(con, "L2", who="Andy", why="the plumber emailed it", state="held", settled_by="SMP000004", ticked=True)
     assert res["state"] == "held" and "settled by SMP000004" in res["message"]
-    assert "isn't recorded yet" in ev.update_evidence(con, "L4–L5", who="Andy", why="sorted", state="held")["message"]
-    live = {e["item_id"] for e in ev.list_evidence(con)["items"]}
+    assert "isn't recorded yet" in ev.update_evidence(con, "L4–L5", who="Andy", why="sorted", state="held", ticked=True)["message"]
+    live = {e["item_id"] for e in ev.list_evidence(con, "live")["items"]}
     assert "L2" not in live and {"L6", iid} <= live
     e = ev.open_evidence(con, iid, history=True)
     assert e["on_fronts"] == ["FR1"] and e["state"] == "asked for" and e["versions"][0]["coming_from"] == "Set Three, request 4"
@@ -274,7 +280,7 @@ def test_a_duplicate_note_is_folded_in_never_deleted(lanes_db):
     b = wb.add_note(con, kind="lead", title="Plumber invoice", body="Get the invoice from the plumber.", who="Hermes", links=["L2"])
     with pytest.raises(ArepoError, match="merge_notes"):
         wb.update_note(con, a, who="Andy", why="dup", status="merged")
-    res = wb.merge_notes(con, a, b, who="Andy", why="same lead twice")
+    res = wb.merge_notes(con, a, b, who="Andy", why="same lead twice", ticked=True)
     assert set(res["links_carried"]) == {"FR1", "C1"}
     spare = wb.open_note(con, a)
     assert spare["status"] == "merged" and spare["merged_into"] == b and "Merged into" in spare["note"]
@@ -284,7 +290,7 @@ def test_a_duplicate_note_is_folded_in_never_deleted(lanes_db):
     c = wb.add_note(con, kind="lead", title="Third", body="Another.", who="Andy")
     with pytest.raises(ArepoError, match="itself merged"):
         wb.merge_notes(con, c, a, who="Andy", why="x")
-    assert a not in {n["note_id"] for n in wb.list_notes(con)["notes"]} and a in {n["note_id"] for n in wb.list_notes(con, status="all")["notes"]}
+    assert a not in {n["note_id"] for n in wb.list_notes(con, status="live")["notes"]} and a in {n["note_id"] for n in wb.list_notes(con)["notes"]}
     assert _blocking(con) == 0
 
 
@@ -323,7 +329,9 @@ def test_the_plug_keeps_the_lanes(lanes_db):
     assert [f["label"] for f in _call(srv, "open_draft", draft_id=did)["result"]["files"]] == ["v1", "v2"]
     assert _call(srv, "list_drafts", front="FR6")["result"]["drafts"][0]["draft_id"] == did
     dup = _call(srv, "add_note", kind="lead", title="Boiler question", body="Ask about the old boiler.", filed_by="Hermes")["result"]["note_id"]
-    assert _call(srv, "merge_notes", spare=dup, into=n, why="same lead", filed_by="Hermes")["result"]["into"] == n
+    refused = _call(srv, "merge_notes", spare=dup, into=n, why="same lead", filed_by="Hermes")["error"]   # the plug can't take it out of play
+    assert "nothing leaves his sight" in refused and f"arepo note-merge {dup} {n}" in refused
+    assert wb.merge_notes(connect(lanes_db), dup, n, who="Andy", why="same lead", ticked=True)["into"] == n   # the command line, on his yes
     r = _call(srv, "review")["result"]
     assert {f["front_id"] for f in r["fronts"]} == {"FR1", "FR2", "FR6"} and isinstance(r["memories"], str)
     assert run_check(connect(lanes_db))[1] == 0
@@ -374,7 +382,7 @@ def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sa
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(old)
-    assert "version 8" in migrate(old, who="test")
+    assert "version 9" in migrate(old, who="test")
     assert _same_as_fresh(old, tmp_path)
     con = connect(old)
     assert _blocking(con) == 0
@@ -388,7 +396,7 @@ def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sa
     con.rollback()
     wb.update_note(con, "N1", who="Andy", why="a next move", next_move="Ask the plumber")
     wb.add_note(con, kind="lead", title="Spare", body="Words.", who="Andy")
-    wb.merge_notes(con, "N3", "N1", who="Andy", why="duplicate")
+    wb.merge_notes(con, "N3", "N1", who="Andy", why="duplicate", ticked=True)
     fr.add_front(con, title="Repairs", position="Starting.", who="Andy")
     assert _blocking(con) == 0
     assert "Nothing to do" in migrate(old)
@@ -396,7 +404,7 @@ def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sa
 
 def test_a_version_3_database_like_sonics_is_brought_up_to_5_and_moved_in(lanes_db, tmp_path):
     old = make_old_db(lanes_db, str(tmp_path / "v3.db"), "3")
-    assert "version 8" in migrate(old, who="test")
+    assert "version 9" in migrate(old, who="test")
     assert _same_as_fresh(old, tmp_path)
     con = connect(old)
     assert _blocking(con) == 0

@@ -53,9 +53,9 @@ arepo confirm --db CASE.db --by-content [--dry-run] --who "Andy" # confirm the o
 arepo finish-intake --db CASE.db --batch "NAME"                  # finish moving a delivery's files into place after an interruption
 arepo search --db CASE.db "words to find"     # results are pointers, not reads
 arepo open --db CASE.db F0001                 # a fact; also S6.13 or P6.13.2 (banked text), C12, D4, K1, DOC0001, N12, ST3, or a page stamp
-arepo notes --db CASE.db [--kind theory] [--status live|all|parked ...] [--front FR2]   # the workbench (live notes by default)
+arepo notes --db CASE.db [--kind theory] [--status all|live|parked ...] [--front FR2]   # the workbench (everything by default, each with its label)
 arepo note-add --db CASE.db --kind lead --title "..." --body "..." --who "Andy" [--next-move "..."] [--jogged-by HILL000123] [--link FR2 --link C12]
-arepo note-edit --db CASE.db N12 --why "more came back" [--body "..."] [--next-move "..."] [--status "dead end"] --who "Andy"
+arepo note-edit --db CASE.db N12 --why "more came back" [--body "..."] [--next-move "..."] [--status "dead end"] --who "Andy"   # the plug can't take a note out of play: this can, after the person's yes
 arepo note-merge --db CASE.db N40 N12 --why "same lead twice" --who "Andy"   # fold a duplicate in; it's marked merged, never deleted
 arepo open --db CASE.db N12 --history         # a note (or front, evidence item, draft) with every earlier version
 arepo move-in --db CASE.db --who "Andy" [--dry-run]   # move the old next actions, standing items, theories, strategy and held vs not held in
@@ -64,9 +64,12 @@ arepo fronts --db CASE.db                     # the strategy lane
 arepo front-add --db CASE.db --title "Deposit" --position "..." [--aim ...] [--win-if ...] [--lose-if ...] [--top] --who "Andy"
 arepo front-edit --db CASE.db FR2 --why "..." [--position ...] [--aim ...] [--state paused] --who "Andy"
 arepo hang --db CASE.db FR2 N12 L22 DR3 HILL000123 --who "Andy"   # hang things on a front (pages and facts: what it rests on)
-arepo evidence --db CASE.db [--state live|all|held ...]          # evidence wanted
+arepo evidence --db CASE.db [--state all|live|held ...]          # evidence wanted (everything by default, each with its label)
 arepo evidence-add --db CASE.db --title "..." [--state "asked for"] [--coming-from "..."] [--link FR2] --who "Andy"
 arepo evidence-edit --db CASE.db L22 --why "arrived" --state held --settled-by HILL000123 --who "Andy"
+arepo ruling-edit --db CASE.db RU2 --why "..." [--status superseded --superseded-by RU5] [--words ...] --who "Andy"
+arepo decision-edit --db CASE.db Q3 --why "..." [--answer "..."] [--status dropped] --who "Andy"
+arepo labels-from-legacy --db CASE.db --who "Andy" [--dry-run]   # a record moved in before labels: each item gets its old words
 arepo drafts --db CASE.db [--status filed] [--front FR2]          # drafts and filings
 arepo draft-add --db CASE.db --title "..." --kind motion [--front FR1] [--file PATH --label v1] --who "Andy"
 arepo draft-file --db CASE.db DR3 --file PATH --label v2 [--status sent] --why "sent 10/22" --who "Andy"

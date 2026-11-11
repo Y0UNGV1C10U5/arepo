@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from . import lanes
+from . import lanes, sight
 from .db import ArepoError, audit, begin_write, get_meta
+from .labels import add_label, label_of, with_labels
 from .lanes import EVIDENCE, clean
 
 STATES = ("held", "not held", "asked for", "not sorted")
@@ -41,17 +42,46 @@ def legacy_state(text: str):
     return "not sorted", None
 
 
-def row_state(part: dict):
-    """legacy_state for one ledger row, read only from the cells that say where the item stands: a Status or Held column if
-    the table has one, otherwise every cell but the row's number and the Item column. What an item is ('Proof the account was
-    CLOSED') never decides whether it's held."""
+_STATUS_COLUMN = re.compile(r"\s*(?:status|held)\b", re.I)
+_ITEM_COLUMN = re.compile(r"\s*(?:item|what)\b", re.I)
+_ANY_WORD = re.compile(f"(?:{_NOT_HELD.pattern})|(?:{_HELD.pattern})")
+
+
+def has_status_column(part: dict) -> bool:
+    """Whether the row's table has a Status or Held column of its own. The old held vs not-held ledger has none."""
+    return any(_STATUS_COLUMN.match(h) for h in (part.get("by_column") or {}))
+
+
+def _status_text(part: dict) -> str:
+    """The cells that say where an item stands: a Status or Held column if the table has one, otherwise every cell but the
+    row's number and the Item column. What an item is ('Proof the account was CLOSED') never decides whether it's held."""
     cols = part.get("by_column") or {}
     if not cols:
-        return legacy_state(" | ".join(part.get("cells", [])[1:]))
-    status = [c for h, c in cols.items() if re.match(r"\s*(?:status|held)\b", h, re.I)]
+        return " | ".join(part.get("cells", [])[1:])
+    status = [c for h, c in cols.items() if _STATUS_COLUMN.match(h)]
     if status:
-        return legacy_state(" | ".join(status))
-    return legacy_state(" | ".join(c for h, c in list(cols.items())[1:] if not re.match(r"\s*(?:item|what)\b", h, re.I)))
+        return " | ".join(status)
+    return " | ".join(c for h, c in list(cols.items())[1:] if not _ITEM_COLUMN.match(h))
+
+
+def row_state(part: dict):
+    """legacy_state for one ledger row, read only from the cells that say where the item stands (_status_text)."""
+    return legacy_state(_status_text(part))
+
+
+def row_label(part: dict):
+    """The row's own status words, as the old ledger wrote them: its status column's words where the table has one; otherwise
+    each plain capitalised status word in the row (HELD, NOT HELD, LOCATED, CLOSED and the like), in the order written, struck
+    through ones left out. None when the row has none. This is the label a person reads (Andy: "keep the original labels")."""
+    cols = part.get("by_column") or {}
+    own = [c.strip() for h, c in cols.items() if _STATUS_COLUMN.match(h) and c.strip()]
+    if own:
+        return " | ".join(own)
+    words = []
+    for m in _ANY_WORD.finditer(_STRUCK.sub(" ", _status_text(part))):
+        if m.group(0) not in words:
+            words.append(m.group(0))
+    return " · ".join(words) or None
 
 
 _NUMBER = re.compile(r"^L(\d+)(?:\s*[–-]\s*L?(\d+))?$")
@@ -148,7 +178,7 @@ def _link(con, item_id, links, who) -> list:
 
 
 def update_evidence(con: sqlite3.Connection, item_id: str, *, who: str, why: str, title=None, body=None, state=None,
-                    coming_from=None, settled_by=None, add_links=(), commit: bool = True) -> dict:
+                    coming_from=None, settled_by=None, add_links=(), commit: bool = True, ticked: bool = False) -> dict:
     """Change an item by adding a version: its state, where it's coming from, or what settles it. Every version is kept."""
     who, why = lanes.who_why(who, why, "changing the item")
     state = state.strip().lower() if state else None
@@ -159,6 +189,9 @@ def update_evidence(con: sqlite3.Connection, item_id: str, *, who: str, why: str
         if state and e["kind"] != "item":
             raise ArepoError(f"{item_id} is a note at the top of the list, not an item; it has no state.")
         _check_settles(con, clean(settled_by))
+        if state == "held" and e["state"] != "held" and not ticked:
+            sight.refuse("Marking it held", item_id, f"arepo evidence-edit {item_id} --state held --who \"Andy\" --why {sight.quoted(why)}"
+                         + (f" --settled-by {settled_by.strip()}" if (settled_by or "").strip() else ""))
         changes = {"title": clean(title), "body": clean(body), "state": state, "coming_from": clean(coming_from), "settled_by": clean(settled_by)}
         version = lanes.update(con, EVIDENCE, item_id, changes, who=who, why=why)
         if version:
@@ -190,12 +223,14 @@ def open_evidence(con: sqlite3.Connection, item_id: str, history: bool = False) 
     out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
     out["notes_linking_here"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (item_id,))]
     out["versions"] = lanes.versions(con, EVIDENCE, item_id, history)
+    out["label"] = label_of(con, item_id)
     return out
 
 
-def list_evidence(con: sqlite3.Connection, state: str = "live") -> dict:
-    """state: 'live' (not held, asked for or not sorted; the default), 'all', or one state."""
-    state = (state or "live").strip().lower()
+def list_evidence(con: sqlite3.Connection, state: str = "all") -> dict:
+    """state: 'all' (the default: nothing is left out), 'live' (not held, asked for or not sorted), or one state. Each item
+    carries its label: the old record's own words, for anything moved in."""
+    state = (state or "all").strip().lower()
     if state not in ("live", "all"):
         _check_state(state)
     sql = "SELECT item_id, kind, state, title, coming_from, settled_by, version, changed_at FROM evidence_wanted WHERE 1=1"
@@ -204,13 +239,14 @@ def list_evidence(con: sqlite3.Connection, state: str = "live") -> dict:
         sql += " AND state IN ('not held','asked for','not sorted')"
     elif state != "all":
         sql += " AND state = ?"; args.append(state)
-    rows = [dict(r) for r in con.execute(sql + " ORDER BY kind = 'item', place", args)]
+    rows = with_labels(con, [dict(r) for r in con.execute(sql + " ORDER BY kind = 'item', place", args)], "item_id")
     for r in rows:
         r["on_fronts"] = [x[0] for x in con.execute("SELECT l.target_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id "
                                                     "WHERE l.from_id = ?", (r["item_id"],))]
     counts = {s: c for s, c in con.execute("SELECT state, count(*) FROM evidence_wanted WHERE kind = 'item' GROUP BY state")}
     return {"shown": state, "counts": counts, "items": rows,
-            "note": "Evidence still to come into the record. 'live' means not held, asked for, or not sorted yet. Open an item to read it."}
+            "note": "Evidence still to come into the record, every item unless a state was asked for. Where an item has a label, "
+                    "that is the old record's own words for where it stands: show Andy the label, not Arepo's state. Open an item to read it."}
 
 
 # --------------------------------------------------------------------------- moving the old held vs not-held ledger in
@@ -260,13 +296,19 @@ def evidence_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = F
                     iid = label
                     taken.add(iid)
             state, word = row_state(p)
+            # Without a status column, the move can't know an item is held: a word like LOCATED or CLOSED somewhere in the row
+            # doesn't say so. It stays in play, with the row's own words as its label (Andy: nothing leaves his sight without his yes).
+            guessed = state == "held" and not has_status_column(p)
+            if guessed:
+                state = "not sorted"
             item = column(p, "item", "what")
             plan.append({"id": iid, "why_new": why_new, "kind": "item", "title": _short(item or label or p["title"], 140), "body": p["body"],
-                         "state": state, "word": word, "coming_from": column(p, "route", "where", "how"), "line": line})
+                         "state": state, "word": word, "guessed": guessed, "coming_from": column(p, "route", "where", "how"), "line": line,
+                         "label": row_label(p), "own_column": has_status_column(p)})
             counts[state] = counts.get(state, 0) + 1
         else:
             plan.append({"id": None, "kind": "top of lane", "title": "Held vs not held: " + _short(p["body"], 80), "body": p["body"],
-                         "state": "standing", "word": None, "coming_from": None, "line": line})
+                         "state": "standing", "word": None, "coming_from": None, "line": line, "label": None})
     head = r["text"].split("\n", 1)[0].strip()
     first_note = next((p for p in plan if p["kind"] == "top of lane"), None)
     if first_note and head.startswith("#"):
@@ -290,13 +332,16 @@ def evidence_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = F
             p["id"] = f"LN{n_note}"
     begin_write(con)
     try:
-        hashes, stamps = {}, {}
+        hashes, stamps, labels = {}, {}, {}
         for k, p in enumerate(plan, start=1):
             iid = p["id"]
             why = "moved in word for word from the old held vs not-held ledger"
             if p.get("renumbered"):
                 why += f"; {p['renumbered']}"
-            if p["kind"] == "item":
+            if p["kind"] == "item" and p.get("guessed"):
+                why += (f"; its row says {p['word']}, but the old ledger has no status column, so it stays in play until Andy says"
+                        "; the row's own words are its label")
+            elif p["kind"] == "item":
                 why += f"; marked {p['state']} because the row says {p['word']}" if p["word"] else "; its words don't say plainly whether it's held, so it waits to be sorted"
             lanes.insert(con, EVIDENCE, iid, {"kind": p["kind"], "title": p["title"], "body": p["body"], "state": p["state"],
                                               "coming_from": p["coming_from"], "settled_by": None,
@@ -305,10 +350,13 @@ def evidence_from_legacy(con: sqlite3.Connection, *, who: str, dry_run: bool = F
             row = lanes.get(con, EVIDENCE, iid)
             _index(con, row)
             hashes[iid], stamps[iid] = lanes.version_sha(EVIDENCE, row), lanes.row_stamp(row)
+            if add_label(con, iid, p.get("label"), who=who, came_from="its status column in the old held vs not-held ledger" if p.get("own_column")
+                         else "the status words in its row of the old held vs not-held ledger, which has no status column"):
+                labels[iid] = p["label"]
         con.execute("UPDATE legacy_sections SET converted_to = 'evidence wanted' WHERE section_id = ?", (r["section_id"],))
         con.execute("DELETE FROM search_index WHERE kind = 'legacy' AND object_id = ?", (r["section_id"],))
         audit(con, who, "evidence-from-legacy", None, {"build": build, "section": r["section_id"], "states": counts, "sha256": hashes,
-                                                       "stamps": stamps})
+                                                       "stamps": stamps, "labels": labels})
         if commit:
             con.commit()
     except Exception:

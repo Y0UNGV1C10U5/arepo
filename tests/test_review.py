@@ -27,7 +27,7 @@ def test_the_review_goes_front_by_front(moved):
     assert set(f) == {"FR1", "FR2"} and r["top_of_lane"] == 3
     assert "no live next step" in f["FR1"]["flags"] and any(x.startswith("not written yet") for x in f["FR1"]["flags"])
     step = wb.add_note(con, kind="next step", title="Ask the plumber", body="By email.", who="Andy", links=["FR1"])
-    fr.update_front(con, "FR1", who="Andy", why="written up", aim="Fix the water", win_if="A repair order", lose_if="No notice proof")
+    fr.update_front(con, "FR1", who="Andy", why="written up", aim="Fix the water", win_if="A repair order", lose_if="No notice proof", ticked=True)
     f = {x["front_id"]: x for x in review(con)["fronts"]}
     assert f["FR1"]["flags"] == [] and f["FR1"]["live_next_steps"] == 1 and step in f["FR1"]["moved_recently"]
     later = review(con, as_of="2027-06-01T00:00:00+00:00")
@@ -45,7 +45,7 @@ def test_stalled_notes_come_as_a_one_line_call_and_memories_stay_off_the_list(mo
     assert old in stalled and mem not in stalled and "push it forward, park it, or call it a dead end" in r["stalled"]["call"]
     assert isinstance(r["memories"], str) and mem not in str(r)
     assert mem in {x["note_id"] for x in review(con, include_memories=True)["memories"]["items"]}
-    wb.update_note(con, old, who="Andy", why="parked until the summer", status="parked")
+    wb.update_note(con, old, who="Andy", why="parked until the summer", status="parked", ticked=True)
     assert old not in {x["note_id"] for x in review(con, as_of="2026-03-01T00:00:00+00:00")["stalled"]["items"]}
 
 
@@ -58,7 +58,8 @@ def test_notes_without_a_next_move_and_things_not_on_a_front_are_listed(moved):
     assert bare in {x["note_id"] for x in r["no_next_move"]["items"]} and obs not in {x["note_id"] for x in r["no_next_move"]["items"]}
     nf = r["not_on_a_front"]
     assert bare in {x["note_id"] for x in nf["notes"]["items"]} and obs not in {x["note_id"] for x in nf["notes"]["items"]}
-    assert {"L2", "L4–L5", "L6"} <= {x["item_id"] for x in nf["evidence_wanted"]["items"]} and "L1" not in {x["item_id"] for x in nf["evidence_wanted"]["items"]}
+    # L1's row says HELD, but the ledger has no status column, so it stays in play and shows here too (Andy, 11 November 2026).
+    assert {"L1", "L2", "L3", "L4–L5", "L6"} <= {x["item_id"] for x in nf["evidence_wanted"]["items"]}
     assert [x["draft_id"] for x in nf["drafts"]["items"]] == [d]
     fr.hang_on_front(con, "FR1", [bare, "L2", d], who="Andy")
     nf = review(con, limit=50)["not_on_a_front"]

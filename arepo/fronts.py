@@ -10,8 +10,9 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from . import lanes
+from . import lanes, sight
 from .db import ArepoError, audit, begin_write, get_meta, next_id
+from .labels import with_labels
 from .lanes import FRONT, clean
 
 STATES = ("active", "paused", "won", "lost", "dropped")
@@ -68,7 +69,7 @@ def add_front(con: sqlite3.Connection, *, title: str, position: str, who: str, a
 
 
 def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, title=None, aim=None, position=None,
-                 win_if=None, lose_if=None, state=None, add_links=(), commit: bool = True) -> dict:
+                 win_if=None, lose_if=None, state=None, add_links=(), commit: bool = True, ticked: bool = False) -> dict:
     """Change a front by adding a version: a new position, aim, what would win or lose it, or state. Every version is kept.
     An empty string clears aim, win_if or lose_if; None leaves a field as it is."""
     who, why = lanes.who_why(who, why, "changing the front")
@@ -81,6 +82,15 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
         if f["kind"] == "top of lane" and [t for t in add_links or [] if t and t.strip()]:
             raise ArepoError(f"{front_id} sits at the top of the lane, not a front. Things hang on fronts.")
         _check(None, state)
+        # A front's aim and its state (active, paused, won, lost, dropped) change only on Andy's yes, through the guard.
+        new_aim = None if aim is None else (clean(aim) or None)
+        if not ticked and f["kind"] == "front" and ((aim is not None and new_aim != f["aim"]) or (state and state != f["state"])):
+            aim_changes = aim is not None and new_aim != f["aim"]
+            what = "Changing its aim" if aim_changes else f"Marking it {state}"
+            effect = f"changes what {front_id} is for, which is Andy's call" if aim_changes else (
+                f"takes {front_id} out of play" if state in ("paused", "won", "lost", "dropped") else f"changes where {front_id} stands, which is Andy's call")
+            flags = (f" --aim {sight.quoted(aim)}" if aim is not None else "") + (f" --state {sight.quoted(state)}" if state else "")
+            sight.refuse(what, front_id, f"arepo front-edit {front_id}{flags} --who \"Andy\" --why {sight.quoted(why)}", effect)
         changes = {"title": clean(title), "position": clean(position), "state": state}
         for k, v in (("aim", aim), ("win_if", win_if), ("lose_if", lose_if)):
             if v is not None:
@@ -170,12 +180,12 @@ def hang_on_front(con: sqlite3.Connection, front_id: str, ids, *, who: str, comm
 
 def _on_front(con, front_id: str) -> dict:
     """Everything hanging off a front."""
-    notes = [dict(r) for r in con.execute(
+    notes = with_labels(con, [dict(r) for r in con.execute(
         "SELECT n.note_id, n.kind, n.status, n.title, n.next_move, n.changed_at FROM notes n JOIN note_links l ON l.note_id = n.note_id "
-        "WHERE l.target_id = ? ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))]
-    evidence = [dict(r) for r in con.execute(
+        "WHERE l.target_id = ? ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))], "note_id")
+    evidence = with_labels(con, [dict(r) for r in con.execute(
         "SELECT e.item_id, e.state, e.title, e.settled_by FROM evidence_wanted e JOIN lane_links l ON l.from_id = e.item_id "
-        "WHERE l.target_id = ? ORDER BY e.place", (front_id,))]
+        "WHERE l.target_id = ? ORDER BY e.place", (front_id,))], "item_id")
     drafts = [dict(r) for r in con.execute("SELECT draft_id, kind, status, title FROM drafts WHERE front_id = ? ORDER BY draft_id", (front_id,))]
     from .notes import what_is
     rests = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}

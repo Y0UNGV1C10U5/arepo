@@ -281,9 +281,11 @@ def cmd_notes(a):
         print("No working notes like that.")
         return 0
     for n in res["notes"]:
-        print(f"{n['note_id']:>6}  [{n['kind']}, {n['status']}]  {n['title'][:90]}")
+        label = f"  (old record: {n['label']})" if n.get("label") else ""
+        print(f"{n['note_id']:>6}  [{n['kind']}, {n['status']}]  {n['title'][:90]}{label}")
     print(f"({len(res['notes'])} of {res['total']} {'live (open or working)' if res['status_shown'] == 'live' else res['status_shown']}, most recently changed first. "
-          "Working notes are thinking, not part of the record. 'arepo open N12' reads one; --status all shows every note.)")
+          "Working notes are thinking, not part of the record. 'arepo open N12' reads one; --status live shows only the open "
+          "and working ones.)")
     return 0
 
 
@@ -300,7 +302,8 @@ def cmd_note_edit(a):
     from .notes import update_note
     con = connect(a.db)
     res = update_note(con, a.note_id, who=a.who, why=a.why, title=a.title, body=_text(a.body, a.body_file), status=a.status,
-                      kind=a.kind, came_from=a.came_from, jogged_by=a.jogged_by, next_move=a.next_move, add_links=a.link or [])
+                      kind=a.kind, came_from=a.came_from, jogged_by=a.jogged_by, next_move=a.next_move, add_links=a.link or [],
+                      ticked=True)
     print(res["message"])
     return 0
 
@@ -330,7 +333,7 @@ def cmd_settle(a):
 def cmd_note_merge(a):
     from .notes import merge_notes
     con = connect(a.db)
-    print(merge_notes(con, a.spare, a.into, who=a.who, why=a.why)["message"])
+    print(merge_notes(con, a.spare, a.into, who=a.who, why=a.why, ticked=True)["message"])
     return 0
 
 
@@ -383,7 +386,7 @@ def cmd_front_edit(a):
     from .fronts import update_front
     con = connect(a.db)
     res = update_front(con, a.front_id, who=a.who, why=a.why, title=a.title, position=_text(a.position, a.position_file), aim=a.aim,
-                       win_if=a.win_if, lose_if=a.lose_if, state=a.state, add_links=a.link or [])
+                       win_if=a.win_if, lose_if=a.lose_if, state=a.state, add_links=a.link or [], ticked=True)
     print(res["message"])
     return 0
 
@@ -401,10 +404,11 @@ def cmd_evidence(a):
     res = list_evidence(con, a.state)
     for e in res["items"]:
         fronts = f"  on {', '.join(e['on_fronts'])}" if e["on_fronts"] else ""
-        print(f"{e['item_id']:>7}  [{e['state']}]  {e['title'][:90]}{fronts}")
+        label = f"  (old record: {e['label']})" if e.get("label") else ""
+        print(f"{e['item_id']:>7}  [{e['state']}]  {e['title'][:90]}{fronts}{label}")
     counts = ", ".join(f"{v} {k}" for k, v in sorted(res["counts"].items()))
     print(f"({counts + '. ' if counts else 'Nothing on the evidence-wanted list yet. '}Evidence still to come in; not evidence itself. "
-          "'arepo open L22' reads one; --state all shows every item.)")
+          "'arepo open L22' reads one; --state live shows only what's still to come in.)")
     return 0
 
 
@@ -421,7 +425,37 @@ def cmd_evidence_edit(a):
     from .evidence import update_evidence
     con = connect(a.db)
     print(update_evidence(con, a.item_id, who=a.who, why=a.why, state=a.state, coming_from=a.coming_from, settled_by=a.settled_by,
-                          title=a.title, body=a.body, add_links=a.link or [])["message"])
+                          title=a.title, body=a.body, add_links=a.link or [], ticked=True)["message"])
+    return 0
+
+
+def cmd_ruling_edit(a):
+    from .joins import update_ruling
+    con = connect(a.db)
+    res = update_ruling(con, a.ruling_id, who=a.who, why=a.why, title=a.title, words=a.words, ruled_on=a.ruled_on, source=a.source,
+                        status=a.status, superseded_by=a.superseded_by, ticked=True)
+    print(res["message"])
+    return 0
+
+
+def cmd_decision_edit(a):
+    from .joins import update_decision
+    con = connect(a.db)
+    res = update_decision(con, a.decision_id, who=a.who, why=a.why, question=a.question, blocks=a.blocks, status=a.status,
+                          answer=a.answer, ticked=True)
+    print(res["message"])
+    return 0
+
+
+def cmd_labels_from_legacy(a):
+    from .labels import labels_from_legacy
+    con = connect(a.db)
+    rep = labels_from_legacy(con, who=a.who, dry_run=a.dry_run)
+    lead = "Would add" if rep["dry_run"] else "Added"
+    print(f"{lead} {rep['labels']} labels, the old record's own words ({rep['theories']} theories, {rep['evidence']} evidence rows).")
+    if rep["back_in_play"]:
+        print(f"{'Would bring' if rep['dry_run'] else 'Brought'} back into play {len(rep['back_in_play'])} evidence rows the move marked held "
+              f"on a guess: {', '.join(rep['back_in_play'])}.")
     return 0
 
 
@@ -769,10 +803,10 @@ def main(argv=None):
     s.set_defaults(fn=cmd_open)
 
     from .notes import KINDS, STATUSES
-    s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first (live ones by default).")
+    s = sub.add_parser("notes", help="List the working notes on the workbench, most recently changed first (all of them by default).")
     _db_arg(s)
     s.add_argument("--kind", choices=KINDS)
-    s.add_argument("--status", default="live", choices=("live", "all") + STATUSES, help="live (open or working, the default), all, or one status.")
+    s.add_argument("--status", default="all", choices=("live", "all") + STATUSES, help="all (the default), live (open or working), or one status.")
     s.add_argument("--front", default=None, help="Only notes hung on this front, e.g. FR2.")
     s.add_argument("--limit", type=int, default=100)
     s.set_defaults(fn=cmd_notes)
@@ -874,9 +908,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_hang)
 
     from .evidence import STATES as EV_STATES
-    s = sub.add_parser("evidence", help="The evidence-wanted list (what's still to come in, by default).")
+    s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")
     _db_arg(s)
-    s.add_argument("--state", default="live", choices=("live", "all") + EV_STATES)
+    s.add_argument("--state", default="all", choices=("live", "all") + EV_STATES)
     s.set_defaults(fn=cmd_evidence)
 
     s = sub.add_parser("evidence-add", help="Put an item on the evidence-wanted list.")
@@ -889,6 +923,36 @@ def main(argv=None):
     s.add_argument("--link", action="append", help="The front(s) it supports, e.g. FR2.")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_evidence_add)
+
+    s = sub.add_parser("ruling-edit", help="Change a ruling: its words, or its status (in force, superseded, waiting on Andy). Adds a version.")
+    _db_arg(s)
+    s.add_argument("ruling_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--title", default=None)
+    s.add_argument("--words", default=None)
+    s.add_argument("--ruled-on", default=None)
+    s.add_argument("--source", default=None)
+    s.add_argument("--status", choices=("in force", "superseded", "waiting on Andy"))
+    s.add_argument("--superseded-by", default=None)
+    s.set_defaults(fn=cmd_ruling_edit)
+
+    s = sub.add_parser("decision-edit", help="Change a decision owed: its question, what it holds up, its answer, or its status (open, answered, dropped).")
+    _db_arg(s)
+    s.add_argument("decision_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--question", default=None)
+    s.add_argument("--blocks", default=None)
+    s.add_argument("--answer", default=None)
+    s.add_argument("--status", choices=("open", "answered", "dropped"))
+    s.set_defaults(fn=cmd_decision_edit)
+
+    s = sub.add_parser("labels-from-legacy", help="For a record moved in before schema 9: give each moved-in theory and evidence row the old record's own words as its label, and bring back into play the evidence rows the move marked held on a guess.")
+    _db_arg(s)
+    s.add_argument("--who", required=True)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_labels_from_legacy)
 
     s = sub.add_parser("evidence-edit", help="Change an evidence-wanted item: its state, where it's coming from, or what settles it.")
     _db_arg(s)

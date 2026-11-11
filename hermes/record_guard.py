@@ -51,10 +51,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 # Arepo commands that are the person's: they tick, settle, sign off or change the record outside
-# the plug. Everything else Arepo's command line does, the plug can do too, so it goes ahead.
+# the plug. The edits are here because only the command line can take something out of play (Andy,
+# 11 November 2026: nothing leaves his sight without his yes); carry-signoffs carries sign-offs over.
+# Everything else Arepo's command line does, the plug can do too, so it goes ahead.
 TICKS = frozenset({
     "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
+    "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
+    "labels-from-legacy", "carry-signoffs",
 })
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
@@ -547,7 +551,16 @@ _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASK
 _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 
 
+# Andy's rule, 11 November 2026: nothing leaves his sight without his yes. These commands are the only way something is
+# taken out of play (Arepo's plug refuses it), so their card says so.
+OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit"})
+
+
 def _tick(sub: str) -> str:
+    if sub in OUT_OF_PLAY:
+        return (f"This would change the case record (arepo {sub}), and can take something out of play. Allow once only if "
+                "Hermes has shown you the item in its actual words and you said yes to this change (check the call at the end); "
+                "otherwise Deny.")
     return (f"This would change the case record (arepo {sub}). "
             "Allow once only if it's the change you asked for (check the call at the end); otherwise Deny.")
 

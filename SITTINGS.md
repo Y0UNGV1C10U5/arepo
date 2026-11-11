@@ -616,3 +616,20 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   asked it to read each thing before hanging it). open_many opens up to 20 numbers in one call, each exactly as
   open_by_number gives it and marked read; one that can't be opened is listed and the rest still open; what doesn't
   fit is named, not opened and not counted as read.
+
+**Sitting 14: Andy's two rules from the tidy-up** (11 November 2026: "unfilled means gone"; "keep the original labels")
+- The lock: nothing leaves his sight without his yes. Through the plug, nothing can now take an item out of play: marking a
+  note parked, a dead end, done, in the record or merged; marking evidence held; changing a front's aim or state;
+  superseding a ruling; dropping a decision. Each is refused with the command that does it, and the AI is told to show
+  him the item in full, in its actual words, first. The command line does it, and the guard's card for those commands now
+  says it can take something out of play. Bringing something back into play is never held up. New commands
+  `ruling-edit` and `decision-edit` (the plug could already make those changes; now only the command line can).
+- The labels: each moved-in note and evidence item keeps the old record's own words for where it stands (REJECTED 1/3,
+  SUPERSEDED by T1, LOCATED ...) in a new labels table: set once, never changed or removed (triggers refuse). Lists give
+  everything by default, each with its label; Arepo's status stays underneath for sorting. Schema 9.
+- Found while doing it: the held vs not-held ledger has no status column, so the move had called a row held whenever one
+  of six words turned up anywhere in it. Now such a row stays in play, labelled with its own words.
+  `arepo labels-from-legacy` gives a record moved in before this its labels and brings those guessed rows back into play,
+  each with a new version saying why, the guess kept as history. Running it twice changes nothing.
+- The tests' old-record helper now sets triggers aside while it copies, so a moved-in record can be made at an old version.
+  All 186 pass (one skipped: Chrome makes no PDF here).
