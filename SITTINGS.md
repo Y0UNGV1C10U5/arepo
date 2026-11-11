@@ -672,3 +672,20 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   with a YAML reader (B25). The box's network probes run real code, and the probe script fails if any probe fails (B14).
 - Two of the reviewers' tests were written where there's no network, or assumed refusing was the only answer; each is
   changed so it keeps its point (marked in the test). 233 pass, one skipped; none of Codex's findings is still open.
+
+**Sitting 14, continued: nothing recorded as Andy's without his yes; what's waiting on him in one list** (11 November
+2026, his "yes to all your reccs" after Fable's feedback, version 4, and Astra's review)
+- His second rule: nothing is recorded as his without his yes. The plug refuses the second reading of a load-bearing
+  mark, which of two readings stands, a ruling put in force (or its words, date or source changed once it isn't a
+  proposal), his answer to a decision owed, and a paper marked sent, served or filed (or a new file, a file number or
+  that status taken off one). Each refusal gives the exact command; the command line does it, and the guard asks him
+  first, its card saying it can record something as his. The plug files a ruling as 'waiting on Andy'. New commands
+  ruling-add and mark-resolve; draft-add takes --why; draft-file takes --kind, --front and --title. Plug rule 32.
+- What's waiting on him is one list (waiting.py): proposals to tick (sides, changes, new clocks, facts, letters,
+  contradictions), questions, rulings waiting on his word, marks, open items, evidence that names what settles it, and
+  evidence never sorted, numbered once, in plain words with no record numbers in Arepo's own words. reports.py writes
+  it (or the open register) to a new dated file in Outputs, never over anything, and logs which thing each number was
+  with its fingerprint; `arepo answer` records his yes and no by number against that file, all or none. Plug rule 33.
+- Batches: propose_changes, add_rulings and add_dependencies take a list, all or none. Plug rule 34.
+- The guard judges a write to its own files by what a command writes or removes, not a pattern in its words, so a
+  listing no longer asks. 253 pass on Sonic; live at 20:26 (setup log 280).
