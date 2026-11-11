@@ -191,16 +191,35 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
             c["whose_move"] = r["owner"]
         out.append(c)
     out.sort(key=lambda c: (c["due_date"], c["clock_id"]))
+    # A live clock whose day has passed hasn't been met, moved or vacated by a tick: it stays in sight as overdue rather
+    # than dropping off (the outside review's C21). Those passed within OVERDUE_DAYS are listed; older ones are counted.
+    passed = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND due_date < ? AND NOT (COALESCE(kind, '') = 'window' AND COALESCE(ends_on, '') >= ?) AND "
+                         + LIVE + " ORDER BY due_date DESC, clock_id", (today.isoformat(), today.isoformat())).fetchall()
+    overdue, older = [], 0
+    for r in passed:
+        last = dt.date.fromisoformat(r["ends_on"] if r["kind"] == "window" and r["ends_on"] else r["due_date"])
+        late = (today - last).days
+        if late > OVERDUE_DAYS:
+            older += 1
+            continue
+        overdue.append({"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_overdue": late,
+                        "as_written": r["due_text"], **both_zones(r["due_date"], r["due_time"], zones),
+                        **({"whose_move": r["owner"]} if r["owner"] else {})})
     undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"],
                     **({"waits_for": r["condition_text"]} if r["condition_text"] else {}), **({"whose_move": r["owner"]} if r["owner"] else {}))
                for r in con.execute("SELECT clock_id, label, due_text, condition_text, owner FROM clocks WHERE due_date IS NULL AND "
                                     + LIVE + " ORDER BY clock_id")]
     return {"today": say_day(today), "first_zone": zone_label(zones[0]), "within_days": within_days, "clocks": out,
+            "overdue": {"count": len(overdue), "items": overdue, "older_still_open": older,
+                        "note": (f"Live clocks whose day passed in the last {OVERDUE_DAYS} days with no tick saying they were met, moved or "
+                                 "vacated. A ticked change of status takes one off." + (f" {older} older ones are still open too." if older else ""))},
             "no_plain_date": {"count": len(undated), "items": undated},
             "note": ("Clocks whose words don't name a plain day aren't placed in order: read them as written; a condition says "
-                     "what it waits for. A window is placed by its first day and stays until its last. A clock that has passed "
-                     "drops off this list but stays in the record.")}
+                     "what it waits for. A window is placed by its first day and stays until its last. A clock whose day has "
+                     "passed moves to 'overdue' until a tick says it was met, moved or vacated.")}
 
+
+OVERDUE_DAYS = 30
 
 # A clock counts (for the next clock, the 21-day check and the register) while its status is empty or 'open'. Any other
 # status (vacated, done, met, moved), set by a ticked change, takes it off; its words and every version stay in the record.

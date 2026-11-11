@@ -640,6 +640,7 @@ def _script_word(prog: str, first: str, args: list[str]) -> str | None:
 
 
 SCRIPT_READ = 1 << 20
+CARD_LIMIT = 1500           # the longest call a card shows whole
 
 
 def _with_args(code: str, given: list[str]) -> str:
@@ -1219,14 +1220,17 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         record = [a for a in asks if any(w in a for w in RECORD_WORDS)]
         # Hermes answers its own approvals with approvals off, under --yolo or /yolo, and in a one-shot (-z) run.
         # The plugin reads that from Hermes itself ("approvals_bypassed"); if it can't tell, it says so (None).
+        # Whatever the card is about, with nobody there to answer it, the answer is no (the outside review's C6): a card
+        # is only worth something if a person reads it.
         bypassed = payload.get("approvals_bypassed")
-        off = bool(bypassed) or (bool(record) and _approvals_off(s))
+        off = bool(bypassed) or _approvals_off(s)
         unknown = bypassed is None and "approvals_bypassed" in payload
-        if record and (off or unknown):
+        if off or unknown:
             why = ("approvals are switched off, or this run answers its own approvals (--yolo, /yolo or -z)"
                    if off else "it can't confirm a person will be asked")
-            return {"action": "block", "message": f"Record guard: {why}, so nothing that changes the record goes "
-                    "through. Ask Andy to do it in a WebUI chat with approvals on."}, None
+            what = "nothing that changes the record goes through" if record else "nothing the guard would ask Andy about goes through"
+            return {"action": "block", "message": f"Record guard: {why}, so {what}. "
+                    "Ask Andy to do it in a WebUI chat with approvals on."}, None
         seen: list[str] = []
         for a in asks:
             if a not in seen:
@@ -1242,7 +1246,11 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         # The approval card shows this message, so it carries the call itself: the person sees which tick it is.
         what = str(args.get("command") or args.get("code") or args.get("path") or args.get("data") or args.get("action") or "")
         what = " ".join(what.split())
-        shown = f" The call: {what[:300]}{'…' if len(what) > 300 else ''}" if what else ""
+        if len(what) > CARD_LIMIT:      # a call too long to show whole can't be judged from the card (the outside review's C5)
+            shown = (f" This call is too long to show here whole ({len(what):,} characters), so you can't see all of it: Deny, and "
+                     f"tell Hermes to break it into shorter steps. It begins: {what[:300]}…")
+        else:
+            shown = f" The call: {what}" if what else ""
         every = " Allow once only if every part is fine." if len(seen) > 1 else ""
         return {"action": "approve", "message": "Record guard: " + " ".join(seen) + every + _NEVER + shown,
                 "rule_key": f"record-guard-{digest}"}, new_cwd

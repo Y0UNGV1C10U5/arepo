@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 THRESHOLDS = (0, 1, 3, 7)
+OVERDUE_ALARMS = (1, 3, 7)
 PROFILE = Path(__file__).resolve().parent.parent
 
 
@@ -74,6 +75,11 @@ def alarms(con: sqlite3.Connection, as_of=None) -> list[str]:
         when = {0: "TODAY", 1: "TOMORROW"}.get(c["days_to_go"], f"in {c['days_to_go']} days")
         second = f" · {c['in_second_zone']}" if c.get("in_second_zone") else ""
         lines.append(f"{c['clock_id']} {when}: {c['label']} — {c['in_first_zone']}{second}")
+    for c in up.get("overdue", {}).get("items", []):
+        if c["days_overdue"] not in OVERDUE_ALARMS:     # said on the first, third and seventh day after, not every day
+            continue
+        lines.append(f"{c['clock_id']} OVERDUE by {c['days_overdue']} day{'s' if c['days_overdue'] != 1 else ''}: {c['label']} — "
+                     f"{c['in_first_zone']} (no tick yet saying it was met, moved or vacated)")
     if lines:
         lines.insert(0, f"CLOCK ALARMS ({up['today']}, {up['first_zone']}):")
     return lines

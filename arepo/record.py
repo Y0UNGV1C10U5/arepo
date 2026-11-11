@@ -397,9 +397,11 @@ def propose_fact(con: sqlite3.Connection, *, date_text: str, title: str, body: s
         retagged = " Tagged testimony: it rests only on a settled statement, not on a page."
     pid = "PR-" + uuid.uuid4().hex[:10]
     payload = {"date_text": date_text, "title": title, "body": body, "sources": sources, "tier": tier}
+    from .proposals import payload_sha
+    stored = json.dumps(payload, ensure_ascii=False)
     con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
-                (pid, "fact", json.dumps(payload, ensure_ascii=False), proposed_by, now()))
-    audit(con, proposed_by, "propose", pid, {"kind": "fact", "title": title, "sources": sources})
+                (pid, "fact", stored, proposed_by, now()))
+    audit(con, proposed_by, "propose", pid, {"kind": "fact", "title": title, "sources": sources, "sha256": payload_sha(stored)})
     con.commit()
     return {"proposal_id": pid, "status": "pending", "sources_checked": checked, "tier": tier,
             "message": "Proposed. It is not in the record. It waits for a person's tick." + retagged}
@@ -435,6 +437,16 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
     if p["status"] != "pending":
         con.rollback()
         raise ArepoError(f"Proposal {proposal_id} was already {p['status']}.")
+    if accept:
+        # What's ticked is exactly what was proposed: its words still match the fingerprint its log entry carries (C5).
+        from .proposals import payload_sha
+        logged = con.execute("SELECT detail_json FROM audit WHERE action = 'propose' AND object_id = ? ORDER BY seq DESC LIMIT 1",
+                             (proposal_id,)).fetchone()
+        said = json.loads(logged[0]).get("sha256") if logged else None
+        if said and said != payload_sha(p["payload_json"]):
+            con.rollback()
+            raise ArepoError(f"Proposal {proposal_id}'s words aren't the ones that were proposed, so it can't be ticked in. Nothing changed. "
+                             "Reject it, and have it proposed again.")
     if accept and p["kind"] != "fact":
         from .proposals import KINDS, accept as accept_row, accept_change
         if p["kind"] not in KINDS and p["kind"] != "change":

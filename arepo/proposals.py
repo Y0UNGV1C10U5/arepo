@@ -114,6 +114,11 @@ def _sources(con, sources, need: int) -> list:
     return out
 
 
+def payload_sha(payload_json: str) -> str:
+    """The fingerprint of a proposal's words as stored, which its log entry carries."""
+    import hashlib
+    return hashlib.sha256((payload_json or "").encode("utf-8")).hexdigest()
+
 def _propose(con, kind: str, payload: dict, proposed_by: str, title: str) -> dict:
     proposed_by = (proposed_by or "").strip()
     if not proposed_by:
@@ -121,9 +126,10 @@ def _propose(con, kind: str, payload: dict, proposed_by: str, title: str) -> dic
     begin_write(con)
     try:
         pid = "PR-" + uuid.uuid4().hex[:10]
+        body = json.dumps(payload, ensure_ascii=False)
         con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
-                    (pid, kind, json.dumps(payload, ensure_ascii=False), proposed_by, now()))
-        audit(con, proposed_by, "propose", pid, {"kind": kind, "title": title, "sources": payload["sources"]})
+                    (pid, kind, body, proposed_by, now()))
+        audit(con, proposed_by, "propose", pid, {"kind": kind, "title": title, "sources": payload["sources"], "sha256": payload_sha(body)})
         con.commit()
     except Exception:
         con.rollback()

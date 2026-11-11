@@ -261,6 +261,22 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     else:
         say("  ✓ Every fact, banked text, document and old section is word for word what the log vouched for.")
 
+    # 1d. every proposal is word for word as proposed (C5)
+    from .proposals import payload_sha
+    said = {}
+    for obj, detail in con.execute("SELECT object_id, detail_json FROM audit WHERE action = 'propose' ORDER BY seq"):
+        sha = json.loads(detail).get("sha256")
+        if sha:
+            said[obj] = sha
+    reworded = [r[0] for r in con.execute("SELECT proposal_id, payload_json FROM proposals")
+                if r[0] in said and said[r[0]] != payload_sha(r[1])]
+    reported["proposals_reworded"] = len(reworded)
+    if reworded:
+        blocking += len(reworded)
+        say(f"  ✗ {len(reworded)} proposals aren't word for word what was proposed: {', '.join(reworded[:8])}.")
+    else:
+        say("  ✓ Every proposal is word for word what was proposed.")
+
     # 2. page reviews' internal bank references
     bad_page_bank = con.execute("SELECT r.review_id, p.stamp, d.file_name, p.page_num, r.bank_ref FROM page_reviews r JOIN pages p USING(page_id) JOIN documents d USING(doc_id) "
                                 "WHERE r.bank_ref_kind IN ('bank_section','bank_pinpoint') AND r.bank_id IS NULL").fetchall()

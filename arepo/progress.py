@@ -15,7 +15,7 @@ import datetime as dt
 import json
 import sqlite3
 
-from .clocks import say_day, upcoming
+from .clocks import OVERDUE_DAYS, say_day, upcoming
 from .db import ArepoError, audit, begin_write, get_meta, now, set_meta
 
 BOOKMARK = "progress_bookmark"
@@ -80,6 +80,9 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
         fields.append(f"{len(unsent)} unsent")
     if defects:
         fields.append(_n(len(defects), "defect"))
+    late = soon["overdue"]
+    if late["count"]:
+        fields.append(f"{late['count']} overdue")
     if nxt:
         c = nxt[0]
         fields.append(f"next clock {c['clock_id']} {c['label']}: {c['in_first_zone']}"
@@ -103,6 +106,8 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
         "next_clock": nxt[0] if nxt else None,
         f"clocks_inside_{clock_days}_days": {"count": len(soon["clocks"]), "items": soon["clocks"], "from": "the clocks, nearest first"},
         "clocks_with_no_plain_date": soon["no_plain_date"]["count"],
+        "overdue_clocks": {**cut(late["items"], "clocks lists them all"), "older_still_open": late["older_still_open"],
+                           "from": f"live clocks whose day passed in the last {OVERDUE_DAYS} days with no tick saying met, moved or vacated"},
         "with_you": {"count": with_you, "open_items": cut(items, "list_open_items lists them all"),
                      "marks_waiting_for_your_reading": cut(marks, "mark_candidates lists them"),
                      "from": "open items, and marks waiting for your reading"},
@@ -332,7 +337,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
     out = {"since": since, "since_said": say_day(dt.datetime.fromisoformat(since).date()), "last_given_to": last_by, "as_of": at,
            "entered_the_record": entered, "pending": pending, "fronts_moved": fronts, "workbench": workbench,
            "clocks": {"within_days": clock_days, "count": len(soon["clocks"]), "items": soon["clocks"],
-                      "no_plain_date": soon["no_plain_date"]["count"]},
+                      "overdue": soon["overdue"], "no_plain_date": soon["no_plain_date"]["count"]},
            "what_this_is": ("The progress update since last time. The code counted these; say it in a few lines: what entered the record, "
                             "what's waiting, which fronts moved, what's new or stalled on the workbench (a one-line call for each stalled "
                             "note), and the clocks inside the window in both time zones. Memories are never listed unless asked.")}
@@ -406,25 +411,37 @@ def render_progress(p: dict) -> str:
 
 
 def render_register(r: dict) -> str:
+    """The open register as plain lines. Every list says when it's cut short (the outside review's C27: this crashed once
+    the lists began saying so)."""
+    more = lambda part: [f"  ({part['more']})"] if part.get("more") else []
     L = [r["footer"], ""]
     a = r["arrived_not_taken_in"]
     L.append(f"Arrived, not taken in ({a['from']}): {a['count']}")
-    L += [f"  {x['doc_id']} {x['file'][:80]} ({x['state']})" for x in a["items"]]
+    L += [f"  {x['doc_id']} {x['file'][:80]} ({x['state']})" for x in a["items"]] + more(a)
     u = r["drafted_not_sent"]
     L.append(f"Drafted, not sent ({u['from']}): {u['count']}")
-    L += [f"  {x['draft_id']} [{x['kind']}] {x['title'][:80]}" for x in u["items"]]
+    L += [f"  {x['draft_id']} [{x['kind']}] {x['title'][:80]}" for x in u["items"]] + more(u)
     d = r["live_defects"]
     L.append(f"Live defects ({d['from']}): {d['count']}")
-    L += [f"  {x['d_id']} {x['title'][:90]}" for x in d["items"]]
+    L += [f"  {x['d_id']} {x['title'][:90]}" for x in d["items"]] + more(d)
+    t = r.get("contradictions_in_their_evidence")
+    if t:
+        L.append(f"Contradictions in their evidence ({t['from']}): {t['count']}")
+        L += [f"  {x['d_id']} {x['title'][:90]}" for x in t["items"]] + more(t)
     key = next(k for k in r if k.startswith("clocks_inside_"))
     c = r[key]
     L.append(f"Clocks inside {key.split('_')[2]} days ({c['from']}): {c['count']}")
     L += [f"  {x['clock_id']} {x['label'][:60]}: {x['in_first_zone']}" + (f" / {x['in_second_zone']}" if x.get("in_second_zone") else "")
           for x in c["items"]]
+    o = r.get("overdue_clocks")
+    if o and (o["count"] or o["older_still_open"]):
+        L.append(f"Overdue ({o['from']}): {o['count']}" + (f"; {o['older_still_open']} older still open" if o["older_still_open"] else ""))
+        L += [f"  {x['clock_id']} {x['label'][:60]}: {x['in_first_zone']} ({_n(x['days_overdue'], 'day')} ago)" for x in o["items"]] + more(o)
     if r["clocks_with_no_plain_date"]:
         L.append(f"  ({r['clocks_with_no_plain_date']} clocks have no plain date: read them as written with 'arepo open K…'.)")
     w = r["with_you"]
     L.append(f"With you ({w['from']}): {w['count']}")
-    L += [f"  {x['item_id']} {x['text'][:90]}" for x in w["open_items"]]
-    L += [f"  mark on {x['stamp']}: {x['mark_status']}" for x in w["marks_waiting_for_your_reading"]]
+    L += [f"  {x['item_id']} {x['text'][:90]}" for x in w["open_items"]["items"]] + more(w["open_items"])
+    L += [f"  mark on {x['stamp']}: {x['mark_status']}" for x in w["marks_waiting_for_your_reading"]["items"]]
+    L += more(w["marks_waiting_for_your_reading"])
     return "\n".join(L)

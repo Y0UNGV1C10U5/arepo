@@ -1029,3 +1029,14 @@ BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded: it can''t be writ
 CREATE TRIGGER IF NOT EXISTS row_versions_no_replace BEFORE INSERT ON row_versions
 WHEN EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.row_id AND version = NEW.version)
 BEGIN SELECT RAISE(ABORT, 'Every version is kept as made: it can''t be written over.'); END;
+
+-- A proposal is kept as proposed: what a person ticks is exactly what was put to them (the outside review's C5). Only its
+-- decision is written, once, while it's pending.
+CREATE TRIGGER IF NOT EXISTS proposals_kept BEFORE UPDATE ON proposals
+WHEN NOT (OLD.status = 'pending' AND NEW.proposal_id = OLD.proposal_id AND NEW.kind = OLD.kind AND NEW.payload_json = OLD.payload_json
+          AND NEW.proposed_by = OLD.proposed_by AND NEW.proposed_at = OLD.proposed_at)
+BEGIN SELECT RAISE(ABORT, 'A proposal is kept as it was proposed; only its decision is written, once.'); END;
+CREATE TRIGGER IF NOT EXISTS proposals_no_delete BEFORE DELETE ON proposals
+BEGIN SELECT RAISE(ABORT, 'Proposals are kept, decided or not.'); END;
+CREATE TRIGGER IF NOT EXISTS proposals_no_replace BEFORE INSERT ON proposals WHEN EXISTS (SELECT 1 FROM proposals WHERE proposal_id = NEW.proposal_id)
+BEGIN SELECT RAISE(ABORT, 'A proposal is kept as it was proposed: one can''t be written over.'); END;

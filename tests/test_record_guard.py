@@ -577,3 +577,22 @@ def test_arepo_takes_no_shortened_options():
     from arepo.cli import main
     with pytest.raises(SystemExit):
         main(["accept", "P1", "--d", "/tmp/other.db", "--who", "Andy"])
+
+
+def test_a_call_too_long_to_show_whole_says_deny(world):
+    """The outside review's C5: a card showed the first 300 characters, so a long call could hide what it ends with."""
+    ask = world["ask"]
+    short = ask("terminal", {"command": "arepo accept P1 --who Andy"})
+    assert short["message"].endswith("The call: arepo accept P1 --who Andy")
+    long_one = ask("terminal", {"command": "arepo accept P1 --who Andy --note " + "x" * 2000})
+    assert action(long_one) == "approve" and "too long to show here whole" in long_one["message"] and "Deny" in long_one["message"]
+
+
+def test_nobody_to_ask_means_no(world):
+    """The outside review's C6: with nobody there to answer a card, every card's answer is no, not only the record's."""
+    ask = world["ask"]
+    for tool, args in (("skill_manage", {"action": "edit", "name": "intake"}), ("cronjob_manage", {"action": "create", "prompt": "x"}),
+                       ("read_file", {"path": str(world["case"] / "PRICE_SHEET_2026.txt")})):
+        assert action(ask(tool, args)) == "approve", tool
+        assert action(ask(tool, args, env={"HERMES_YOLO_MODE": "1"})) == "block", tool
+    assert action(ask("terminal", {"command": "ls"}, env={"HERMES_YOLO_MODE": "1"})) == "go"

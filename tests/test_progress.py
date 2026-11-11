@@ -105,3 +105,17 @@ def test_every_plug_result_says_what_s_waiting_when_something_is(sample_db):
     p = _call(srv, "progress", given_to="Andy")["result"]
     assert p["pending"]["in_tray"] == 1 and p["pending"]["arrived_since"]["count"] == 1
     assert _call(srv, "open_register")["result"]["footer"].startswith("open: 1 arrival")
+
+
+def test_the_register_prints_as_plain_lines_and_says_when_a_list_is_cut_short(sample_db, capsys):
+    """The outside review's C27: 'arepo register' crashed once the register's lists said how much of them was shown."""
+    from arepo.cli import main
+    from arepo.progress import open_register, render_register
+    from arepo.record import raise_item
+    con = connect(sample_db[0])
+    for i in range(3):
+        raise_item(con, f"Made-up open item {i}", who="Owner", area="files")
+    con.commit()
+    text = render_register(open_register(con, limit=2))
+    assert "With you" in text and "1 more not shown" in text
+    assert main(["register", "--db", sample_db[0]]) == 0 and "Made-up open item" in capsys.readouterr().out

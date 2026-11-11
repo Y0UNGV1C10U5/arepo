@@ -166,3 +166,17 @@ def test_the_cost_watch_says_each_mark_once(tmp_path):
     second = cost_mod.watch(tmp_path, now)
     assert any("aaaa1111" in line and "past $30" in line for line in second)
     assert not any("so far" in line for line in second)                                 # still under $100
+
+
+def test_a_missed_clock_stays_in_sight_as_overdue(case):
+    """The outside review's C21: a live clock whose day passed with no tick dropped off the list, the alarms and the footer."""
+    from arepo.clocks import upcoming
+    from arepo.progress import open_register
+    con = alarms_mod.open_ro(str(case))
+    lines = alarms_mod.alarms(con, as_of="2026-11-11T20:00:00+00:00")        # the day after K1 fell due
+    up = upcoming(con, as_of="2026-11-11T20:00:00+00:00")
+    reg = open_register(con, as_of="2026-11-11T20:00:00+00:00")
+    con.close()
+    assert "K1 OVERDUE by 1 day: Reply brief due" in "\n".join(lines)
+    assert [c["clock_id"] for c in up["overdue"]["items"]] == ["K1"] and "K5" not in str(up["overdue"])   # vacated: not overdue
+    assert "1 overdue" in reg["footer"] and reg["overdue_clocks"]["items"][0]["clock_id"] == "K1"

@@ -31,7 +31,7 @@ by itself.
 | Protection | What happens | Proof |
 |---|---|---|
 | A tick, or any other change to the record outside the plug | asks, one exact command at a time | `test_a_tick_asks_first_one_exact_command_at_a_time` |
-| The same when nobody would be asked (approvals off, /yolo, a one-shot run, a scheduled job) | refused | `test_a_tick_is_refused_when_nobody_would_be_asked`, `test_every_record_card_is_refused_when_nobody_would_be_asked` |
+| The same, and anything else the guard would ask about, when nobody would be asked (approvals off, /yolo, a one-shot run, a scheduled job) | refused | `test_a_tick_is_refused_when_nobody_would_be_asked`, `test_every_record_card_is_refused_when_nobody_would_be_asked` |
 | A tick into any database but the plug's record, or a command that points `AREPO_DB` elsewhere | refused | `test_a_tick_goes_only_into_the_record_the_plug_reads` |
 | Any other arepo command that writes, pointed at another database; `--db` named twice; a shortened `--d` | refused (arepo itself takes no shortened options) | `test_anything_that_writes_goes_only_into_the_plugs_record`, `test_arepo_takes_no_shortened_options`, `test_repeated_db_flags_cannot_redirect_an_approved_tick` |
 | Plain commands that reach the case folder: a database named relatively from Python, pathlib renames and deletes, unpacking with tar or 7z, a program whose output is a plain argument (pdftotext, qpdf, convert ...), a script's own arguments, `source FILE`, a script too long to read whole | refused, or asks where the guard can't place the name | `test_ordinary_commands_that_reach_the_case_folder_are_judged`, `test_sourced_script_must_be_judged` |
@@ -44,7 +44,8 @@ by itself.
 | Sending, replying to or forwarding email | refused (drafts are fine) | `test_email_goes_out_only_from_the_person` |
 | A paper behind the Valuation lock | asks | `test_the_valuation_lock` |
 | PaneRelay (the person's logged-in Chrome) | asks | `test_panerelay_asks_first` |
-| The AI changing its own rules, skills, hooks or settings | refused | `test_the_ai_cannot_change_its_own_rules` |
+| The AI changing its own rules, hooks or settings by writing to them (the shell, Python, the file tools) | refused | `test_the_ai_cannot_change_its_own_rules`, `test_python_cannot_rewrite_its_own_rules` |
+| Hermes's own tools for managing skills and scheduled jobs | asks; refused when nobody would be asked | `test_every_card_says_which_button_to_press`, `test_nobody_to_ask_means_no` |
 | The image tools looking outside the case folder and the chat's attachments | refused | `test_image_tools_look_only_at_the_case_folder_and_its_own_attachments` |
 | The guard can't decide (an error) | refused, except plain reads | `test_it_refuses_when_it_cannot_decide` |
 | Inside Hermes (the plugin), the same answers | the same | `test_the_plugin_gives_the_same_answers_inside_hermes` |

@@ -124,3 +124,20 @@ def test_sign_offs_come_only_from_a_whole_log_of_this_case(sample_db, tmp_path):
     with pytest.raises(ArepoError, match="isn't a record of this case"):
         carry_signoffs(db, other, person="Andy")
     assert carry_signoffs(db, old, person="Andy")["applied"]
+
+
+def test_what_is_ticked_is_exactly_what_was_proposed(sample_db):
+    """The outside review's C5: a proposal's words can't change between being put to a person and being ticked."""
+    from arepo.db import ArepoError
+    con = connect(sample_db[0])
+    p = record.propose_fact(con, date_text="2026-11-10", title="Payment", body="No payment was made.", sources=["C1"], proposed_by="AI")
+    pid = p["proposal_id"]
+    with pytest.raises(sqlite3.DatabaseError, match="kept as it was proposed"):
+        con.execute("UPDATE proposals SET payload_json = replace(payload_json, 'No payment', 'Payment') WHERE proposal_id = ?", (pid,))
+    con.rollback()
+    force(con, "UPDATE proposals SET payload_json = replace(payload_json, 'No payment', 'Payment') WHERE proposal_id = ?", (pid,))
+    text, blocking, _ = run_check(con)
+    assert blocking > 0 and "aren't word for word what was proposed" in text
+    with pytest.raises(ArepoError, match="aren't the ones that were proposed"):
+        record.decide_proposal(con, pid, accept=True, who="Owner")
+    assert con.execute("SELECT status FROM proposals WHERE proposal_id = ?", (pid,)).fetchone()[0] == "pending"
