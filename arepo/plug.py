@@ -19,6 +19,8 @@ from . import notes as wb
 from . import progress as _progress
 from . import proposals as _proposals
 from . import record
+from . import reports as _reports
+from . import waiting as _waiting
 from .review import review as _review
 from .check import run_check
 from .db import ArepoError, connect, get_meta
@@ -56,6 +58,8 @@ Keeping the person up to date (the code counts; you say it in a few lines):
 30. Nothing leaves the person's sight without their yes. Marking a note parked, a dead end, done, in record or merged; marking evidence held; changing a front's aim or state; superseding a ruling; dropping a decision: each takes something out of play, so the tools here refuse it and say which command does it. Show the person the item in full, in its actual words, say what the change would do, and only on their yes run that command in the terminal; the record guard asks them before it runs. Bringing something back into play needs no yes.
 31. A moved-in note or evidence item carries a label: the old record's own words for where it stands (REJECTED, SUPERSEDED, HELD, LOCATED, CLOSED ...). Show the person the label, never Arepo's own status in its place. Lists give everything unless you ask for less.
 32. Nothing is recorded as the person's without their yes. Their reading of a contested mark, their decision on which of two readings stands, a ruling in force (its words, and when and where it was made), their answer to a decision owed, and a paper marked sent, served or filed each say what they saw, decided, said or did. The tools here refuse these and say which command does each: show the person exactly what would be recorded, in its actual words, and only on their yes run that command in the terminal; the record guard asks them before it runs. A ruling you're told of or find written down is filed as 'waiting on Andy' until then.
+33. What's waiting on the person is one list: waiting_on_you counts it and shows the first few; report_to_file('waiting on you') writes the whole of it, numbered and in plain words, to a new file in Outputs. Give them the file's name and let them read it when they choose; never walk them through it unasked. They answer by its numbers: record their yes and no with `arepo answer --list FILE --yes ... --no ... --who NAME` in the terminal (the record guard asks them first). What needs their words, they answer in words.
+34. Many of one thing at once: propose_changes (sorting many contradictions by side, say), add_rulings and add_dependencies each take a list and do all of it or none, so a tidy-up is a few calls, not hundreds.
 
 Intake (a new document, page by page; the software holds the order, so a step out of turn is refused):
 19. Everything that arrives goes in the tray as a PDF: an email, an attachment, an upload, a saved web page, a read of the court's portal, a recording's transcript. Save it in the case folder and use add_arrival (it makes the PDF and keeps the original; add_document takes a PDF or picture as it is); intake_tray lists what's waiting. Until intake finishes, a new document is unread: don't open, describe or rely on it.
@@ -364,10 +368,32 @@ def build_server(db_path: str) -> MCPServer:
         return _proposal(lambda con: _proposals.propose_contradiction(con, title=title, evidence=evidence, why=why, sources=sources,
                                                                       proposed_by=proposed_by), sources)
 
+    @tool(description="Suggest several changes at once (sorting many contradictions by side, say): changes is a list, each {row_id, changes, why, sources} exactly as propose_change takes them, at most 100, one per row. Each becomes its own proposal that a person ticks in or out on its own; all are proposed or none, and an error names which one. Read every row and source first, as for propose_change.")
+    def propose_changes(changes: list[dict], proposed_by: str) -> dict:
+        refs = []
+        for c in changes if isinstance(changes, list) else []:
+            if isinstance(c, dict):
+                refs += [x for x in list(c.get("sources") or []) + [c.get("row_id")] if isinstance(x, str) and x]
+        return _proposal(lambda con: _proposals.propose_changes(con, changes=changes, proposed_by=proposed_by), refs)
+
     @tool(description="Suggest a change to a clock, letter or contradiction already in the record: a hearing vacated or moved, a deadline met, a letter's details corrected, a contradiction resolved. It does not go into the record: a person ticks it in or out, and every earlier version stays. row_id: K3, C12 or D4 (open it first). changes: each field and its new words. A clock: label, due_text, due_date (YYYY-MM-DD), due_time (HH:MM), due_second_zone, status ('vacated', 'done', 'met', 'moved': anything but empty or 'open' takes it off the live clocks), kind ('date', 'window' or 'condition'), starts_on and ends_on (a window's first and last day), condition_text, owner (whose move). A letter: date_text, channel, parties, content, status. A contradiction: title, evidence, why, status ('resolved' and so on), side ('our record': a defect to fix; 'their evidence': the other side's own papers disagreeing, an asset; only defects count in the footer). why: why it changes, in a line. sources: what in the record shows it changed (a page stamp, banked entry, letter, fact or settled statement), read first.")
     def propose_change(row_id: str, changes: dict, why: str, sources: list[str], proposed_by: str) -> dict:
         return _proposal(lambda con: _proposals.propose_change(con, row_id=row_id, changes=changes, why=why, sources=sources,
                                                                proposed_by=proposed_by), list(sources or []) + [row_id])
+
+    @tool(description="Everything waiting on the person, in plain words, numbered once across the list: proposals waiting for their tick (sorting contradictions by side, other changes, new clocks, facts, letters, contradictions), questions waiting on their answer, rulings waiting on their word, marks waiting for their reading, open items, and evidence waiting on their call. Gives how many of each and the first `limit` in full (each with the id you'd act on). The numbers move as things are decided: for answers by number, write the list to a file (report_to_file) and give them its name (rule 33).")
+    def waiting_on_you(limit: int = 10) -> dict:
+        def _w(con):
+            w = _waiting.waiting_on_you(con)
+            keep = ("n", "group", "kind", "id", "lines", "yes", "stale")
+            items = [{k: it[k] for k in keep if it.get(k) is not None} for it in w["items"][:max(0, int(limit or 0))]]
+            return {"count": w["count"], "groups": w["groups"], "shown": len(items), "items": items,
+                    "facts_not_reticked": w["facts_not_reticked"], "what_this_is": w["what_this_is"]}
+        return run(_w)
+
+    @tool(description="Write a report straight from the record into a new dated file in the case folder's Outputs folder (never over anything), and get back its name and counts, not its text. what: 'waiting on you' (everything waiting on the person, numbered, in plain words, for them to read when they choose and answer by number: rule 33) or 'open register'. filed_by: your name.")
+    def report_to_file(what: str, filed_by: str) -> dict:
+        return run(lambda con: _reports.write_report(con, what, who=filed_by))
 
     @tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
     def list_open_items(status: str = "open") -> dict:
@@ -474,6 +500,10 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: jn.add_ruling(con, title=title, words=words, who=filed_by, status=status, ruled_on=ruled_on, source=source,
                                              fronts=fronts, came_from=came_from))
 
+    @tool(description="File several rulings at once, each as 'waiting on Andy' (proposed, not yet his word): rulings is a list, each {title, words, ruled_on, source, fronts, came_from} as add_ruling takes them, at most 100. All are filed or none. Putting each in force is his yes (rule 32). filed_by: your name.")
+    def add_rulings(rulings: list[dict], filed_by: str) -> dict:
+        return run(lambda con: jn.add_rulings(con, rulings=rulings, who=filed_by))
+
     @tool(description="Change a ruling by adding a version: its title, words, status, or add_fronts (more fronts it governs). Superseding it (status superseded, or superseded_by the ruling that replaced it) or taking it out of force takes it out of play (rule 30); putting it in force, or changing the words, date or source of one that isn't 'waiting on Andy', records his decision (rule 32): those are refused here and done only with his yes, and the refusal gives the command. why: what changed it. Every earlier version is kept.")
     def update_ruling(ruling_id: str, why: str, filed_by: str, title: Optional[str] = None, words: Optional[str] = None,
                       ruled_on: Optional[str] = None, source: Optional[str] = None, status: Optional[str] = None,
@@ -501,6 +531,10 @@ def build_server(db_path: str) -> MCPServer:
     @tool(description="Record how two things depend on each other, so the brief can check their order: kind 'waits on' (from_id can't happen until on_id has: serving an offer waits on a file-stamped complaint) or 'follows' (from_id is planned to come after on_id: mediation follows the offer). Either can be a clock, decision owed, ruling, note, draft, front or open item. why: in a line. filed_by: your name.")
     def add_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
         return run(lambda con: jn.add_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
+
+    @tool(description="Record several dependencies at once: links is a list, each {from_id, kind, on_id, why} as add_dependency takes them, at most 100. All are recorded or none; one already there is left as it is. filed_by: your name.")
+    def add_dependencies(links: list[dict], filed_by: str) -> dict:
+        return run(lambda con: jn.add_dependencies(con, links=links, who=filed_by))
 
     @tool(description="End a dependency that no longer holds. It's kept, marked ended, with why.")
     def end_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:

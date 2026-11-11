@@ -132,6 +132,18 @@ def test_recording_something_as_his_asks_first(world):
     assert "can take something out of play or record something as yours" in both
 
 
+def test_his_answers_by_number_ask_first_and_the_list_itself_goes_ahead(world):
+    """The list of what's waiting is read or written freely; his answers to it are his yes, so the card shows the numbers."""
+    ask = world["ask"]
+    cmd = 'arepo answer --list "Outputs/Waiting on you 2026-11-11 0132 PST.md" --yes 1-40,43 --no 41 --who Andy'
+    a = ask("terminal", {"command": cmd})
+    assert action(a) == "approve" and "record your yes and no" in a["message"] and "exactly the numbers you gave" in a["message"]
+    assert a["message"].endswith("The call: " + cmd)
+    assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block"
+    for cmd in ("arepo waiting", 'arepo report "waiting on you" --who Hermes'):
+        assert action(ask("terminal", {"command": cmd})) == "go", cmd
+
+
 def test_a_tick_is_refused_when_nobody_would_be_asked(world):
     ask = world["ask"]
     assert action(ask("terminal", {"command": "arepo accept P1"}, env={"HERMES_YOLO_MODE": "1"})) == "block"

@@ -173,7 +173,8 @@ def test_chrome_makes_the_pdf_and_no_script_in_the_page_runs(monkeypatch):
     import tempfile
     from arepo import arrivals
     exe = next(shutil.which(n) for n in MAKERS[2:6] if shutil.which(n))
-    with tempfile.TemporaryDirectory() as w:      # can Chrome print at all here? (in some sandboxes it hangs)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as w:    # can Chrome print at all here? (in some sandboxes it
+        # hangs, and a Chrome left behind can still be writing its profile when the folder is cleared)
         with open(os.path.join(w, "p.html"), "w") as f:
             f.write("<p>x</p>")
         try:

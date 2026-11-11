@@ -51,7 +51,7 @@ def _ruling_command(title, words, status, ruled_on, source, fronts, came_from) -
 
 
 def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, status: str = "in force", ruled_on=None,
-               source=None, fronts=None, came_from=None, ticked: bool = False) -> dict:
+               source=None, fronts=None, came_from=None, ticked: bool = False, commit: bool = True) -> dict:
     """A ruling: one of Andy's standing decisions about how the case is run, with its status. Only 'waiting on Andy' (proposed,
     not yet his word) is filed without his yes (ticked): a ruling in force, or one that was, records his decision."""
     title, words, who = _clean(title), (words or "").strip(), _clean(who)
@@ -70,9 +70,11 @@ def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, sta
                      who=who, why="filed")
         hung = _front_links(con, rid, fronts, who)
         _index(con, "ruling", rid, title, words)
-        con.commit()
+        if commit:
+            con.commit()
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     then = (f" It's proposed, not his word yet: once he says yes to its words, run `arepo ruling-edit {rid} --status \"in force\" "
             f"--who \"Andy\" --why \"his yes in chat\"`; the record guard asks him before it runs." if status == "waiting on Andy" else "")
@@ -81,7 +83,7 @@ def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, sta
 
 
 def update_ruling(con: sqlite3.Connection, ruling_id: str, *, who: str, why: str, title=None, words=None, ruled_on=None, source=None,
-                  status=None, superseded_by=None, add_fronts=None, ticked: bool = False) -> dict:
+                  status=None, superseded_by=None, add_fronts=None, ticked: bool = False, commit: bool = True) -> dict:
     who, why = lanes.who_why(who, why, "changing the ruling")
     if status is not None and status not in RULING_STATUSES:
         raise ArepoError(f"A ruling's status is one of: {', '.join(RULING_STATUSES)}.")
@@ -116,9 +118,11 @@ def update_ruling(con: sqlite3.Connection, ruling_id: str, *, who: str, why: str
         hung = _front_links(con, ruling_id, add_fronts, who)
         r = lanes.get(con, lanes.RULING, ruling_id)
         _index(con, "ruling", ruling_id, r["title"], r["words"])
-        con.commit()
+        if commit:
+            con.commit()
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     if v is None and not hung:
         return {"ruling_id": ruling_id, "message": "Nothing changed."}
@@ -141,6 +145,37 @@ def list_rulings(con: sqlite3.Connection, status: str = None) -> dict:
     items = [{**dict(r), "fronts": _fronts_of(con, r["ruling_id"])} for r in rows]
     counts = {s: sum(1 for r in items if r["status"] == s) for s in RULING_STATUSES}
     return {"count": len(items), "by_status": counts, "items": items, "what_this_is": "The rulings register. " + NOT_A_FACT}
+
+
+def add_rulings(con: sqlite3.Connection, *, rulings, who: str) -> dict:
+    """Several rulings in one go, each filed as 'waiting on Andy' (proposed, not yet his word): all of them or none."""
+    from .proposals import BATCH
+    if not isinstance(rulings, list) or not rulings:
+        raise ArepoError("Give the rulings as a list, each with its title and words. Nothing was filed.")
+    if len(rulings) > BATCH:
+        raise ArepoError(f"{len(rulings)} at once is more than {BATCH}: send them in parts. Nothing was filed.")
+    made = []
+    begin_write(con)
+    try:
+        for i, r in enumerate(rulings, start=1):
+            if not isinstance(r, dict):
+                raise ArepoError(f"Ruling {i} isn't a title with its words. None of the {len(rulings)} was filed.")
+            try:
+                made.append(add_ruling(con, title=r.get("title"), words=r.get("words"), who=who, status="waiting on Andy",
+                                       ruled_on=r.get("ruled_on"), source=r.get("source"), fronts=r.get("fronts"),
+                                       came_from=r.get("came_from"), commit=False))
+            except ArepoError as e:
+                raise ArepoError(f"Ruling {i} ({_clean(r.get('title')) or 'no title'}): {e} None of the {len(rulings)} was filed.") from None
+        con.commit()
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    ids = [m["ruling_id"] for m in made]
+    return {"count": len(made), "rulings": ids,
+            "message": f"Filed {len(made)} rulings, each waiting on Andy: proposed, not yet his word. Once he says yes to each one's "
+                       f"words, `arepo ruling-edit ID --status \"in force\" --who \"Andy\" --why \"his yes in chat\"` puts it in "
+                       f"force (the record guard asks him). {NOT_A_FACT}"}
 
 
 # ---------------------------------------------------------------------------------------------------- decisions owed
@@ -222,7 +257,8 @@ def _fronts_of(con, row_id: str) -> list:
 
 
 # ------------------------------------------------------------------------------------------------------- dependencies
-def add_dependency(con: sqlite3.Connection, *, from_id: str, kind: str, on_id: str, who: str, why: str) -> dict:
+def add_dependency(con: sqlite3.Connection, *, from_id: str, kind: str, on_id: str, who: str, why: str, commit: bool = True,
+                   loops: bool = True) -> dict:
     """X waits on Y (X can't happen until Y has) or X follows Y (X is planned to come after Y). Either can be a clock, a
     decision owed, a ruling, a note, a draft, a front or an open item."""
     from .notes import described, what_is
@@ -240,21 +276,56 @@ def add_dependency(con: sqlite3.Connection, *, from_id: str, kind: str, on_id: s
     try:
         row = con.execute("SELECT * FROM depends WHERE from_id = ? AND kind = ? AND on_id = ?", (a, kind, b)).fetchone()
         if row and row["ended_at"] is None:
-            con.rollback()
-            return {"message": f"Already recorded: {a} {kind} {b}."}
+            if commit:
+                con.rollback()
+            return {"from": a, "kind": kind, "on": b, "already": True, "message": f"Already recorded: {a} {kind} {b}."}
         if row:
             raise ArepoError(f"{a} {kind} {b} was recorded and later ended ({row['ended_why']}). Record it the other way, or "
                              "note why it holds again on the thing itself.")
         con.execute("INSERT INTO depends(from_id, kind, on_id, why, added_at, added_by) VALUES (?,?,?,?,?,?)", (a, kind, b, why, now(), who))
         audit(con, who, "depends-add", a, {"kind": kind, "on": b, "why": why})
-        con.commit()
+        if commit:
+            con.commit()
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
-    loop = _cycle(con, a)
+    loop = _cycle(con, a) if loops else None
     return {"from": a, "kind": kind, "on": b,
             "message": f"Recorded: {a} ({described(what_is(con, a))}) {kind} {b} ({described(what_is(con, b))})."
                        + (f" Note: this closes a loop ({' → '.join(loop)}); nothing in it can come first." if loop else "")}
+
+
+def add_dependencies(con: sqlite3.Connection, *, links, who: str) -> dict:
+    """Several dependencies in one go (each from_id, kind, on_id and why): all of them or none. One already recorded is left
+    as it is and counted apart."""
+    from .proposals import BATCH
+    if not isinstance(links, list) or not links:
+        raise ArepoError("Give the dependencies as a list, each with from_id, kind, on_id and why. Nothing was recorded.")
+    if len(links) > BATCH:
+        raise ArepoError(f"{len(links)} at once is more than {BATCH}: send them in parts. Nothing was recorded.")
+    made, already = [], []
+    begin_write(con)
+    try:
+        for i, d in enumerate(links, start=1):
+            if not isinstance(d, dict):
+                raise ArepoError(f"Dependency {i} isn't a from_id, kind, on_id and why. None of the {len(links)} was recorded.")
+            try:
+                res = add_dependency(con, from_id=d.get("from_id"), kind=d.get("kind"), on_id=d.get("on_id"), who=who,
+                                     why=d.get("why"), commit=False, loops=False)
+            except ArepoError as e:
+                raise ArepoError(f"Dependency {i} ({d.get('from_id')} {d.get('kind')} {d.get('on_id')}): {e} "
+                                 f"None of the {len(links)} was recorded.") from None
+            (already if res.get("already") else made).append(f"{res['from']} {res['kind']} {res['on']}")
+        con.commit()
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    loops = sorted({" → ".join(l) for a in {m.split(" ")[0] for m in made} for l in [_cycle(con, a)] if l})
+    return {"count": len(made), "recorded": made, "already": already,
+            "message": f"Recorded {len(made)} dependencies" + (f"; {len(already)} were already there" if already else "") + "."
+                       + (f" Note: these close a loop ({'; '.join(loops)}); nothing in a loop can come first." if loops else "")}
 
 
 def end_dependency(con: sqlite3.Connection, *, from_id: str, kind: str, on_id: str, who: str, why: str) -> dict:

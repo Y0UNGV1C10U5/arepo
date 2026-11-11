@@ -60,11 +60,11 @@ TICKS = frozenset({
     "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
-    "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit",
+    "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
-                         "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup"})
+                         "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting"})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
@@ -608,12 +608,16 @@ _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 # Andy's rules, 11 November 2026: nothing leaves his sight without his yes, and nothing is recorded as his without it.
 # These commands are the only way something is taken out of play, or recorded as his (Arepo's plug refuses both), so
 # their card says so.
-OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit"})
+OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "answer"})
 AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-file",
-                      "draft-edit", "drafts-seed"})
+                      "draft-edit", "drafts-seed", "answer"})
 
 
 def _tick(sub: str) -> str:
+    if sub == "answer":
+        return ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
+                "is ticked in, rejected, put in force or marked held. Allow once only if it's the list you read and these are "
+                "exactly the numbers you gave, yes and no (check the call at the end); otherwise Deny.")
     can = [what for what, subs in (("take something out of play", OUT_OF_PLAY), ("record something as yours", AS_YOURS))
            if sub in subs]
     if can:

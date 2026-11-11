@@ -119,7 +119,7 @@ def payload_sha(payload_json: str) -> str:
     import hashlib
     return hashlib.sha256((payload_json or "").encode("utf-8")).hexdigest()
 
-def _propose(con, kind: str, payload: dict, proposed_by: str, title: str) -> dict:
+def _propose(con, kind: str, payload: dict, proposed_by: str, title: str, commit: bool = True) -> dict:
     proposed_by = (proposed_by or "").strip()
     if not proposed_by:
         raise ArepoError("Say who is proposing it: a person's name, or the AI's.")
@@ -130,9 +130,11 @@ def _propose(con, kind: str, payload: dict, proposed_by: str, title: str) -> dic
         con.execute("INSERT INTO proposals(proposal_id, kind, payload_json, proposed_by, proposed_at, status) VALUES (?,?,?,?,?,'pending')",
                     (pid, kind, body, proposed_by, now()))
         audit(con, proposed_by, "propose", pid, {"kind": kind, "title": title, "sources": payload["sources"], "sha256": payload_sha(body)})
-        con.commit()
+        if commit:
+            con.commit()
     except Exception:
-        con.rollback()
+        if commit:
+            con.rollback()
         raise
     return {"proposal_id": pid, "kind": kind, "status": "pending", "payload": payload,
             "message": f"Proposed {NAMES[kind]}. It is not in the record. It waits for a person's tick."}
@@ -324,7 +326,8 @@ def snapshot_sha(snap: dict) -> str:
     return hashlib.sha256(canonical(snap).encode("utf-8")).hexdigest()
 
 
-def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: str, sources, proposed_by: str) -> dict:
+def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: str, sources, proposed_by: str,
+                   commit: bool = True) -> dict:
     """A change to a clock, letter or contradiction already in the record: the fields it changes and their new words,
     why, and what in the record it rests on. It waits for a person's tick, like any proposal."""
     from .clocks import check_date, check_time, parse_due
@@ -381,7 +384,45 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
     if rid in src:
         raise ArepoError(f"A change to {rid} can't rest on {rid} itself: cite what shows it changed. Nothing was proposed.")
     payload = {"row_id": rid, "kind": kind, "changes": new, "why": why, "sources": src, "from_version": row["version"]}
-    return _propose(con, "change", payload, proposed_by, f"{rid}: {why}")
+    return _propose(con, "change", payload, proposed_by, f"{rid}: {why}", commit=commit)
+
+
+BATCH = 100      # the most proposals, rulings or links made in one call
+
+
+def propose_changes(con: sqlite3.Connection, *, changes, proposed_by: str) -> dict:
+    """Several changes in one go (sorting many contradictions by side, say): each its own proposal, ticked in or rejected on
+    its own, and all of them proposed or none."""
+    if not isinstance(changes, list) or not changes:
+        raise ArepoError("Give the changes as a list, each with row_id, changes, why and sources. Nothing was proposed.")
+    if len(changes) > BATCH:
+        raise ArepoError(f"{len(changes)} at once is more than {BATCH}: send them in parts. Nothing was proposed.")
+    seen = {}
+    for i, c in enumerate(changes, start=1):
+        if not isinstance(c, dict):
+            raise ArepoError(f"Change {i} isn't a row_id with its changes, why and sources. Nothing was proposed.")
+        rid = str(c.get("row_id") or "").strip().upper()
+        if rid in seen:
+            raise ArepoError(f"Changes {seen[rid]} and {i} both change {rid}: give one change per row (it can change several "
+                             "fields). Nothing was proposed.")
+        seen[rid] = i
+    made = []
+    begin_write(con)
+    try:
+        for i, c in enumerate(changes, start=1):
+            try:
+                made.append(propose_change(con, row_id=c.get("row_id"), changes=c.get("changes"), why=c.get("why"),
+                                           sources=c.get("sources"), proposed_by=proposed_by, commit=False))
+            except ArepoError as e:
+                raise ArepoError(f"Change {i} ({c.get('row_id')}): {str(e).replace(' Nothing was proposed.', '')} "
+                                 f"None of the {len(changes)} was proposed.") from None
+        con.commit()
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    return {"count": len(made), "proposed": [{"proposal_id": m["proposal_id"], "row_id": m["payload"]["row_id"]} for m in made],
+            "message": f"Proposed {len(made)} changes, each waiting for a person's tick on its own. None is in the record yet."}
 
 
 def accept_change(con: sqlite3.Connection, p, *, who: str, note: str, at: str) -> str:

@@ -268,6 +268,30 @@ def cmd_decide(a, accept: bool):
     return 0
 
 
+def cmd_waiting(a):
+    from .waiting import render, waiting_on_you
+    con = connect(a.db)
+    print(render(con, waiting_on_you(con), "Waiting on you", "now (not saved: 'arepo report \"waiting on you\"' writes it to a file to answer against)"))
+    return 0
+
+
+def cmd_report(a):
+    from .reports import write_report
+    con = connect(a.db)
+    res = write_report(con, a.what, who=a.who)
+    print(res["message"])
+    return 0
+
+
+def cmd_answer(a):
+    from .reports import answer
+    con = connect(a.db)
+    res = answer(con, a.list, yes=a.yes or "", no=a.no or "", who=a.who, note=a.note or "", ticked=True)
+    print("\n".join(res["lines"]))
+    print(res["message"])
+    return 0
+
+
 def cmd_plug(a):
     from .plug import serve
     serve(a.db, transport=a.transport, host=a.host, port=a.port)
@@ -1184,6 +1208,25 @@ def main(argv=None):
     _db_arg(s)
     s.add_argument("backups", nargs="+", help="Backup files (.db, or .db.gz as the nightly job makes them).")
     s.set_defaults(fn=cmd_verify_backup)
+
+    s = sub.add_parser("waiting", help="Everything waiting on you, in plain words, numbered: proposals to tick, questions to answer, rulings, marks, open items and evidence. Reads only.")
+    _db_arg(s)
+    s.set_defaults(fn=cmd_waiting)
+
+    s = sub.add_parser("report", help="Write a report from the record into a new dated file in the case folder's Outputs folder: 'waiting on you' or 'open register'.")
+    _db_arg(s)
+    s.add_argument("what", choices=("waiting on you", "open register"))
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_report)
+
+    s = sub.add_parser("answer", help="Your yes and no, by number, against a 'waiting on you' list Arepo wrote: proposals ticked in or rejected, rulings put in force, evidence marked held. All of it or none.")
+    _db_arg(s)
+    s.add_argument("--list", required=True, help="The list's file (its name in Outputs is enough).")
+    s.add_argument("--yes", default=None, help="The numbers you said yes to, e.g. 1-40,43.")
+    s.add_argument("--no", default=None, help="The numbers you said no to.")
+    s.add_argument("--who", required=True)
+    s.add_argument("--note", default=None, help="A note kept with each decision.")
+    s.set_defaults(fn=cmd_answer)
 
     s = sub.add_parser("proposals", help="List proposals: facts, clocks, letters and contradictions waiting for a tick (or decided).")
     _db_arg(s)
