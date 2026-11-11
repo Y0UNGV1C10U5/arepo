@@ -13,10 +13,9 @@ import datetime as dt
 import json
 import sqlite3
 
+from .proposals import SIDE_MEANS as SIDE_WORDS   # what each side means, in the words the person reads
 from .proposals import payload_sha
 
-SIDE_WORDS = {"our record": "a defect in our own record, to fix",
-              "their evidence": "the other side's own papers disagreeing with each other: an asset, not a defect"}
 FIELD_WORDS = {
     "clock": {"label": "what falls due", "due_text": "the date as written", "due_date": "the day", "due_time": "the time",
               "due_second_zone": "the time in the second zone", "status": "status", "source_status": "status as written",

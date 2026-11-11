@@ -33,7 +33,11 @@ NAMES = {"clock": "a clock", "letter": "a letter", "contradiction": "a contradic
 LATER = {"clock": ("kind", "starts_on", "ends_on", "condition_text", "owner"), "letter": (), "contradiction": ("side",)}
 LATER_ALL = frozenset(f for fs in LATER.values() for f in fs)
 CLOCK_KINDS = ("date", "window", "condition")
-SIDES = ("our record", "their evidence")
+SIDES = ("our record", "their evidence", "the court's papers")
+SIDE_MEANS = {"our record": "a defect in our own record, to fix",
+              "their evidence": "the other side's own papers disagreeing with each other: an asset, not a defect",
+              "the court's papers": "the court's own papers disagreeing (a minute order and the docket, say): not ours to fix and "
+                                    "not theirs to use; a point to raise with the court"}
 # What a ticked change may alter. A clock's status ('vacated', 'done', 'met') takes it off the live clocks; its words stay.
 CHANGEABLE = {"clock": ("label", "due_text", "due_date", "due_time", "due_second_zone", "status") + LATER["clock"],
               "letter": ("date_text", "channel", "parties", "content", "status"),
@@ -373,9 +377,11 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
                          "starts or ends (starts_on, ends_on). Nothing was proposed.")
     if kind == "contradiction" and new.get("side") is not None:
         new["side"] = new["side"].lower()
+        if new["side"].replace("’", "'") in SIDES:
+            new["side"] = new["side"].replace("’", "'")
         if new["side"] not in SIDES:
-            raise ArepoError(f"A contradiction's side is '{SIDES[0]}' (a defect in our record, to fix) or '{SIDES[1]}' "
-                             "(the other side's evidence disagreeing with itself, an asset). Nothing was proposed.")
+            raise ArepoError("A contradiction's side is " + "; ".join(f"'{k}' ({v})" for k, v in SIDE_MEANS.items())
+                             + ". Nothing was proposed.")
     unchanged = [f for f, v in new.items() if row[f] == v]
     if len(unchanged) == len(new):
         raise ArepoError(f"{rid} already says that. Nothing was proposed.")

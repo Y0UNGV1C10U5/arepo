@@ -61,13 +61,16 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
     arrivals += [{"doc_id": d["doc_id"], "file": d["file"], "state": f"being taken in: {d['pages_done']} of {d['pages']} pages done"}
                  for d in t["in_progress"]]
     unsent = [dict(r) for r in con.execute("SELECT draft_id, title, kind, changed_at FROM drafts WHERE status = 'draft' ORDER BY draft_id")]
-    # A defect is an open contradiction in our own record, or one not sorted yet. One inside the other side's evidence (their
-    # two papers disagreeing) is an asset, not a defect: it's counted apart.
-    defects = [dict(r) for r in con.execute("SELECT d_id, title, why, side FROM contradictions WHERE status = 'open' "
-                                            "AND (side IS NULL OR side != 'their evidence') ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
-    theirs = [dict(r) for r in con.execute("SELECT d_id, title FROM contradictions WHERE status = 'open' AND side = 'their evidence' "
-                                           "ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
-    unsorted = sum(1 for d in defects if not d["side"])
+    # A defect is an open contradiction in our own record. One not sorted yet is counted apart, so the footer never calls it
+    # a defect before anyone has looked (Fable, 11 November 2026); one inside the other side's evidence (their two papers
+    # disagreeing) is an asset, and one inside the court's own papers is a point to raise with the court: both listed apart.
+    def open_by_side(where: str, cols: str = "d_id, title") -> list:
+        return [dict(r) for r in con.execute(f"SELECT {cols} FROM contradictions WHERE status = 'open' AND {where} "
+                                             "ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
+    defects = open_by_side("side = 'our record'", "d_id, title, why, side")
+    unsorted = open_by_side("(side IS NULL OR side NOT IN ('our record', 'their evidence', 'the court''s papers'))", "d_id, title, side")
+    theirs = open_by_side("side = 'their evidence'")
+    courts = open_by_side("side = 'the court''s papers'")
     soon = upcoming(con, within_days=clock_days, as_of=as_of)
     nxt = upcoming(con, as_of=as_of)["clocks"][:1]
     items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
@@ -80,6 +83,8 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
         fields.append(f"{len(unsent)} unsent")
     if defects:
         fields.append(_n(len(defects), "defect"))
+    if unsorted:
+        fields.append(_n(len(unsorted), "contradiction") + " to sort")
     late = soon["overdue"]
     if late["count"]:
         fields.append(f"{late['count']} overdue")
@@ -99,9 +104,13 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
         "drafted_not_sent": {**cut(unsent, "list_drafts lists them all"),
                              "from": "drafts and filings still at draft; the mailbox's own drafts live outside the record and are added by whoever shows this"},
         "live_defects": {**cut(defects, "contradictions(status='open') lists them all"),
-                         "from": "open contradictions in our record, or not sorted yet" + (f" ({unsorted} not sorted)" if unsorted else "")},
+                         "from": "open contradictions in our own record: defects to fix"},
+        "contradictions_to_sort": {**cut(unsorted, "contradictions(status='open') lists them all"),
+                                   "from": "open contradictions nobody has sorted by side yet: not counted as defects until they are"},
         "contradictions_in_their_evidence": {**cut(theirs, "contradictions(status='open') lists them all"),
                                              "from": "open contradictions inside the other side's evidence: assets, not defects"},
+        "contradictions_in_the_courts_papers": {**cut(courts, "contradictions(status='open') lists them all"),
+                                                "from": "open contradictions inside the court's own papers: points to raise with the court"},
         "last_read": channels_last_read(con),
         "next_clock": nxt[0] if nxt else None,
         f"clocks_inside_{clock_days}_days": {"count": len(soon["clocks"]), "items": soon["clocks"], "from": "the clocks, nearest first"},
@@ -424,10 +433,12 @@ def render_register(r: dict) -> str:
     d = r["live_defects"]
     L.append(f"Live defects ({d['from']}): {d['count']}")
     L += [f"  {x['d_id']} {x['title'][:90]}" for x in d["items"]] + more(d)
-    t = r.get("contradictions_in_their_evidence")
-    if t:
-        L.append(f"Contradictions in their evidence ({t['from']}): {t['count']}")
-        L += [f"  {x['d_id']} {x['title'][:90]}" for x in t["items"]] + more(t)
+    for key, name in (("contradictions_to_sort", "Contradictions to sort"), ("contradictions_in_their_evidence", "Contradictions in their evidence"),
+                      ("contradictions_in_the_courts_papers", "Contradictions in the court's papers")):
+        t = r.get(key)
+        if t:
+            L.append(f"{name} ({t['from']}): {t['count']}")
+            L += [f"  {x['d_id']} {x['title'][:90]}" for x in t["items"]] + more(t)
     key = next(k for k in r if k.startswith("clocks_inside_"))
     c = r[key]
     L.append(f"Clocks inside {key.split('_')[2]} days ({c['from']}): {c['count']}")

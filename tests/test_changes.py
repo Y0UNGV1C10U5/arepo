@@ -58,7 +58,7 @@ def test_a_moved_date_rewrites_the_words_from_the_day_and_both_zones(sample_db):
     _tick(con, pid)
     k1 = con.execute("SELECT * FROM clocks WHERE clock_id = 'K1'").fetchone()
     assert k1["due_date"] == "2025-01-17" and k1["due_text"] == "Friday 17 January 2025" and k1["version"] == 2
-    assert open_register(con, as_of="2025-01-12T12:00:00+00:00")["footer"].startswith("open: 1 defect · next clock K1 Responses due: Friday 17 January 2025")
+    assert open_register(con, as_of="2025-01-12T12:00:00+00:00")["footer"].startswith("open: 1 contradiction to sort · next clock K1 Responses due: Friday 17 January 2025")
     # Words that name a plain day carry the day with them; words that don't must come with a day, or with none.
     pid = proposals.propose_change(con, row_id="K1", changes={"due_text": "Mon 1/20/2025"}, why="Made up: moved again.",
                                    sources=["C1"], proposed_by="Hermes")["proposal_id"]
