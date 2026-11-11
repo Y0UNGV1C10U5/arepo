@@ -593,8 +593,6 @@ _AREPO_CODE = "This runs Arepo's own code directly, outside the plug, where its 
 _PY_UNSEEN = ("This code saves into the case folder under names it works out as it runs, so the guard can't "
               "check they're new. " + _NEW_FILES)
 _PY_COMMANDS = "This code runs commands on the case folder that the guard can't read. " + _IF_ASKED
-_PY_MOVES = ("This code moves, renames or deletes files by names the guard can't place, and they may be in the case folder. "
-             + _IF_ASKED)
 _SCRIPT_WRITES = "This one-line script writes into the case folder, and the guard can't check the file names. " + _NEW_FILES
 _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASKED
 _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
@@ -1101,8 +1099,6 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
         rel = [l for l in lits if l and len(l) < 300 and not l.startswith(("/", "~", "$")) and ("." in l or "/" in l)]
         if s.in_case(cwd) or (cwd is None and any(s.found_in_case(l) for l in rel)):
             blocks.append(_KEEP)
-        elif cwd is None and (rel or not lits):
-            asks.append(_PY_MOVES)
     if names_case or case_paths:
         if moves:
             blocks.append(_KEEP)

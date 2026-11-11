@@ -541,7 +541,7 @@ def test_ordinary_commands_that_reach_the_case_folder_are_judged(world):
     # Moving or renaming with pathlib.
     assert action(ask("execute_code", {"code": f"from pathlib import Path\nPath({str(case / 'letter.pdf')!r}).rename('/tmp/x.pdf')"})) == "block"
     assert action(ask("execute_code", {"code": "from pathlib import Path\nPath('letter.pdf').rename('old.pdf')"})) == "block"
-    assert action(ask("execute_code", {"code": "from pathlib import Path\nPath('unknown-name.pdf').unlink()"})) == "approve"
+    assert action(ask("execute_code", {"code": "from pathlib import Path\nPath('unknown-name.pdf').unlink()"})) == "go"   # no case file has that name
     assert action(ask("execute_code", {"code": "import pandas as pd\ndf = df.rename(columns={'a': 'b'})\ns = 'x'.replace('x', 'y')"})) == "go"
     # Unpacking into the case folder; a program whose output is a plain argument.
     assert action(ask("terminal", {"command": "tar xf /tmp/bundle.tar", **here})) == "approve"
