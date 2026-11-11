@@ -387,7 +387,7 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
             "SELECT d.decision_id, d.question, d.blocks FROM decisions d JOIN lane_links l ON l.from_id = d.decision_id "
             "WHERE l.target_id = ? AND d.status = 'open' ORDER BY d.decision_id", (fid,))]
         rulings = [dict(r) for r in con.execute(
-            "SELECT r.ruling_id, r.title, r.words, r.status FROM rulings r JOIN lane_links l ON l.from_id = r.ruling_id "
+            "SELECT r.ruling_id, r.title, r.status FROM rulings r JOIN lane_links l ON l.from_id = r.ruling_id "
             "WHERE l.target_id = ? AND r.status != 'superseded' ORDER BY r.ruling_id", (fid,))]
         papers = [dict(r) for r in con.execute("SELECT draft_id, title, kind, status FROM drafts WHERE front_id = ? ORDER BY draft_id", (fid,))]
         contra = [dict(r) for r in con.execute(
@@ -406,11 +406,17 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
                        **({"not_written_yet": missing} if missing else {})})
     loose_q = [dict(r) for r in con.execute("SELECT decision_id, question, blocks FROM decisions WHERE status = 'open' AND decision_id NOT IN "
                                             "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY decision_id")]
-    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, words, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
+    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
                                             "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY ruling_id")]
     unhung = [r[0] for r in con.execute(f"SELECT clock_id FROM clocks WHERE {LIVE} AND clock_id NOT IN "
                                         "(SELECT target_id FROM lane_links l JOIN fronts f ON f.front_id = l.from_id) ORDER BY clock_id")]
-    return {"today": today.isoformat(), "fronts": fronts, "decisions_owed_on_no_front": loose_q, "rulings_on_no_front": loose_r,
+    # Each ruling's own words, once: a ruling governing three fronts is listed on each by name, and its words are here
+    # (the outside review's B8: the words are what an answer has to follow).
+    named = {r["ruling_id"] for f in fronts for r in f["rulings"]} | {r["ruling_id"] for r in loose_r}
+    words = {r[0]: r[1] for r in con.execute(f"SELECT ruling_id, words FROM rulings WHERE ruling_id IN ({', '.join('?' * len(named))})",
+                                              sorted(named))} if named else {}
+    return {"today": today.isoformat(), "fronts": fronts, "rulings_in_their_own_words": words,
+            "decisions_owed_on_no_front": loose_q, "rulings_on_no_front": loose_r,
             "live_clocks_on_no_front": {"count": len(unhung), "items": unhung}, "order": order_check(con),
             "what_this_is": ("The brief: each live front with its dates, steps, rulings, decisions owed and papers, computed from the "
                              "links between them now. What isn't linked to a front can't be shown on it: the lists of things on no "
