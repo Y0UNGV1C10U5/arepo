@@ -689,3 +689,6 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
 - Batches: propose_changes, add_rulings and add_dependencies take a list, all or none. Plug rule 34.
 - The guard judges a write to its own files by what a command writes or removes, not a pattern in its words, so a
   listing no longer asks. 253 pass on Sonic; live at 20:26 (setup log 280).
+- Contradictions: a third side, "the court's papers" (the court's own papers disagreeing: a point to raise with the
+  court); the footer counts defects (our own record) and, apart, the contradictions still to sort; the register lists
+  those, theirs and the court's apart. 254 pass on Sonic; live at 20:34 (setup log 281).
