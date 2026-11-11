@@ -37,15 +37,17 @@ def test_session_start_leaves_out_whole_parts_to_arrive_whole_and_says_which(sam
     # Against a window a little too small for all of it, the first spare goes, whole, and only that.
     budget = len(plug._text(full)) - 1
     fitted = plug._within(full, budget=budget)
-    assert fitted["left_out"] == ["open_register"] and len(plug._text(fitted)) <= budget
-    assert fitted["open_register"]["footer"] == full["open_register"]["footer"]   # the footer line still comes
-    assert "Read it with open_register" in fitted["open_register"]["left_out"]
-    assert all(fitted[k] == full[k] for k in full if k != "open_register")
+    assert fitted["left_out"] == ["brief"] and len(plug._text(fitted)) <= budget
+    assert "Read it with brief" in fitted["brief"]["left_out"]
+    assert all(fitted[k] == full[k] for k in full if k != "brief")
+    two = plug._within(full, budget=len(plug._text(full)) - len(plug._text(full["brief"])))
+    assert two["left_out"] == ["brief", "open_register"]
+    assert two["open_register"]["footer"] == full["open_register"]["footer"]          # the footer line still comes
     # Against a tiny window every spare goes, in order, each saying how to read it; what's left out isn't read.
     monkeypatch.setattr(plug, "ANSWER_CHARS", 1_000)
     srv = plug.build_server(db)
     small = _call(srv, "session_start", given_to="Andy", mark=False)["result"]
-    assert small["left_out"] == ["open_register", "review", "progress", "clocks", "brief"]
+    assert small["left_out"] == ["brief", "open_register", "review", "progress", "clocks"]
     assert "Read it with clocks" in small["clocks"]["left_out"] and small["case_info"] == full["case_info"]
     _call(srv, "open_fact", fact_id="F0001")
     refused = _call(srv, "propose_clock", label="Hearing", due_date="2026-12-03", sources=["K1", "F0001"], proposed_by="Hermes")

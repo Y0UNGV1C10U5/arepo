@@ -83,8 +83,10 @@ INSTRUCTIONS = instructions({})
 ANSWER_CHARS = 90_000
 OPEN_MANY_MAX = 20
 # What session_start leaves out first when it would be too long to arrive whole, and how each part is read on its own.
-SESSION_START_SPARES = (("open_register", "open_register"), ("review", "review"), ("progress", "progress with mark=False"),
-                        ("clocks", "clocks"), ("brief", "brief"))
+# The brief goes first: it's the biggest part by far (88,000 characters on the live record, 11 November 2026), so leaving
+# it out alone keeps everything else, where leaving the small parts out first lost them all and the brief as well.
+SESSION_START_SPARES = (("brief", "brief"), ("open_register", "open_register"), ("review", "review"),
+                        ("progress", "progress with mark=False"), ("clocks", "clocks"))
 
 
 def _plain(o):
