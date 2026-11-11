@@ -33,6 +33,8 @@ by itself.
 | A tick, or any other change to the record outside the plug | asks, one exact command at a time | `test_a_tick_asks_first_one_exact_command_at_a_time` |
 | The same when nobody would be asked (approvals off, /yolo, a one-shot run, a scheduled job) | refused | `test_a_tick_is_refused_when_nobody_would_be_asked`, `test_every_record_card_is_refused_when_nobody_would_be_asked` |
 | A tick into any database but the plug's record, or a command that points `AREPO_DB` elsewhere | refused | `test_a_tick_goes_only_into_the_record_the_plug_reads` |
+| Any other arepo command that writes, pointed at another database; `--db` named twice; a shortened `--d` | refused (arepo itself takes no shortened options) | `test_anything_that_writes_goes_only_into_the_plugs_record`, `test_arepo_takes_no_shortened_options`, `test_repeated_db_flags_cannot_redirect_an_approved_tick` |
+| Plain commands that reach the case folder: a database named relatively from Python, pathlib renames and deletes, unpacking with tar or 7z, a program whose output is a plain argument (pdftotext, qpdf, convert ...), a script's own arguments, `source FILE`, a script too long to read whole | refused, or asks where the guard can't place the name | `test_ordinary_commands_that_reach_the_case_folder_are_judged`, `test_sourced_script_must_be_judged` |
 | Taking something out of play (a note parked, a dead end, done, in record or merged; evidence held; a front's aim or state; a ruling superseded; a decision dropped): the plug refuses it, and the command that does it | asks, saying it can take something out of play; refused when nobody would be asked | `test_taking_something_out_of_play_asks_first`, `test_the_command_line_does_it_and_the_plug_does_not` |
 | A case database opened directly; Arepo's own code run directly | asks | `test_the_database_opens_only_through_arepo` |
 | Deleting, moving or overwriting anything in the case folder (shell, Python, the file tools) | refused | `test_nothing_in_the_case_folder_is_deleted_moved_or_overwritten`, `test_python_writes_are_judged_by_where_they_land` |
@@ -62,6 +64,10 @@ are switched off for the case because a helper could run under another profile.
 | Protection | Proof |
 |---|---|
 | A moved-in item's label (the old record's own words) is set once: it can't be changed, removed or written over | `test_lists_show_everything_with_the_old_records_own_words` |
+| Facts and what they rest on, banked text, documents with their pages, and the old record's sections: changing, removing or writing over them is refused, and if someone sets the triggers aside, the check catches it against fingerprints the log vouches for (rewriting those, or wiping them and starting again, is caught too) | `test_prints.py`, `test_approved_fact_rewrite_must_be_refused_or_detected` |
+| Every reference a fact makes is looked up each time, never taken from a flag saying it was found | `test_deleted_fact_source_must_break_the_check` |
+| A sign-off carries to a rebuilt record only from a whole log of the same case, and only to the very file signed off | `test_sign_offs_come_only_from_a_whole_log_of_this_case`, `test_carry_signoff_must_bind_the_file_at_signoff` |
+| A delivery's trial run changes nothing; a real run takes back only the copies Arepo made, and keeps inside the case folder | `test_receive_dry_run_must_not_delete_staged_files` |
 | Nothing changes the record without a tick: changed rows keep every earlier version; nothing is deleted or replaced | the trigger tests across `tests/` (for example `test_a_version_7_record_comes_up_to_8_with_every_fingerprint_still_holding`) |
 | A tick of a whole list goes in whole or not at all, even if it's killed part-way (at over 30 points and at its commit) | `test_a_tick_killed_at_any_point_leaves_all_of_its_list_or_none` |
 | Two writers and a stream of backups at once: nothing lost or doubled | `test_two_writers_and_a_backup_at_once_lose_nothing` |

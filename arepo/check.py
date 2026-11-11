@@ -214,9 +214,17 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     say("")
     say("Things that must be right (any problem here turns the strip red):")
 
-    # 1. every reference a fact makes, of any kind, lands on something real
-    bad_refs = con.execute("SELECT f.fact_id, f.title, s.ref_text, s.ref_kind FROM fact_sources s JOIN facts f USING(fact_id) "
-                           "WHERE s.resolved = 0 AND f.status != 'retired' ORDER BY f.fact_id").fetchall()
+    # 1. every reference a fact makes, of any kind, lands on something real: the thing itself is looked up, never a flag
+    #    saying it was found once (the outside review's B2)
+    bad_refs = con.execute(
+        "SELECT f.fact_id, f.title, s.ref_text, s.ref_kind FROM fact_sources s JOIN facts f USING(fact_id) "
+        "WHERE f.status != 'retired' AND (s.resolved = 0 OR NOT ("
+        " (s.ref_kind IN ('bank_section','bank_pinpoint') AND EXISTS (SELECT 1 FROM bank b WHERE b.bank_id = s.target_id))"
+        " OR (s.ref_kind = 'correspondence' AND EXISTS (SELECT 1 FROM correspondence c WHERE c.corr_id = s.target_id))"
+        " OR (s.ref_kind = 'contradiction' AND EXISTS (SELECT 1 FROM contradictions d WHERE d.d_id = s.target_id))"
+        " OR (s.ref_kind = 'page' AND EXISTS (SELECT 1 FROM pages p WHERE p.stamp = s.target_id))"
+        " OR (s.ref_kind = 'statement' AND EXISTS (SELECT 1 FROM statements t WHERE t.statement_id = s.target_id))"
+        " OR s.ref_kind = 'external')) ORDER BY f.fact_id").fetchall()
     if bad_refs:
         blocking += len(bad_refs)
         say(f"  ✗ {len(bad_refs)} references from facts point at things that aren't in the record. First ones:")
@@ -233,6 +241,24 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         say(f"  ✗ {len(bare)} facts ticked in Arepo have no real source: " + ", ".join(r["fact_id"] for r in bare[:10]) + ".")
     else:
         say("  ✓ Every fact ticked in Arepo stands on at least one real source.")
+
+    # 1c. what the record says in its own words is what the log vouched for (the outside review's B1 and C1)
+    from .prints import WORDS, problems as print_problems
+    pp = print_problems(con)
+    wrong = len(pp["changed"]) + len(pp["unvouched"]) + len(pp["gone"]) + len(pp["prints"])
+    reported["prints"] = {k: len(v) for k, v in pp.items()}
+    if wrong:
+        blocking += wrong
+        for key, words in (("changed", "changed since the log vouched for them"), ("unvouched", "aren't vouched for by the log (added outside Arepo)"),
+                           ("gone", "are gone, though the log vouched for them")):
+            if pp[key]:
+                kinds = Counter(x.split(" ", 1)[0] for x in pp[key])
+                say(f"  ✗ {len(pp[key])} " + ", ".join(f"{n} {WORDS[k]}" for k, n in kinds.items()) + f" {words}: "
+                    + ", ".join(x.split(" ", 1)[1] for x in pp[key][:8]) + ("..." if len(pp[key]) > 8 else "") + ".")
+        for line in pp["prints"][:5]:
+            say(f"  ✗ The fingerprints themselves were changed: {line}.")
+    else:
+        say("  ✓ Every fact, banked text, document and old section is word for word what the log vouched for.")
 
     # 2. page reviews' internal bank references
     bad_page_bank = con.execute("SELECT r.review_id, p.stamp, d.file_name, p.page_num, r.bank_ref FROM page_reviews r JOIN pages p USING(page_id) JOIN documents d USING(doc_id) "

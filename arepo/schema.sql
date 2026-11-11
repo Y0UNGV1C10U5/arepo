@@ -940,3 +940,92 @@ CREATE TRIGGER IF NOT EXISTS labels_no_delete BEFORE DELETE ON labels
 BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: it is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS labels_no_replace BEFORE INSERT ON labels WHEN EXISTS (SELECT 1 FROM labels WHERE object_id = NEW.object_id)
 BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: once set, it never changes.'); END;
+
+-- Schema 9 (the outside review of 10 November 2026, B1-B4 and C1): what the record says in its own words is kept, and the log
+-- vouches for it. A fact with its sources, a banked text, a document with its pages and a section of the old record are each
+-- fingerprinted when Arepo writes them; the log entry made at the same time carries one fingerprint of the set. The record
+-- check works each one out again (arepo/prints.py). The triggers below refuse the ordinary ways of changing them.
+CREATE TABLE IF NOT EXISTS prints (
+  object_id TEXT NOT NULL,                    -- F0012, S6.13, DOC0004, a section's id
+  kind      TEXT NOT NULL CHECK (kind IN ('fact','bank','document','legacy_section')),
+  sha256    TEXT NOT NULL,                    -- its fingerprint as it stood when it was written
+  seq       INTEGER NOT NULL,                 -- the log entry that vouches for it
+  PRIMARY KEY (object_id, kind, seq)
+);
+CREATE TRIGGER IF NOT EXISTS prints_no_update BEFORE UPDATE ON prints
+BEGIN SELECT RAISE(ABORT, 'A fingerprint the log vouched for is kept as it was made.'); END;
+CREATE TRIGGER IF NOT EXISTS prints_no_delete BEFORE DELETE ON prints
+BEGIN SELECT RAISE(ABORT, 'A fingerprint the log vouched for is kept as it was made.'); END;
+CREATE TRIGGER IF NOT EXISTS prints_no_replace BEFORE INSERT ON prints
+WHEN EXISTS (SELECT 1 FROM prints WHERE object_id = NEW.object_id AND kind = NEW.kind AND seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'A fingerprint the log vouched for is kept as it was made.'); END;
+
+CREATE TRIGGER IF NOT EXISTS facts_kept BEFORE UPDATE ON facts
+BEGIN SELECT RAISE(ABORT, 'A fact is kept as it went into the record. One that''s wrong is answered by another fact, ticked in.'); END;
+CREATE TRIGGER IF NOT EXISTS facts_no_delete BEFORE DELETE ON facts
+BEGIN SELECT RAISE(ABORT, 'Facts are kept. One that''s wrong is answered by another fact, ticked in.'); END;
+CREATE TRIGGER IF NOT EXISTS facts_no_replace BEFORE INSERT ON facts WHEN EXISTS (SELECT 1 FROM facts WHERE fact_id = NEW.fact_id)
+BEGIN SELECT RAISE(ABORT, 'A fact is kept as it went into the record: one can''t be written over.'); END;
+-- A reference the import couldn't place yet may be marked found once, by the import; nothing else about it changes.
+CREATE TRIGGER IF NOT EXISTS fact_sources_kept BEFORE UPDATE ON fact_sources
+WHEN NOT (OLD.resolved = 0 AND NEW.resolved = 1 AND NEW.source_id = OLD.source_id AND NEW.fact_id = OLD.fact_id
+          AND NEW.ref_text = OLD.ref_text AND NEW.ref_kind = OLD.ref_kind AND NEW.note IS OLD.note)
+BEGIN SELECT RAISE(ABORT, 'What a fact rests on is kept as it went into the record.'); END;
+CREATE TRIGGER IF NOT EXISTS fact_sources_no_delete BEFORE DELETE ON fact_sources
+BEGIN SELECT RAISE(ABORT, 'What a fact rests on is kept as it went into the record.'); END;
+CREATE TRIGGER IF NOT EXISTS fact_sources_no_replace BEFORE INSERT ON fact_sources
+WHEN EXISTS (SELECT 1 FROM fact_sources WHERE source_id = NEW.source_id)
+BEGIN SELECT RAISE(ABORT, 'What a fact rests on is kept as it went into the record: it can''t be written over.'); END;
+
+-- Banked text is kept word for word. The one change allowed: an OCR file's empty text is filled in at the end of intake.
+CREATE TRIGGER IF NOT EXISTS bank_kept BEFORE UPDATE ON bank
+WHEN NOT (OLD.text = '' AND NEW.bank_id = OLD.bank_id AND NEW.kind = OLD.kind AND NEW.label = OLD.label AND NEW.title = OLD.title
+          AND NEW.parent_id IS OLD.parent_id AND NEW.line_start IS OLD.line_start AND NEW.line_end IS OLD.line_end
+          AND NEW.legacy_ref IS OLD.legacy_ref AND NEW.grade IS OLD.grade AND NEW.page_num IS OLD.page_num
+          AND NEW.added_at IS OLD.added_at)
+BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word as it went into the record.'); END;
+CREATE TRIGGER IF NOT EXISTS bank_no_delete BEFORE DELETE ON bank
+BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word as it went into the record.'); END;
+CREATE TRIGGER IF NOT EXISTS bank_no_replace BEFORE INSERT ON bank WHEN EXISTS (SELECT 1 FROM bank WHERE bank_id = NEW.bank_id)
+BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word: it can''t be written over.'); END;
+
+-- A document keeps its file, name and fingerprint; where its file sits now, and how that was confirmed, are recorded as found.
+CREATE TRIGGER IF NOT EXISTS documents_kept BEFORE UPDATE OF doc_id, case_id, file_name, file_path, sha256, container_type,
+  source_location, added_at, legacy_ref ON documents
+WHEN NOT (NEW.doc_id IS OLD.doc_id AND NEW.case_id IS OLD.case_id AND NEW.file_name IS OLD.file_name AND NEW.file_path IS OLD.file_path
+          AND NEW.sha256 IS OLD.sha256 AND NEW.container_type IS OLD.container_type AND NEW.source_location IS OLD.source_location
+          AND NEW.added_at IS OLD.added_at AND NEW.legacy_ref IS OLD.legacy_ref)
+BEGIN SELECT RAISE(ABORT, 'A document is kept as it went into the record: its file, name and fingerprint never change.'); END;
+CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON documents
+BEGIN SELECT RAISE(ABORT, 'Documents are kept.'); END;
+CREATE TRIGGER IF NOT EXISTS documents_no_replace BEFORE INSERT ON documents WHEN EXISTS (SELECT 1 FROM documents WHERE doc_id = NEW.doc_id)
+BEGIN SELECT RAISE(ABORT, 'A document is kept as it went into the record: one can''t be written over.'); END;
+CREATE TRIGGER IF NOT EXISTS pages_kept BEFORE UPDATE OF page_id, doc_id, page_num, stamp, legacy_ref ON pages
+WHEN NOT (NEW.page_id IS OLD.page_id AND NEW.doc_id IS OLD.doc_id AND NEW.page_num IS OLD.page_num AND NEW.stamp IS OLD.stamp
+          AND NEW.legacy_ref IS OLD.legacy_ref)
+BEGIN SELECT RAISE(ABORT, 'A page keeps its stamp and its place in its document.'); END;
+CREATE TRIGGER IF NOT EXISTS pages_no_delete BEFORE DELETE ON pages
+BEGIN SELECT RAISE(ABORT, 'Pages are kept: a stamp is issued once and never reused.'); END;
+CREATE TRIGGER IF NOT EXISTS pages_no_replace BEFORE INSERT ON pages WHEN EXISTS (SELECT 1 FROM pages WHERE page_id = NEW.page_id)
+BEGIN SELECT RAISE(ABORT, 'Pages are kept: a stamp is issued once and never reused.'); END;
+
+CREATE TRIGGER IF NOT EXISTS legacy_sections_kept BEFORE UPDATE OF section_id, heading, text, line_start, line_end, source_file ON legacy_sections
+WHEN NOT (NEW.section_id IS OLD.section_id AND NEW.heading IS OLD.heading AND NEW.text IS OLD.text AND NEW.line_start IS OLD.line_start
+          AND NEW.line_end IS OLD.line_end AND NEW.source_file IS OLD.source_file)
+BEGIN SELECT RAISE(ABORT, 'A section of the old record is kept word for word.'); END;
+CREATE TRIGGER IF NOT EXISTS legacy_sections_no_delete BEFORE DELETE ON legacy_sections
+BEGIN SELECT RAISE(ABORT, 'A section of the old record is kept word for word.'); END;
+CREATE TRIGGER IF NOT EXISTS legacy_sections_no_replace BEFORE INSERT ON legacy_sections
+WHEN EXISTS (SELECT 1 FROM legacy_sections WHERE section_id = NEW.section_id)
+BEGIN SELECT RAISE(ABORT, 'A section of the old record is kept word for word: it can''t be written over.'); END;
+
+-- The same replacement hole, closed in the tables that came later (B3, B4).
+CREATE TRIGGER IF NOT EXISTS depends_no_replace BEFORE INSERT ON depends
+WHEN EXISTS (SELECT 1 FROM depends WHERE from_id = NEW.from_id AND kind = NEW.kind AND on_id = NEW.on_id)
+BEGIN SELECT RAISE(ABORT, 'A dependency is kept as it was made: it can''t be written over.'); END;
+CREATE TRIGGER IF NOT EXISTS channel_reads_no_replace BEFORE INSERT ON channel_reads
+WHEN EXISTS (SELECT 1 FROM channel_reads WHERE read_no = NEW.read_no)
+BEGIN SELECT RAISE(ABORT, 'A channel read is kept as recorded: it can''t be written over.'); END;
+CREATE TRIGGER IF NOT EXISTS row_versions_no_replace BEFORE INSERT ON row_versions
+WHEN EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.row_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version is kept as made: it can''t be written over.'); END;

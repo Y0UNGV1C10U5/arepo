@@ -119,6 +119,8 @@ def _allow_statement_sources(con: sqlite3.Connection) -> None:
     con.execute("DROP TABLE fact_sources")
     con.execute("ALTER TABLE fact_sources_v4 RENAME TO fact_sources")
     con.execute("CREATE INDEX IF NOT EXISTS fact_sources_fact ON fact_sources(fact_id)")
+    for stmt in schema_statements("CREATE TRIGGER IF NOT EXISTS fact_sources_"):   # they went with the old table
+        con.execute(stmt)
 
 
 def schema_statements(prefix: str = "") -> list:
@@ -154,7 +156,8 @@ EARLY_COLUMNS = (("page_reviews", "intake_doc", "TEXT REFERENCES documents(doc_i
                  ("clocks", "status", "TEXT"), ("clocks", "version", "INTEGER NOT NULL DEFAULT 1"),
                  ("correspondence", "version", "INTEGER NOT NULL DEFAULT 1"), ("contradictions", "version", "INTEGER NOT NULL DEFAULT 1"),
                  ("clocks", "kind", "TEXT"), ("clocks", "starts_on", "TEXT"), ("clocks", "ends_on", "TEXT"),
-                 ("clocks", "condition_text", "TEXT"), ("clocks", "owner", "TEXT"), ("contradictions", "side", "TEXT"))
+                 ("clocks", "condition_text", "TEXT"), ("clocks", "owner", "TEXT"), ("contradictions", "side", "TEXT"),
+                 ("bank", "added_at", "TEXT"))   # schema 9's bank trigger names it, so it must be there before the trigger is made
 # Schema 6's triggers kept a ticked-in row as written; schema 7 lets any row change by a ticked change, every version kept.
 OLD_TRIGGERS = ("clocks_ticked_kept", "clocks_ticked_no_delete", "correspondence_ticked_kept", "correspondence_ticked_no_delete",
                 "contradictions_ticked_kept", "contradictions_ticked_no_delete",
@@ -229,6 +232,14 @@ def migrate(path: str, who: str = "arepo") -> str:
         after = _broken_links(con)
         if after:
             raise ArepoError(f"Bringing {path} up to date would leave {after}. Nothing was changed.")
+        from . import prints
+        printed = 0
+        if not con.execute("SELECT 1 FROM prints LIMIT 1").fetchone():
+            objs = prints.everything(con)
+            if objs:
+                prints.vouch(con, objs, who, "fingerprint", None, {"why": "the record's own words, fingerprinted as they stand when "
+                                                                          "this Arepo first keeps fingerprints; the check compares from here on"})
+                printed = len(objs)
         set_meta(con, "schema_version", SCHEMA_VERSION)
         audit(con, who, "migrate", None, {"from": v, "to": SCHEMA_VERSION, **counts})
         con.commit()
@@ -239,6 +250,9 @@ def migrate(path: str, who: str = "arepo") -> str:
         con.execute("PRAGMA foreign_keys = ON")
         con.close()
     msg = f"Brought {path} up to version {SCHEMA_VERSION}."
+    if printed:
+        msg += (f" Fingerprinted what the record says in its own words ({printed} facts, banked texts, documents and old sections), "
+                "as they stand now; the record check compares against these from here on.")
     files = {k: n for k, n in counts.items() if not k.startswith("clocks")}
     if files:
         msg += " Files fingerprinted where they sit now: " + "; ".join(f"{n} {k}" for k, n in files.items()) + "."

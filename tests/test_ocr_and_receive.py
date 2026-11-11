@@ -115,8 +115,9 @@ def test_receive_copies_only_what_is_missing_and_changes_nothing_else(sample_db,
     (case / "Archive").mkdir(parents=True)
     (case / "Archive" / "a.pdf").write_bytes(b"alpha")
     con = connect(db)
-    con.execute("UPDATE documents SET sha256 = ? WHERE file_name = 'lease.pdf'", (sha(b"the lease"),))
-    con.commit()
+    from conftest import force
+    lease = con.execute("SELECT doc_id FROM documents WHERE file_name = 'lease.pdf'").fetchone()[0]
+    force(con, "UPDATE documents SET sha256 = ? WHERE doc_id = ?", (sha(b"the lease"), lease), revouch=[("document", lease)])
     con.close()
     dl = tmp_path / "delivery"
     (dl / "sub").mkdir(parents=True)

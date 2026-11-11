@@ -21,7 +21,7 @@ from arepo.db import ArepoError, connect, migrate
 from arepo.movein import move_in
 from arepo.review import review
 
-from conftest import make_old_db
+from conftest import force, make_old_db
 
 
 def _call(server, tool, **args):
@@ -30,8 +30,7 @@ def _call(server, tool, **args):
 
 
 def _section(con, section_id, text):
-    con.execute("UPDATE legacy_sections SET text = ? WHERE section_id = ?", (text, section_id))
-    con.commit()
+    force(con, "UPDATE legacy_sections SET text = ? WHERE section_id = ?", (text, section_id), revouch=[("legacy_section", section_id)])
 
 
 def _write_plan(path, rows):

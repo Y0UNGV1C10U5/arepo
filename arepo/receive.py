@@ -17,9 +17,11 @@ import zipfile
 from collections import Counter
 
 from .db import ArepoError, audit, begin_write, connect, get_meta, next_id, now, set_meta, sha256_file
+from .prints import vouch
 from .record import raise_item
 
 STAGING_MARK = ".arepo-incoming"
+STAGING_LEDGER = ".arepo-copies"     # each copy Arepo made in a holding folder, with its fingerprint, as it was made
 BY_NAME = "name, not yet confirmed"
 
 ALREADY_HERE = "already in the case folder"
@@ -78,6 +80,50 @@ def _copy_new(src: str, dst: str, want_sha: str) -> str:
     return dst
 
 
+def _note_copy(staging: str, path: str) -> None:
+    """Write down one file Arepo made in a holding folder, so taking it back later can't touch anything else."""
+    with open(os.path.join(staging, STAGING_LEDGER), "a", encoding="utf-8") as f:
+        f.write(f"{sha256_file(path)}\t{os.path.relpath(path, staging)}\n")
+
+
+def _take_back(staging: str) -> None:
+    """Take back what a stopped intake left in its holding folder: only the files Arepo wrote down as its own copies, each
+    still with the fingerprint it had (the outside review's B26). Anything else there stops it, and nothing is removed."""
+    made = {}
+    ledger = os.path.join(staging, STAGING_LEDGER)
+    if os.path.exists(ledger):
+        with open(ledger, encoding="utf-8") as f:
+            for line in f:
+                sha, _, rel = line.rstrip("\n").partition("\t")
+                if rel:
+                    made[os.path.normpath(rel)] = sha
+    theirs, ours = [], []
+    for dirpath, dirnames, filenames in os.walk(staging):
+        for d in dirnames:
+            if os.path.islink(os.path.join(dirpath, d)):
+                theirs.append(os.path.relpath(os.path.join(dirpath, d), staging))
+        for fn in filenames:
+            p = os.path.join(dirpath, fn)
+            rel = os.path.normpath(os.path.relpath(p, staging))
+            if rel in (STAGING_MARK, STAGING_LEDGER):
+                continue
+            if os.path.islink(p) or made.get(rel) != sha256_file(p):
+                theirs.append(rel)
+            else:
+                ours.append(p)
+    if theirs:
+        raise ArepoError(f"{staging} holds {len(theirs)} file{'s' if len(theirs) != 1 else ''} Arepo didn't copy there, or that changed "
+                         f"since ({', '.join(sorted(theirs)[:5])}{' and more' if len(theirs) > 5 else ''}). Nothing was removed. "
+                         "Move them somewhere safe, then run again.")
+    for p in ours:
+        os.remove(p)
+    for name in (STAGING_LEDGER, STAGING_MARK):
+        if os.path.exists(os.path.join(staging, name)):
+            os.remove(os.path.join(staging, name))
+    for dirpath, _, _ in sorted(os.walk(staging), key=lambda w: -len(w[0])):
+        os.rmdir(dirpath)          # empty by now; one that isn't stops here, with nothing of anyone's lost
+
+
 def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: str, leave=(), who: str = "importer",
             dry_run: bool = False) -> dict:
     src, case_folder = os.path.abspath(src), os.path.abspath(case_folder)
@@ -86,11 +132,16 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
     if not os.path.isdir(case_folder):
         raise ArepoError(f"There's no case folder at {case_folder}.")
     keep_dir = os.path.join(case_folder, keep_in)
+    real_case = os.path.realpath(case_folder)
+    if os.path.isabs(keep_in) or os.path.commonpath([real_case, os.path.realpath(keep_dir)]) != real_case or \
+            os.path.realpath(keep_dir) == real_case:
+        raise ArepoError(f"Keep the delivery in a new folder inside the case folder, named from it (like Inbox/NAME), not {keep_in}.")
     if os.path.exists(keep_dir):
         raise ArepoError(f"{keep_dir} already exists. Pick a new folder name so nothing is overwritten.")
     # Copies go to a holding folder first and only take their real name once the record has been written.
     staging = keep_dir + ".incoming"
     con = connect(db_path)
+    stopped = None
     if os.path.exists(staging):
         waiting = {i.get("staging"): b for b, i in _intakes(con).items() if not i.get("finished")}
         if staging in waiting:
@@ -98,7 +149,17 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             raise ArepoError(f"The intake '{waiting[staging]}' is recorded, but its files are still waiting in {staging}. Nothing is lost. "
                              f"Run: arepo finish-intake --db \"{db_path}\" --batch \"{waiting[staging]}\"")
         if os.path.exists(os.path.join(staging, STAGING_MARK)):
-            shutil.rmtree(staging)   # left by an intake that stopped before the record was written; it only ever holds copies Arepo made
+            # Left by an intake that stopped before the record was written. A trial run changes nothing; a real one takes
+            # back only the copies Arepo made there.
+            if dry_run:
+                stopped = (f"{staging} was left by an intake that stopped part way. A real run takes back the copies Arepo made "
+                           "there first, and stops if anything else is in it.")
+            else:
+                try:
+                    _take_back(staging)
+                except ArepoError:
+                    con.close()
+                    raise
         else:
             con.close()
             raise ArepoError(f"{staging} is in the way and wasn't made by Arepo. Move it, then run again.")
@@ -160,6 +221,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
             return os.path.join(keep_dir, rel)
         ensure_staging()
         staged = _copy_new(path, os.path.join(staging, rel), sha)
+        _note_copy(staging, staged)
         return os.path.join(keep_dir, os.path.relpath(staged, staging))
 
     for p in plain:
@@ -250,12 +312,14 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
     if dry_run:
         con.close()
         report["rows"] = rows
+        if stopped:
+            report["left_by_a_stopped_intake"] = stopped
         return report
 
     committed = False
     try:
         begin_write(con)
-        by_name_now = set()
+        by_name_now, touched = set(), set()
         for r in rows:
             fid = next_id(con, "received_files", "file_id", "RF", 5)
             doc_id = r["doc_ids"][0] if r["doc_ids"] else None
@@ -266,11 +330,14 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
                             "legacy_ref, status, held_at, held_sha256, held_how) VALUES (?,?,?,?,?,?,?,NULL,?,NULL,'received',?,?,'copied in')",
                             (doc_id, case_id, r["file_name"], r["kept_at"], r["sha256"], os.path.splitext(r["file_name"])[1].lstrip(".").lower() or None,
                              f"{batch}: {r['source_path']}", t, r["kept_at"], r["sha256"]))
+                touched.add(doc_id)
             elif r["outcome"] in (COPIED_RECORD, MEMBER_RECORD) and r["kept_at"]:
                 how = BY_NAME if (r["matched"] or "").startswith("record, same name") else "fingerprint"
                 for d in r["doc_ids"]:
                     n = con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = ? WHERE held_at IS NULL AND doc_id = ?",
                                     (r["kept_at"], r["sha256"], how, d)).rowcount
+                    if n:
+                        touched.add(d)
                     if n and how == BY_NAME:
                         by_name_now.add(d)
             con.execute("INSERT INTO received_files(file_id, batch, source_path, inside_zip, file_name, bytes, sha256, received_at, outcome, kept_at, matched, doc_id, note) "
@@ -281,6 +348,8 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         for d, (rel, how) in have.items():
             n = con.execute("UPDATE documents SET held_at = ?, held_sha256 = ?, held_how = ? WHERE held_at IS NULL AND doc_id = ?",
                             (os.path.join(case_folder, rel), path_sha[rel], how, d)).rowcount
+            if n:
+                touched.add(d)
             if n and how == BY_NAME:
                 by_name_now.add(d)
         items = []
@@ -305,8 +374,11 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         report["located_by_name_only"] = len(by_name_now)
         ensure_staging()
         staged_manifest = _write_manifest(con, staging, batch, report, rows, missing_docs)
+        for name in ("MANIFEST.csv", "MANIFEST.md"):
+            _note_copy(staging, os.path.join(staging, name))
         report["manifest"] = os.path.join(keep_dir, "MANIFEST.md")
-        audit(con, who, "receive", batch, {k: report[k] for k in ("files_seen", "outcomes", "copied", "record_documents_found_nowhere")}
+        vouch(con, [("document", d) for d in touched], who, "receive", batch,
+              {k: report[k] for k in ("files_seen", "outcomes", "copied", "record_documents_found_nowhere")}
               | {"manifest_sha256": sha256_file(staged_manifest)})
         intake = {"keep_dir": keep_dir, "staging": staging, "finished": False}
         set_meta(con, f"intake:{batch}", json.dumps(intake, ensure_ascii=False))
@@ -320,7 +392,10 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         if not committed:
             con.rollback()
             if os.path.exists(os.path.join(staging, STAGING_MARK)):
-                shutil.rmtree(staging)
+                try:
+                    _take_back(staging)
+                except (ArepoError, OSError):
+                    pass             # left as it is; the next run says what's in the way
             raise
         raise ArepoError(f"'{batch}' is recorded, but its files couldn't be moved from {staging} into {keep_dir} ({e}). Nothing is lost. "
                          f"Run: arepo finish-intake --db \"{db_path}\" --batch \"{batch}\"") from e
@@ -339,9 +414,9 @@ def _move_into_place(staging: str, keep_dir: str) -> None:
     so a holding folder interrupted at any point is always recognisable as Arepo's."""
     os.makedirs(os.path.dirname(keep_dir), exist_ok=True)
     os.rename(staging, keep_dir)
-    mark = os.path.join(keep_dir, STAGING_MARK)
-    if os.path.exists(mark):
-        os.remove(mark)
+    for name in (STAGING_LEDGER, STAGING_MARK):      # the mark goes last
+        if os.path.exists(os.path.join(keep_dir, name)):
+            os.remove(os.path.join(keep_dir, name))
 
 
 def finish_intake(db_path: str, batch: str, who: str = "arepo") -> str:
@@ -358,9 +433,9 @@ def finish_intake(db_path: str, batch: str, who: str = "arepo") -> str:
         if os.path.isdir(staging) and not os.path.exists(keep_dir):
             _move_into_place(staging, keep_dir)
         elif os.path.isdir(keep_dir):
-            mark = os.path.join(keep_dir, STAGING_MARK)
-            if os.path.exists(mark):
-                os.remove(mark)
+            for name in (STAGING_LEDGER, STAGING_MARK):
+                if os.path.exists(os.path.join(keep_dir, name)):
+                    os.remove(os.path.join(keep_dir, name))
         else:
             raise ArepoError(f"Neither {staging} nor {keep_dir} is there. If the files were moved by hand, put them back at {keep_dir}, then run this again.")
         begin_write(con)

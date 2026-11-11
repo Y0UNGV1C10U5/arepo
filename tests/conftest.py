@@ -1,5 +1,6 @@
 """A small made-up legacy record in the same shape as a real one. No real case data is ever used in these tests."""
 import csv
+import json
 import os
 import sqlite3
 
@@ -22,10 +23,26 @@ def make_old_db(src_db: str, dst_db: str, version: str) -> str:
         con.execute(f"DROP TRIGGER main.{name}")
     tables = [r[0] for r in con.execute("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
                                         "AND name NOT LIKE 'search_index%'")]
+    old_log = "prints" not in tables      # an Arepo before schema 9 wrote no fingerprints into its log entries
     for t in tables:
+        if t == "audit" and old_log:
+            continue
         have = {r[1] for r in con.execute(f"PRAGMA src.table_info({t})")}
         cols = [r[1] for r in con.execute(f"PRAGMA main.table_info({t})") if r[1] in have]
         con.execute(f"INSERT INTO main.{t}({', '.join(cols)}) SELECT {', '.join(cols)} FROM src.{t}")
+    if old_log:
+        # The same log, as that Arepo would have written it: each entry without the fingerprints, the chain made again.
+        from arepo.db import GENESIS, _row_hash, canonical
+        prev = GENESIS
+        for seq, at, actor, action, obj, detail in con.execute(
+                "SELECT seq, at, actor, action, object_id, detail_json FROM src.audit ORDER BY seq").fetchall():
+            d = json.loads(detail)
+            d.pop("prints", None), d.pop("prints_sha256", None)
+            detail = canonical(d)
+            h = _row_hash(prev, at, actor, action, obj, detail)
+            con.execute("INSERT INTO main.audit(seq, at, actor, action, object_id, detail_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?)",
+                        (seq, at, actor, action, obj, detail, prev, h))
+            prev = h
     con.execute("INSERT INTO main.search_index(kind, object_id, title, text) SELECT kind, object_id, title, text FROM src.search_index")
     for _, sql in triggers:
         con.execute(sql)
@@ -34,6 +51,22 @@ def make_old_db(src_db: str, dst_db: str, version: str) -> str:
     con.execute("DETACH DATABASE src")
     con.close()
     return dst_db
+
+def force(con, sql: str, params=(), *, revouch=()):
+    """Change a kept row the way someone holding the database file could: every trigger set aside, the change made, the
+    triggers put back exactly as they were. With revouch, the log vouches for the result again: a test's way of making the
+    old record say something else before anything is built on it."""
+    triggers = list(con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
+    for name, _ in triggers:
+        con.execute(f"DROP TRIGGER {name}")
+    con.execute(sql, params)
+    for _, s in triggers:
+        con.execute(s)
+    if revouch:
+        from arepo.prints import vouch
+        vouch(con, list(revouch), "test", "test-setup")
+    con.commit()
+
 
 TIMELINE = """# MASTER TIMELINE — SAMPLE v. EXAMPLE (TEST)
 Banner line one.

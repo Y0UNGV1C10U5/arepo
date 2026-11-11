@@ -60,13 +60,18 @@ TICKS = frozenset({
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
     "labels-from-legacy", "carry-signoffs",
 })
+# arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
+AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
+                         "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup"})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
 DESTROY = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "srm", "wipe", "trash", "trash-put", "gio"})
 SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "(", ")", "\n"})
 REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>"})
-# Path.rename and Path.replace are left out on purpose: str.replace and DataFrame.rename look the same.
+# Path.rename and Path.replace look like str.replace and DataFrame.rename, so they count only where pathlib is in use.
+PY_PATH_MOVE = re.compile(r"\.(rename|replace|unlink|rmdir)\s*\(")
+PATHLIB = re.compile(r"\b(pathlib|Path|PurePath|PosixPath)\b")
 PY_DESTROY = re.compile(r"\b(os\.(remove|unlink|rmdir|removedirs|rename|replace|truncate)|shutil\.(rmtree|move)|send2trash)\s*\(|"
                         r"\.(unlink|rmdir)\s*\(")
 PY_WRITE = re.compile(r"\bopen\s*\([^)]*['\"][rwaxbt+]*[wax+][rwaxbt+]*['\"]|\.write_(text|bytes)\s*\(|"
@@ -170,14 +175,21 @@ def _real(p: str) -> str:
     return os.path.realpath(os.path.expanduser(p))
 
 
-def _db_flag(words: list[str]) -> str | None:
-    """The database a command names with --db (or --db=), if it names one."""
+def _db_flags(words: list[str]) -> list[str]:
+    """Every database a command names with --db (or --db=), in order."""
+    out = []
     for i, w in enumerate(words):
         if w == "--db" and i + 1 < len(words):
-            return words[i + 1]
-        if w.startswith("--db="):
-            return w[len("--db="):]
-    return None
+            out.append(words[i + 1])
+        elif w.startswith("--db="):
+            out.append(w[len("--db="):])
+    return out
+
+
+def _db_flag(words: list[str]) -> str | None:
+    """The database a command opens with --db: the last one named, as argparse reads it (None if none)."""
+    flags = _db_flags(words)
+    return flags[-1] if flags else None
 
 
 def _yaml_load(text: str):
@@ -349,6 +361,11 @@ class Shell:
                     self.blocks.append(other)
                 else:
                     self.asks.append(_tick(sub))
+            elif sub not in AREPO_READS:
+                # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
+                other = self._other_record(rest, strict=False)
+                if other:
+                    self.blocks.append(other)
             return
         if prog.startswith("python") and "-c" in args and depth < 3:
             i = args.index("-c")
@@ -357,7 +374,8 @@ class Shell:
             return
         script = _script_word(prog, words[0], args)
         if script is not None:
-            self._run_script(script, depth)
+            given = args[args.index(script) + 1:] if script in args else args
+            self._run_script(script, depth, given)
             return
         if prog.startswith("sqlite3"):
             dbs = [self.path(a) for a in args if not a.startswith("-")]
@@ -413,8 +431,15 @@ class Shell:
         elif prog in ("unzip",) and "-o" in args:
             d = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "-d"), ".")
             self._overwrite_dir(d, "unzip -o")
-        elif prog == "tar" and any("--remove-files" == a for a in args):
+        elif prog in ("tar", "bsdtar") and any("--remove-files" == a for a in args):
             self._destroy(_operands(args), "tar")
+        elif prog in ("tar", "bsdtar") and _tar_extracts(args):
+            d = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-C", "--directory")), None)
+            d = d or next((a.split("=", 1)[1] for a in args if a.startswith("--directory=")), ".")
+            self._overwrite_dir(d, "tar")
+        elif prog in ("7z", "7za", "7zz") and args[:1] and args[0] in ("x", "e"):
+            d = next((a[2:] for a in args if a.startswith("-o") and len(a) > 2), ".")
+            self._overwrite_dir(d, prog)
         elif prog == "git" and args[:1] and args[0] in ("clean", "rm", "mv", "reset", "checkout", "restore", "stash"):
             here = self.cwd if "-C" not in args else self.path(args[args.index("-C") + 1])
             if self.s.in_case(here or ""):
@@ -426,6 +451,20 @@ class Shell:
                     self.blocks.append(_KEEP)
         elif prog == "qpdf" and "--replace-input" in args:
             self._destroy(_operands(args), "qpdf --replace-input")
+        # Programs that write to a file named in the plain arguments, not after an option (the outside review's C2).
+        ops = _operands(args)
+        if prog in LAST_IS_OUTPUT and len(ops) > 1 and ops[-1] != "-":
+            self._overwrite(ops[-1], prog)
+        elif prog == "pdftotext" and len(ops) == 1 and ops[0].lower().endswith(".pdf"):
+            self._overwrite(ops[0][:-4] + ".txt", prog)      # with no output named, it writes the .txt beside the PDF
+        elif prog == "tesseract" and len(ops) > 1 and ops[1] not in ("-", "stdout"):
+            self._overwrite(ops[1] + ".txt", prog)
+        elif prog in ("soffice", "libreoffice", "lowriter", "localc") and "--convert-to" in args:
+            fmt = args[args.index("--convert-to") + 1].split(":")[0] if args.index("--convert-to") + 1 < len(args) else ""
+            out_dir = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--outdir"), ".")
+            for f in ops:
+                if fmt and f != fmt and "." in os.path.basename(f):
+                    self._overwrite(os.path.join(out_dir, os.path.splitext(os.path.basename(f))[0] + "." + fmt), prog)
         # Whatever the program, an output named by an option is a file it writes.
         for i, a in enumerate(args):
             if a in ("-o", "--output", "-O", "--outfile", "--out", "--output-document") and i + 1 < len(args) \
@@ -454,7 +493,7 @@ class Shell:
                 self.blocks.append(_KEEP)
                 return
 
-    def _run_script(self, word: str, depth: int) -> None:
+    def _run_script(self, word: str, depth: int, given: list[str] | None = None) -> None:
         """A script file run from the terminal is judged by its words, like code given inline: read from disk when it's
         in a case folder; trusted when it's one of the profile's own (the AI can't change those); remembered when this
         chat's file tool wrote it (judged then). Anything else the guard hasn't read, so it asks."""
@@ -464,14 +503,18 @@ class Shell:
         if p is not None and self.s.in_case(p) and os.path.isfile(p):
             try:
                 with open(p, encoding="utf-8", errors="replace") as f:
-                    code = f.read(1 << 20)
+                    code = f.read(SCRIPT_READ + 1)
             except OSError:
                 code = None
+            if code is not None and len(code) > SCRIPT_READ:
+                code = None                  # too long to read whole: judged as unread, never by its first part (C2)
             if code is not None:
+                given = list(given or [])
                 if _is_python(p, code):
-                    self.asks += python_findings(self.s, code, self.blocks, cwd=self.cwd)
+                    # What it's given counts as part of its words: a script told which file to work on (C2).
+                    self.asks += python_findings(self.s, code + "\n_given_on_the_command_line = " + repr(given), self.blocks, cwd=self.cwd)
                 elif depth < 3:
-                    self.run(code, depth + 1)
+                    self.run(_with_args(code, given), depth + 1)
                 return
         self.asks.append(_SCRIPT_UNREAD)
 
@@ -491,11 +534,15 @@ class Shell:
         elif os.path.exists(p):
             self.blocks.append(_KEEP)
 
-    def _other_record(self, args: list[str]) -> str | None:
-        """A command that changes a record runs only on the record the plug reads. Why not, or None."""
+    def _other_record(self, args: list[str], strict: bool = True) -> str | None:
+        """A command that changes a record runs only on the record the plug reads. Why not, or None. Not strict: when the
+        guard can't tell which record the plug reads, it lets the command by (a tick is refused instead)."""
         plug, box = self.s.records()
         if plug is None:
-            return _NO_PLUG
+            return _NO_PLUG if strict else None
+        if len(_db_flags(args)) > 1:
+            return ("This names --db more than once, and arepo opens the last one named. Name the record once, or "
+                    "leave --db out (the box's arepo opens the record Hermes reads).")
         named = _db_flag(args)
         if named is not None:
             target = self.path(named)
@@ -517,9 +564,9 @@ class Shell:
 
     def _overwrite_dir(self, word: str, how: str) -> None:
         p = self.path(word)
-        if p and self.s.in_case(p):
-            self.asks.append(f"This unpacks into the case folder ({how}) and may save over files already there. "
-                             "Deny, and tell Hermes to unpack into a new folder.")
+        if (p and self.s.in_case(p)) or (p is None and self.cwd is None):
+            self.asks.append(f"This unpacks into {'the case folder' if p else 'a folder the guard can’t see, which may be the case folder'} "
+                             f"({how}) and may save over files already there. Deny, and tell Hermes to unpack into a new folder.")
 
 
 _NO_PLUG = ("The guard can't tell which record the plug reads (the profile's config.yaml: mcp_servers → arepo → "
@@ -546,6 +593,8 @@ _AREPO_CODE = "This runs Arepo's own code directly, outside the plug, where its 
 _PY_UNSEEN = ("This code saves into the case folder under names it works out as it runs, so the guard can't "
               "check they're new. " + _NEW_FILES)
 _PY_COMMANDS = "This code runs commands on the case folder that the guard can't read. " + _IF_ASKED
+_PY_MOVES = ("This code moves, renames or deletes files by names the guard can't place, and they may be in the case folder. "
+             + _IF_ASKED)
 _SCRIPT_WRITES = "This one-line script writes into the case folder, and the guard can't check the file names. " + _NEW_FILES
 _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASKED
 _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
@@ -574,6 +623,8 @@ SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
 def _script_word(prog: str, first: str, args: list[str]) -> str | None:
     """The script file a command runs, if it runs one: python FILE, bash FILE, sh FILE, ./FILE, FILE.py and the like."""
     takes = {"-W", "-X"} if prog.startswith("python") else {"-o", "-O", "+o", "+O"}
+    if prog in ("source", "."):                       # run in this shell, so judged the same (the outside review's B10)
+        return args[0] if args else None
     if prog.startswith("python") or prog in SHELLS:
         i = 0
         while i < len(args):
@@ -588,6 +639,16 @@ def _script_word(prog: str, first: str, args: list[str]) -> str | None:
     if first.startswith(("./", "../")) or first.endswith(SCRIPT_SUFFIXES):
         return first
     return None
+
+
+SCRIPT_READ = 1 << 20
+
+
+def _with_args(code: str, given: list[str]) -> str:
+    """A shell script's words with what it's given in place of $1 ... $9, $@ and $*."""
+    q = [shlex.quote(a) for a in given]
+    code = re.sub(r'"?\$(\{)?([@*])(?(1)\})"?', lambda m: " ".join(q), code)
+    return re.sub(r'"?\$\{?([1-9])\}?"?', lambda m: q[int(m.group(1)) - 1] if int(m.group(1)) <= len(q) else "''", code)
 
 
 def _is_python(path: str, code: str) -> bool:
@@ -630,6 +691,19 @@ def _unseen(how: str) -> str:
 
 def _wild(w: str) -> bool:
     return any(c in w for c in "*?[") or "$" in w or "`" in w
+
+
+# The plain argument that is the file they write: the last one.
+LAST_IS_OUTPUT = frozenset({"pdftotext", "pdftohtml", "qpdf", "ocrmypdf", "pdfunite", "pdfseparate", "convert", "magick", "ffmpeg",
+                            "img2pdf", "pdftk", "gs", "cwebp", "dwebp", "sox", "lame", "pandoc"})
+
+
+def _tar_extracts(args: list[str]) -> bool:
+    """tar xf, tar -xvf, tar --extract ...: it unpacks."""
+    if any(a in ("--extract", "--get") for a in args):
+        return True
+    first = args[0] if args else ""
+    return bool(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*", first)) or any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", a) for a in args)
 
 
 def _operands(args: list[str]) -> list[str]:
@@ -1004,8 +1078,12 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
     lits = _literals(code)
     paths = [_real(_flatten_home(l, s.home)) for l in lits if l.startswith(("/", "~")) or l.startswith("$HOME")]
     case_paths = [p for p in paths if s.in_case(p)]
-    if re.search(r"\bsqlite3\b|\bapsw\b", flat) and (names_case or any(s.is_case_db(p) for p in paths)):
-        asks.append(_DATABASE)
+    if re.search(r"\bsqlite3\b|\bapsw\b", flat):
+        db_names = [l for l in lits if re.search(r"\.(db|sqlite3?)$", l, re.I)]
+        if (names_case or any(s.is_case_db(p) for p in paths)
+                or any(not l.startswith(("/", "~", "$")) for l in db_names)      # a name whose folder decides which file (C2)
+                or (not db_names and re.search(r"\.connect\s*\(", flat))):      # a name worked out as it runs
+            asks.append(_DATABASE)
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError):
@@ -1017,8 +1095,16 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
             blocks.append(_KEEP)
         elif verdict == "unseen":
             asks.append(_PY_UNSEEN)
+    moves = PY_DESTROY.search(flat) or (PY_PATH_MOVE.search(flat) and PATHLIB.search(flat))
+    if moves and not (names_case or case_paths):
+        # Named relatively: where it lands depends on the folder it runs in (C2).
+        rel = [l for l in lits if l and len(l) < 300 and not l.startswith(("/", "~", "$")) and ("." in l or "/" in l)]
+        if s.in_case(cwd) or (cwd is None and any(s.found_in_case(l) for l in rel)):
+            blocks.append(_KEEP)
+        elif cwd is None and (rel or not lits):
+            asks.append(_PY_MOVES)
     if names_case or case_paths:
-        if PY_DESTROY.search(flat):
+        if moves:
             blocks.append(_KEEP)
         if tree is None and _py_writes(code):
             # It won't parse, so judge by its words: whole paths, and a folder joined with a name.

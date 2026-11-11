@@ -29,6 +29,7 @@ import zipfile
 
 from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
 from .drafts import case_folder
+from .prints import vouch
 
 PAGE_TYPES = ("native_text", "scan", "hybrid", "image_only", "blank")
 MARKS = ("signature_ink", "signature_image", "stamp", "handwriting", "checkbox", "tick", "circled_token", "redaction_box", "none")
@@ -252,7 +253,7 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
                     (did, case_id, os.path.basename(real), real, sha, os.path.splitext(real)[1].lstrip(".").lower() or None,
                      (source or "").strip() or ("added from outside the case folder" if kept is None else "found in the case folder"),
                      now(), real, sha, "copied in" if kept is None else "fingerprint"))
-        audit(con, who, "intake-add", did, {"file": _kept(con, real), "sha256": sha})
+        vouch(con, [("document", did)], who, "intake-add", did, {"file": _kept(con, real), "sha256": sha})
         con.commit()
     except Exception:
         con.rollback()
@@ -298,9 +299,9 @@ def start(con, doc_id: str, *, who: str) -> dict:
         con.execute("UPDATE documents SET page_total = ? WHERE doc_id = ?", (info["pages"], d["doc_id"]))
         line = (f"CONTAINER: {d['file_name']} | {info['file_type']} | {info['sha256']} | {info['bytes']} bytes | {info['pages']} pages | "
                 f"{d['source_location'] or 'source not recorded'}")
-        audit(con, who, "intake-start", d["doc_id"], {"container": info["container"], "file_type": info["file_type"], "sha256": info["sha256"],
-                                                     "md5_16": info["md5_16"], "bytes": info["bytes"], "pages": info["pages"],
-                                                     "stamps": [stamps[0], stamps[-1]], "bank_file": bank_file})
+        vouch(con, [("document", d["doc_id"]), ("bank", bank_file)], who, "intake-start", d["doc_id"],
+              {"container": info["container"], "file_type": info["file_type"], "sha256": info["sha256"], "md5_16": info["md5_16"],
+               "bytes": info["bytes"], "pages": info["pages"], "stamps": [stamps[0], stamps[-1]], "bank_file": bank_file})
         con.commit()
     except Exception:
         con.rollback()
@@ -623,8 +624,8 @@ def extract(con, stamp: str, *, who: str) -> dict:
                      str(bytes_layout), str(bytes_ocr), bid, bid, lk["review_id"]))
         con.execute("UPDATE pages SET bank_id = ? WHERE page_id = ? AND bank_id IS NULL", (bid, p["page_id"]))
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('ocr', ?, ?, ?)", (bid, title, body))
-        audit(con, who, "intake-extract", p["stamp"], {"review_id": lk["review_id"], "bank_id": bid, "bytes_layout": bytes_layout,
-                                                      "bytes_tesseract": bytes_ocr, "text_sha256": text_sha(body), "disagree": disagree})
+        vouch(con, [("bank", bid)], who, "intake-extract", p["stamp"], {"review_id": lk["review_id"], "bank_id": bid,
+              "bytes_layout": bytes_layout, "bytes_tesseract": bytes_ocr, "text_sha256": text_sha(body), "disagree": disagree})
         con.commit()
     except Exception:
         con.rollback()
@@ -759,7 +760,8 @@ def finish(con, doc_id: str, *, who: str) -> dict:
         con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (d["doc_id"],))
         line = (f"INTAKE COMPLETE: {d['file_name']} — {it['pages']} pages, {len(looks)} eyes-on, "
                 f"{sum(1 for r in looks.values() if r['extract_methods'])} extracted, ORDER CHECK 0, MARK CHECK 0")
-        audit(con, who, "intake-complete", d["doc_id"], {"pages": it["pages"], "flags": c["counts"]["flags"], "bank_file": it["bank_file"]})
+        vouch(con, [("document", d["doc_id"]), ("bank", it["bank_file"])], who, "intake-complete", d["doc_id"],
+              {"pages": it["pages"], "flags": c["counts"]["flags"], "bank_file": it["bank_file"]})
         con.commit()
     except Exception:
         con.rollback()

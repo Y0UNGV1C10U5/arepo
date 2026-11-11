@@ -13,6 +13,7 @@ import re
 import sqlite3
 
 from ..db import ArepoError, audit, begin_write, connect, now, set_meta, sha256_file
+from ..prints import vouch
 from ..search import rebuild
 
 # The banks were written over three months in four layouts: "## FILE: name (N pages)" or "## FILE: name — sha256 … — N pages"
@@ -106,6 +107,7 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
     first = 1 + max([int(r[0][1:5]) for r in con.execute("SELECT bank_id FROM bank WHERE kind = 'ocr_file'")] or [0])
     index, mismatched_names, short_files = {}, [], []
     n_pages = 0
+    written = []
     try:
         begin_write(con)
         for k, f in enumerate(files, start=first):
@@ -119,6 +121,7 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
                         "VALUES (?, 'ocr_file', ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?)",
                         (fid, f["name"], f"{f['name']}: machine-read text, {len(f['pages'])} pages", body, f["line"],
                          f["pages"][-1]["line_end"] if f["pages"] else f["line"], f"{name} line {f['line']}", GRADE, t))
+            written.append(("bank", fid))
             for p in f["pages"]:
                 if p["name"] != f["name"]:
                     mismatched_names.append(f"{f['name']} page {p['page']} is headed {p['name']}")
@@ -128,12 +131,14 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
                             "VALUES (?, 'ocr_page', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (pid, f"{f['name']} p{p['page']}", ptitle, p["text"], fid, p["line_start"], p["line_end"],
                              f"{name} line {p['line_start']}", GRADE, p["page"], t))
+                written.append(("bank", pid))
                 index[(f["name"], p["page"])] = pid
                 index.setdefault((_norm(f["name"]), p["page"]), pid)
                 n_pages += 1
         if preamble:
             con.execute("INSERT INTO legacy_sections(section_id, heading, text, line_start, line_end, source_file, converted_to) VALUES (?,?,?,?,?,?,NULL)",
                         (f"ocr-notes:{name}", f"{title}: notes at the top of the OCR bank", preamble, 1, files[0]["line"] - 1, name))
+            written.append(("legacy_section", f"ocr-notes:{name}"))
 
         joined, joined_pages, waiting, not_found = 0, set(), {}, []
         rows = con.execute("SELECT review_id, page_id, bank_ref FROM page_reviews WHERE bank_ref_kind = 'outside_ocr' AND bank_id IS NULL").fetchall()
@@ -165,7 +170,7 @@ def import_ocr_bank(db_path: str, bank_path: str, *, actor: str = "importer") ->
                   "ocr_files_no_page_look_points_at": unpointed}
         set_meta(con, f"ocr_bank:{name}", json.dumps({"sha256": digest, "bytes": os.path.getsize(bank_path), "files": len(files),
                                                       "pages": n_pages, "loaded_at": t}, ensure_ascii=False))
-        audit(con, actor, "import-ocr", name, {k: report[k] for k in ("sha256", "files", "ocr_pages", "page_looks_joined",
+        vouch(con, written, actor, "import-ocr", name, {k: report[k] for k in ("sha256", "files", "ocr_pages", "page_looks_joined",
                                                                     "page_looks_waiting_for_other_banks", "page_looks_not_found_in_bank")})
         report["search_entries"] = rebuild(con)
         con.commit()

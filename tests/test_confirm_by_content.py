@@ -160,9 +160,13 @@ def test_sign_offs_carry_over_only_to_the_very_same_file(sample_db, tmp_path):
     shutil.copy(db, old)
     oc = connect(old)
     confirm_held(oc, docs[:2], who="Andy", note="He knows these.")
-    oc.execute("UPDATE documents SET held_sha256 = ? WHERE doc_id = ?", ("f" * 64, docs[1]))   # the second file differs here
-    oc.commit()
+    oc.execute("UPDATE documents SET held_sha256 = ? WHERE doc_id = ?", ("e" * 64, docs[0]))   # later changes there don't matter:
+    oc.commit()                                                                                # the sign-off names its file
     oc.close()
+    con = connect(db)
+    con.execute("UPDATE documents SET held_sha256 = ? WHERE doc_id = ?", ("f" * 64, docs[1]))  # here, the second file differs
+    con.commit()
+    con.close()
     r = carry_signoffs(db, old, person="Andy")
     assert [c["new_docs"] for c in r["carried"]] == [[docs[0]]] and [c["old_doc"] for c in r["left_for_the_person"]] == [docs[1]]
     con = connect(db)

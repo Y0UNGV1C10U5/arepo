@@ -527,3 +527,53 @@ def test_every_ask_and_refusal_is_logged(world):
     lines = [json.loads(l) for l in (world["profile"] / "logs" / "record_guard.log").read_text(encoding="utf-8").splitlines()]
     assert [l["answer"] for l in lines] == ["approve", "block"]
     assert lines[0]["call"] == "arepo accept P1"
+
+
+def test_ordinary_commands_that_reach_the_case_folder_are_judged(world):
+    """The outside review of 10 November 2026, C2: plain commands that got past the guard."""
+    ask, case = world["ask"], world["case"]
+    (case / "letter.txt").write_text("made up", encoding="utf-8")
+    here = {"workdir": str(case)}
+    # A database named relatively from Python, in the case folder or anywhere the guard can't see.
+    assert action(ask("execute_code", {"code": "import sqlite3\nsqlite3.connect('CASE.db').execute('delete from audit')"})) == "approve"
+    assert action(ask("execute_code", {"code": "import sqlite3, os\nsqlite3.connect(os.environ['X'])"})) == "approve"
+    assert action(ask("execute_code", {"code": "import sqlite3\nsqlite3.connect('/tmp/scratch.db')"})) == "go"
+    # Moving or renaming with pathlib.
+    assert action(ask("execute_code", {"code": f"from pathlib import Path\nPath({str(case / 'letter.pdf')!r}).rename('/tmp/x.pdf')"})) == "block"
+    assert action(ask("execute_code", {"code": "from pathlib import Path\nPath('letter.pdf').rename('old.pdf')"})) == "block"
+    assert action(ask("execute_code", {"code": "from pathlib import Path\nPath('unknown-name.pdf').unlink()"})) == "approve"
+    assert action(ask("execute_code", {"code": "import pandas as pd\ndf = df.rename(columns={'a': 'b'})\ns = 'x'.replace('x', 'y')"})) == "go"
+    # Unpacking into the case folder; a program whose output is a plain argument.
+    assert action(ask("terminal", {"command": "tar xf /tmp/bundle.tar", **here})) == "approve"
+    assert action(ask("terminal", {"command": f"tar -xzf /tmp/b.tgz -C '{case}'"})) == "approve"
+    assert action(ask("terminal", {"command": "tar -czf /tmp/out.tgz .", **here})) == "go"
+    assert action(ask("terminal", {"command": "pdftotext /tmp/in.pdf letter.txt", **here})) == "block"
+    assert action(ask("terminal", {"command": "pdftotext /tmp/in.pdf new-words.txt", **here})) == "go"
+    assert action(ask("terminal", {"command": f"qpdf /tmp/in.pdf '{case}/letter.pdf'"})) == "block"
+    # A script is judged with what it's given, and only when it can be read whole.
+    script = case / "tidy.sh"
+    script.write_text('rm "$1"\n', encoding="utf-8")
+    assert action(ask("terminal", {"command": f"bash '{script}' '{case}/letter.pdf'"})) == "block"
+    pyscript = case / "tidy.py"
+    pyscript.write_text("import os, sys\nos.remove(sys.argv[1])\n", encoding="utf-8")
+    assert action(ask("terminal", {"command": f"python3 '{pyscript}' '{case}/letter.pdf'"})) == "block"
+    big = case / "big.sh"
+    big.write_text("echo hi\n" * 200_000, encoding="utf-8")
+    assert action(ask("terminal", {"command": f"bash '{big}'"})) == "approve"
+
+
+def test_anything_that_writes_goes_only_into_the_plugs_record(world):
+    """The outside review's C3 and B12: no write into another database, and no naming --db twice."""
+    ask, case = world["ask"], world["case"]
+    assert action(ask("terminal", {"command": f"arepo note-add --db '{case}/other.db' --kind lead --title t --body b --who Andy"})) == "block"
+    assert action(ask("terminal", {"command": f"arepo note-add --db '{case}/CASE.db' --kind lead --title t --body b --who Andy"})) == "go"
+    assert action(ask("terminal", {"command": f"arepo search heater --db '{case}/other.db'"})) == "go"
+    a = ask("terminal", {"command": f"arepo accept P1 --db '{case}/CASE.db' --db '{case}/other.db' --who Andy"})
+    assert action(a) == "block" and "more than once" in a["message"]
+
+
+def test_arepo_takes_no_shortened_options():
+    """--d never stands for --db, so the guard sees exactly what arepo opens (B12)."""
+    from arepo.cli import main
+    with pytest.raises(SystemExit):
+        main(["accept", "P1", "--d", "/tmp/other.db", "--who", "Andy"])

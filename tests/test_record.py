@@ -53,12 +53,16 @@ def test_check_is_clean_and_reports_what_it_should(sample_db):
 
 
 def test_check_catches_a_broken_reference(sample_db):
+    from conftest import force
     db, _ = sample_db
     con = connect(db)
-    con.execute("UPDATE fact_sources SET resolved = 0, target_id = '6.99' WHERE ref_kind = 'bank_section' AND fact_id = 'F0001'")
-    con.commit()
-    _, blocking, _ = run_check(con)
-    assert blocking >= 1
+    sql = "UPDATE fact_sources SET resolved = 0, target_id = '6.99' WHERE ref_kind = 'bank_section' AND fact_id = 'F0001'"
+    with pytest.raises(sqlite3.DatabaseError, match="kept as it went into the record"):
+        con.execute(sql)                                  # refused
+    con.rollback()
+    force(con, sql)                                       # and caught, when someone sets the triggers aside to do it
+    text, blocking, _ = run_check(con)
+    assert blocking >= 2 and "F0001" in text and "changed since the log vouched for them" in text
 
 
 def test_search_returns_pointers_not_reads(sample_db):

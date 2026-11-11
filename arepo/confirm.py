@@ -18,6 +18,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from .db import ArepoError, audit, begin_write, connect
+from .prints import vouch
 from .receive import name_key
 
 MIN_WORDS = 15      # a page with fewer words than this on either side (a divider, a blank) isn't compared
@@ -178,7 +179,7 @@ def confirm_by_content(db_path: str, *, who: str, apply: bool = True, workers: i
                 begin_write(con)
                 for r in done:
                     con.execute("UPDATE documents SET held_how = ? WHERE doc_id = ? AND held_how = 'name, not yet confirmed'", (CONFIRMED, r["doc_id"]))
-                audit(con, who, "confirm-by-content", None, {
+                vouch(con, [("document", r["doc_id"]) for r in done], who, "confirm-by-content", None, {
                     "thresholds": {"page": PAGE_MATCH, "document": DOC_MATCH, "min_words": MIN_WORDS},
                     "confirmed": {r["doc_id"]: r["evidence"] for r in done},
                     "left_for_a_person": {r["doc_id"]: r["reason"] for r in results if not r["matches"]}})
@@ -193,23 +194,39 @@ def carry_signoffs(db_path: str, old_db_path: str, *, person: str = "Andy", appl
 
     A sign-off in the old database (a 'confirm-held' log entry signed by the person) is carried to a document here only
     when this database holds, for a document still waiting to be confirmed, a file with exactly the same fingerprint as
-    the one the person signed off there. Anything else is left for the person. Each carried sign-off is written to this
-    log naming the old database, the old log entry, its time and its words. The old database is only read."""
+    the one the person signed off there: the one that log entry names, never what the old database says now (the outside
+    review's B22). The old database must be this case's, with its log whole (C3); a sign-off whose log entry doesn't name
+    its file is left for the person, as is anything else. Each carried sign-off is written to this log naming the old
+    database, the old log entry, its time and its words. The old database is only read."""
     import json
     import sqlite3
+    from .db import verify_audit
     old = sqlite3.connect(f"file:{old_db_path}?mode=ro", uri=True)
     old.row_factory = sqlite3.Row
-    entries = old.execute("SELECT seq, at, detail_json FROM audit WHERE action = 'confirm-held' AND actor = ? ORDER BY seq",
-                          (person,)).fetchall()
-    signed = []
-    for e in entries:
-        d = json.loads(e["detail_json"])
-        for doc in d.get("documents", []):
-            r = old.execute("SELECT file_name, held_sha256 FROM documents WHERE doc_id = ?", (doc,)).fetchone()
-            signed.append({"entry": e["seq"], "at": e["at"], "note": d.get("note", ""), "old_doc": doc,
-                           "file_name": r["file_name"] if r else None, "sha256": r["held_sha256"] if r else None})
-    old.close()
+    try:
+        total, bad = verify_audit(old)
+        if bad is not None:
+            raise ArepoError(f"The log in {os.path.basename(old_db_path)} is broken at entry {bad}, so nothing in it can be taken "
+                             "as signed. Nothing was carried over.")
+        old_case = old.execute("SELECT case_id FROM cases LIMIT 1").fetchone()
+        entries = old.execute("SELECT seq, at, detail_json FROM audit WHERE action = 'confirm-held' AND actor = ? ORDER BY seq",
+                              (person,)).fetchall()
+        signed = []
+        for e in entries:
+            d = json.loads(e["detail_json"])
+            bound = d.get("files") or {}
+            for doc in d.get("documents", []):
+                r = old.execute("SELECT file_name FROM documents WHERE doc_id = ?", (doc,)).fetchone()
+                signed.append({"entry": e["seq"], "at": e["at"], "note": d.get("note", ""), "old_doc": doc,
+                               "file_name": r["file_name"] if r else None, "sha256": bound.get(doc)})
+    finally:
+        old.close()
     con = connect(db_path)
+    here = con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()
+    if not old_case or not here or old_case[0] != here[0]:
+        con.close()
+        raise ArepoError(f"{os.path.basename(old_db_path)} isn't a record of this case ({here[0] if here else 'no case'}), so its "
+                         "sign-offs can't be carried here. Nothing was carried over.")
     waiting = {}
     for r in con.execute("SELECT doc_id, held_sha256 FROM documents WHERE held_how = 'name, not yet confirmed' AND held_sha256 IS NOT NULL"):
         waiting.setdefault(r["held_sha256"], []).append(r["doc_id"])

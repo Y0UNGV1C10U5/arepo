@@ -8,6 +8,7 @@ import sqlite3
 import uuid
 
 from .db import ArepoError, audit, begin_write, now
+from .prints import vouch
 
 IMPORTED_NOTE = "Carried over from the old record. Not yet re-ticked in Arepo, so treat it as provisional."
 DEFAULT_MAX_CHARS = 20000
@@ -263,18 +264,19 @@ def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") 
     if not who.strip():
         raise ArepoError("Say who is confirming; every confirmation is signed.")
     begin_write(con)
-    done, skipped = [], []
+    done, skipped, files = [], [], {}
     for d in doc_ids:
-        r = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (d,)).fetchone()
+        r = con.execute("SELECT held_at, held_sha256 FROM documents WHERE doc_id = ?", (d,)).fetchone()
         if not r or not r["held_at"]:
             skipped.append(d)
             continue
         con.execute("UPDATE documents SET held_how = 'confirmed by a person' WHERE doc_id = ?", (d,))
         done.append(d)
+        files[d] = r["held_sha256"]      # the very file signed off, so a sign-off can never travel to another
     if not done:
         con.rollback()
         raise ArepoError(f"None of these documents have a file in the record to confirm: {', '.join(skipped)}.")
-    audit(con, who, "confirm-held", None, {"documents": done, "note": note})
+    vouch(con, [("document", d) for d in done], who, "confirm-held", None, {"documents": done, "files": files, "note": note})
     return f"Confirmed {len(done)} document{'s' if len(done) != 1 else ''}, signed by {who}." + (
         f" Skipped (no file held): {', '.join(skipped)}." if skipped else "")
 
@@ -468,5 +470,5 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
                     (f"{fid}.{k}", fid, s, _source_kind(con, s), s))
     con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('fact', ?, ?, ?)", (fid, payload["title"], payload["body"]))
     con.execute("UPDATE proposals SET status='accepted', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
-    audit(con, who, "accept", proposal_id, {"fact_id": fid, "note": note})
+    vouch(con, [("fact", fid)], who, "accept", proposal_id, {"fact_id": fid, "note": note})
     return f"Accepted {proposal_id}. It is now fact {fid}, ticked by {who}."

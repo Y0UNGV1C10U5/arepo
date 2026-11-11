@@ -633,3 +633,23 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
   each with a new version saying why, the guess kept as history. Running it twice changes nothing.
 - The tests' old-record helper now sets triggers aside while it copies, so a moved-in record can be made at an old version.
   All 186 pass (one skipped: Chrome makes no PDF here).
+
+**Sitting 14, continued: the five worst findings from test round 1** (Codex's code review B, Astra's review C)
+- Facts, what they rest on, banked text, documents with their pages, and the old record's sections are now kept: the
+  ordinary ways of changing, removing or writing over them are refused. And each is fingerprinted when Arepo writes it,
+  with the log entry made at the same time vouching for the set, so the check turns red if anything is changed, added or
+  removed outside Arepo, if the fingerprints are rewritten to match, or if they're wiped and started again (B1, C1).
+  A record moving up to schema 9 is fingerprinted once, as it stands; the check compares from then on.
+- A fact's references are looked up each time, never taken from a flag (B2). Dependencies, channel reads and change
+  versions can't be written over (B3, B4).
+- A delivery's trial run deletes nothing, and a real run takes back only the copies Arepo itself wrote down as it made
+  them; anything else in the holding folder stops it. The folder kept in must be inside the case folder (B26, C17).
+- The guard: a database named relatively from Python, pathlib renames and deletes, unpacking with tar or 7z, programs
+  whose output is a plain argument, a script's own arguments, `source FILE`, and a script too long to read whole are
+  all judged now. Any arepo command that writes goes only into the plug's record; `--db` named twice is refused, and
+  arepo takes no shortened options (C2, C3, B10, B12).
+- carry-signoffs reads a sign-off only from a whole log of the same case, and carries it only to the very file signed
+  off, which the sign-off's log entry now names (C3, B22). One earlier test had the old behaviour as its rule; it's
+  changed to the new one.
+- The reviewers' own tests are in tests/test_round1_*.py; those fixed now pass, the rest stay marked as known faults.
+  214 pass, 19 known faults, one skipped.

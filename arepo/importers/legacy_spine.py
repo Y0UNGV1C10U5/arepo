@@ -11,7 +11,7 @@ import os
 import re
 from collections import OrderedDict, defaultdict
 
-from .. import search
+from .. import prints, search
 from ..db import ArepoError, audit, begin_write, connect, now, set_meta, sha256_file
 
 FACT_HEAD = re.compile(r"^### ([^—]+?) — ([^—]+?) — (.+)$")
@@ -435,7 +435,7 @@ def import_legacy_spine(db_path: str, src_dir: str, *, tag: str, case_id: str, t
         set_meta(con, "imported_at", t0)
         set_meta(con, "legacy_build", str(files["build"]))
         counts = {k: v for k, v in report.items() if k != "notes"}
-        audit(con, actor, "import", case_id, {"sources": sources, "counts": counts})
+        prints.vouch(con, prints.everything(con), actor, "import", case_id, {"sources": sources, "counts": counts})
         con.commit()
     except Exception:
         con.close()

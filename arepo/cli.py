@@ -10,6 +10,15 @@ from . import __version__
 from .db import ArepoError, audit, connect, now
 
 
+
+class _Parser(argparse.ArgumentParser):
+    """No shortened options: '--d' never stands for '--db', so the guard reads exactly what arepo opens (the outside review's
+    B12). Every subcommand's parser is one of these too."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
 def _print_json(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=False))
 
@@ -695,7 +704,7 @@ def _db_arg(s):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="arepo", description="Arepo: a case record where every fact is pinned to the page that proves it.")
+    p = _Parser(prog="arepo", description="Arepo: a case record where every fact is pinned to the page that proves it.")
     p.add_argument("--version", action="version", version=f"arepo {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
