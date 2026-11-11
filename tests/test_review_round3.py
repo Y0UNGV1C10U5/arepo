@@ -364,7 +364,7 @@ def test_a_front_has_moved_when_its_evidence_or_drafts_have(lanes_db, monkeypatc
     assert stalled(r, "FR1") and stalled(r, "FR2")
     monkeypatch.setattr(lanes, "now", lambda: "2027-03-01T00:00:00+00:00")
     ev.update_evidence(con, "L2", who="Andy", why="asked again", state="asked for")
-    dr.update_draft(con, d, who="Andy", why="sent", status="sent")
+    dr.update_draft(con, d, who="Andy", why="sent", status="sent", ticked=True)
     monkeypatch.undo()
     r = review(con, as_of=as_of)
     assert not stalled(r, "FR1") and not stalled(r, "FR2")

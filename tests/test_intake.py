@@ -133,7 +133,10 @@ def test_a_new_document_is_taken_in_eyes_first_and_joins_the_record(case):
     ik.page_done(con, two, who="Hermes", disagreement="The text layer has no signature; the page shows one.", flags=[])
     with pytest.raises(ArepoError, match="MARK CHECK: 1 contested"):
         ik.finish(con, doc, who="Hermes")
-    assert ik.read_mark(con, two, who="Andy", reading="an ink signature.", independent=True)["mark_status"] == "resolved"
+    with pytest.raises(ArepoError, match="nothing is recorded as his without his yes") as e:      # his reading: his yes first
+        ik.read_mark(con, two, who="Andy", reading="an ink signature.", independent=True)
+    assert f'arepo mark-read {two} --independent --reading "an ink signature." --who "Andy"' in str(e.value)
+    assert ik.read_mark(con, two, who="Andy", reading="an ink signature.", independent=True, ticked=True)["mark_status"] == "resolved"
 
     done = ik.finish(con, doc, who="Hermes")
     assert done["lines"][-1].startswith("INTAKE COMPLETE: Boiler notice.pdf — 2 pages, 2 eyes-on, 2 extracted, ORDER CHECK 0, MARK CHECK 0")
@@ -254,7 +257,13 @@ def test_two_readings_that_differ_are_resolved_by_a_third_source_and_the_loser_w
         ik.page_done(con, stamp, who="Hermes", disagreement="none")
     with pytest.raises(ArepoError, match="MARK CHECK: 1"):
         ik.finish(con, doc, who="Hermes")
-    ik.resolve_mark(con, two, who="Andy", keep="independent", how="the same initials on the proof of service, compared by overlap 0.97")
+    how = "the same initials on the proof of service, compared by overlap 0.97"
+    with pytest.raises(ArepoError, match="nothing is recorded as his without his yes") as e:
+        ik.resolve_mark(con, two, who="Hermes", keep="independent", how=how)
+    assert f'arepo mark-resolve {two} --keep independent --how "{how}" --who "Andy"' in str(e.value)
+    assert con.execute("SELECT mark_status FROM page_reviews WHERE intake_doc = ? ORDER BY review_id DESC LIMIT 1",
+                       (doc,)).fetchone()[0].startswith("UNRESOLVED")                                  # nothing changed
+    main(["mark-resolve", "--db", db, two, "--keep", "independent", "--how", how, "--who", "Andy"])
     r = con.execute("SELECT * FROM page_reviews WHERE intake_doc = ? ORDER BY review_id DESC LIMIT 1", (doc,)).fetchone()
     assert r["mark_read_primary"] == "WITHDRAWN: served by mail" and r["mark_read_independent"] == "served by hand"
     assert r["mark_status"].startswith("resolved by a third source")

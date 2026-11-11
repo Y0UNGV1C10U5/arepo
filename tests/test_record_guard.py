@@ -114,6 +114,24 @@ def test_taking_something_out_of_play_asks_first(world):
         assert action(ask("terminal", {"command": cmd})) == "approve", cmd
 
 
+def test_recording_something_as_his_asks_first(world):
+    """Andy's second rule, the same day: nothing is recorded as his without his yes. The plug refuses these; the command line asks."""
+    ask = world["ask"]
+    for cmd in ('arepo mark-read SMP000008 --independent --reading "J. Smyth" --who "Andy"',
+                'arepo mark-resolve SMP000008 --keep primary --how "overlap 0.97" --who "Andy"',
+                'arepo ruling-add --title "No numbers first" --words "Never name a number first." --who "Andy"',
+                'arepo ruling-edit RU2 --status "in force" --who Andy --why x', 'arepo decision-edit Q3 --answer "Yes." --who Andy --why x',
+                'arepo draft-add --title Letter --kind letter --status filed --who Andy --why "filed 10 Nov"',
+                'arepo draft-file DR3 --file "/c/letter v2.txt" --who Andy --why v2', 'arepo draft-edit DR3 --status served --who Andy --why x',
+                'arepo drafts-seed --plan plan.csv --who Andy'):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "record something as yours" in a["message"] and "in its actual words" in a["message"], cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block", cmd
+    both = ask("terminal", {"command": "arepo decision-edit Q3 --status dropped --who Andy --why x"})["message"]
+    assert "can take something out of play or record something as yours" in both
+
+
 def test_a_tick_is_refused_when_nobody_would_be_asked(world):
     ask = world["ask"]
     assert action(ask("terminal", {"command": "arepo accept P1"}, env={"HERMES_YOLO_MODE": "1"})) == "block"
@@ -596,3 +614,18 @@ def test_nobody_to_ask_means_no(world):
         assert action(ask(tool, args)) == "approve", tool
         assert action(ask(tool, args, env={"HERMES_YOLO_MODE": "1"})) == "block", tool
     assert action(ask("terminal", {"command": "ls"}, env={"HERMES_YOLO_MODE": "1"})) == "go"
+
+
+def test_a_listing_of_the_rules_folder_is_not_a_change_to_the_rules(world):
+    """Fable's report, 11 November 2026: a command that only listed the reference notes, with its errors sent to /dev/null,
+    was refused as a change to the rules. Only what a command really writes or removes there is."""
+    ask, profile = world["ask"], world["profile"]
+    (profile / "reference").mkdir(exist_ok=True)
+    (profile / "reference" / "notes.md").write_text("x", encoding="utf-8")
+    ref = profile / "reference"
+    assert action(ask("terminal", {"command": f"ls -1 '{ref}' 2>/dev/null; date > /tmp/now.txt"})) == "go"
+    assert action(ask("terminal", {"command": f"cat '{ref}/notes.md' | grep -c x"})) == "go"
+    for cmd in (f"echo x > '{ref}/notes.md'", f"rm '{ref}/notes.md'", f"cp /tmp/a '{ref}/new.md'", f"mv '{ref}/notes.md' /tmp/",
+                f"sed -i s/x/y/ '{ref}/notes.md'", f"touch '{ref}/new.md'", f"mkdir '{profile}/skills/new-skill'",
+                f"cd '{ref}' && echo x >> notes.md", f"echo x | tee '{profile}/SOUL.md'"):
+        assert action(ask("terminal", {"command": cmd})) == "block", cmd

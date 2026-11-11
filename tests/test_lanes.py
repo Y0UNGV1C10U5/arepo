@@ -197,7 +197,10 @@ def test_a_draft_keeps_every_file_and_its_status_history(lanes_db, tmp_path):
         dr.add_draft_file(con, did, file_path=third["file"], who="Andy", why="again")
     with pytest.raises(ArepoError, match="isn't a front"):
         dr.update_draft(con, did, who="Andy", why="x", front_id="FR1")      # no fronts in this case yet
-    dr.update_draft(con, did, who="Andy", why="sent by email 2026-09-28", status="sent")
+    with pytest.raises(ArepoError, match="nothing is recorded as his without his yes") as e:      # what he did: his yes first
+        dr.update_draft(con, did, who="Hermes", why="sent by email 2026-09-28", status="sent")
+    assert f'arepo draft-edit {did} --status "sent" --who "Andy" --why "sent by email 2026-09-28"' in str(e.value)
+    dr.update_draft(con, did, who="Andy", why="sent by email 2026-09-28", status="sent", ticked=True)
     d = dr.open_draft(con, did, history=True)
     assert [f["label"] for f in d["files"]] == ["v1", "v2", "v3"] and d["status"] == "sent" and d["current_file"] == 3
     assert [v["status"] for v in d["versions"]] == ["draft", "draft", "draft", "sent"] and d["versions"][-1]["why"] == "sent by email 2026-09-28"
@@ -261,7 +264,11 @@ def test_drafts_are_seeded_from_a_plan_a_person_fills_in(lanes_db, tmp_path):
     rows[2]["status"] = "sent"
     write(rows)
     assert dr.seed_from_plan(con, str(plan), who="Andy", dry_run=True)["drafts"] == 2
-    made = dr.seed_from_plan(con, str(plan), who="Andy")
+    with pytest.raises(ArepoError, match="nothing is recorded as his without his yes") as e:     # papers marked sent: his yes first
+        dr.seed_from_plan(con, str(plan), who="Hermes")
+    assert f'arepo drafts-seed --plan "{plan}" --who "Andy"' in str(e.value)
+    assert con.execute("SELECT count(*) FROM drafts").fetchone()[0] == 0
+    made = dr.seed_from_plan(con, str(plan), who="Andy", ticked=True)
     assert made["made"] == ["DR1", "DR2"]
     letter, stip = dr.open_draft(con, "DR1"), dr.open_draft(con, "DR2")
     assert (letter["kind"], letter["status"], letter["front_id"]) == ("letter", "sent", "FR1")
@@ -324,8 +331,11 @@ def test_the_plug_keeps_the_lanes(lanes_db):
     assert "isn't in the case folder" in _call(srv, "update_draft", draft_id=did, why="v2", filed_by="Hermes", file_path=outside)["error"]
     path2 = os.path.join(folder, "deposit letter v2.txt")
     open(path2, "w").write("v2")
-    assert _call(srv, "update_draft", draft_id=did, why="v2, sent 2026-11-10", filed_by="Hermes", file_path=path2, label="v2",
-                 status="sent")["result"]["status"] == "sent"
+    refused = _call(srv, "update_draft", draft_id=did, why="v2, sent 2026-11-10", filed_by="Hermes", file_path=path2, label="v2",
+                    status="sent")["error"]                                  # what he did with it is his to say
+    assert "nothing is recorded as his" in refused and f'arepo draft-file {did} --status "sent" --file "{path2}" --label "v2"' in refused
+    assert [f["label"] for f in _call(srv, "open_draft", draft_id=did)["result"]["files"]] == ["v1"]       # nothing was recorded
+    assert _call(srv, "update_draft", draft_id=did, why="v2", filed_by="Hermes", file_path=path2, label="v2")["result"]["status"] == "draft"
     assert [f["label"] for f in _call(srv, "open_draft", draft_id=did)["result"]["files"]] == ["v1", "v2"]
     assert _call(srv, "list_drafts", front="FR6")["result"]["drafts"][0]["draft_id"] == did
     dup = _call(srv, "add_note", kind="lead", title="Boiler question", body="Ask about the old boiler.", filed_by="Hermes")["result"]["note_id"]

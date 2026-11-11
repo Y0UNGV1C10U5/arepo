@@ -438,6 +438,15 @@ def cmd_evidence_edit(a):
     return 0
 
 
+def cmd_ruling_add(a):
+    from .joins import add_ruling
+    con = connect(a.db)
+    res = add_ruling(con, title=a.title, words=a.words, who=a.who, status=a.status, ruled_on=a.ruled_on, source=a.source,
+                     fronts=a.front or [], came_from=a.came_from, ticked=True)
+    print(res["message"])
+    return 0
+
+
 def cmd_ruling_edit(a):
     from .joins import update_ruling
     con = connect(a.db)
@@ -486,7 +495,8 @@ def cmd_draft_add(a):
     from .drafts import add_draft
     con = connect(a.db)
     print(add_draft(con, title=a.title, who=a.who, kind=a.kind, status=a.status, front_id=a.front, label=a.label, note=a.note,
-                    file_path=os.path.abspath(os.path.expanduser(a.file)) if a.file else None, allow_outside=True)["message"])
+                    why=a.why, file_path=os.path.abspath(os.path.expanduser(a.file)) if a.file else None, allow_outside=True,
+                    ticked=True)["message"])
     return 0
 
 
@@ -494,7 +504,8 @@ def cmd_draft_file(a):
     from .drafts import add_draft_file
     con = connect(a.db)
     print(add_draft_file(con, a.draft_id, file_path=os.path.abspath(os.path.expanduser(a.file)), who=a.who, why=a.why, label=a.label,
-                         status=a.status, note=a.note, allow_outside=True)["message"])
+                         status=a.status, kind=a.kind, front_id=a.front, title=a.title, note=a.note, allow_outside=True,
+                         ticked=True)["message"])
     return 0
 
 
@@ -502,7 +513,7 @@ def cmd_draft_edit(a):
     from .drafts import update_draft
     con = connect(a.db)
     print(update_draft(con, a.draft_id, who=a.who, why=a.why, title=a.title, kind=a.kind, front_id=a.front, status=a.status,
-                       current_file=a.file_no)["message"])
+                       current_file=a.file_no, ticked=True)["message"])
     return 0
 
 
@@ -517,7 +528,7 @@ def cmd_drafts_plan(a):
 def cmd_drafts_seed(a):
     from .drafts import seed_from_plan
     con = connect(a.db)
-    rep = seed_from_plan(con, a.plan, who=a.who, dry_run=a.dry_run)
+    rep = seed_from_plan(con, a.plan, who=a.who, dry_run=a.dry_run, ticked=True)
     print(("Dry run, nothing recorded. The plan is sound: " if a.dry_run else "Recorded ") + f"{rep['drafts']} drafts with {rep['files']} files."
           + ("" if a.dry_run else " Files from outside the case folder were copied into its 'Drafts and filings' folder. Run 'arepo check' next."))
     return 0
@@ -580,8 +591,16 @@ def cmd_intake_status(a):
 def cmd_mark_read(a):
     from .intake import read_mark
     con = connect(a.db)
-    res = read_mark(con, a.stamp, who=a.who, reading=a.reading, load_bearing=a.load_bearing, independent=a.independent)
+    res = read_mark(con, a.stamp, who=a.who, reading=a.reading, load_bearing=a.load_bearing, independent=a.independent, ticked=True)
     print(f"{a.stamp}: mark {res['mark_status']}. {res['next']}")
+    return 0
+
+
+def cmd_mark_resolve(a):
+    from .intake import resolve_mark
+    con = connect(a.db)
+    res = resolve_mark(con, a.stamp, who=a.who, keep=a.keep, how=a.how, ticked=True)
+    print(f"{res['stamp']}: mark {res['mark_status']}.")
     return 0
 
 
@@ -933,6 +952,18 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_evidence_add)
 
+    s = sub.add_parser("ruling-add", help="File a ruling: one of Andy's standing decisions about how the case is run, in its own words (in force unless --status says otherwise).")
+    _db_arg(s)
+    s.add_argument("--title", required=True)
+    s.add_argument("--words", required=True)
+    s.add_argument("--status", default="in force", choices=("in force", "superseded", "waiting on Andy"))
+    s.add_argument("--ruled-on", default=None, help="When, as written.")
+    s.add_argument("--source", default=None, help="Where it was made: a note, a chat, a document.")
+    s.add_argument("--front", action="append", help="A front it governs, e.g. FR2.")
+    s.add_argument("--came-from", default=None)
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_ruling_add)
+
     s = sub.add_parser("ruling-edit", help="Change a ruling: its words, or its status (in force, superseded, waiting on Andy). Adds a version.")
     _db_arg(s)
     s.add_argument("ruling_id")
@@ -993,6 +1024,7 @@ def main(argv=None):
     s.add_argument("--label", default=None, help="The version's name, e.g. v1.")
     s.add_argument("--note", default=None)
     s.add_argument("--who", required=True)
+    s.add_argument("--why", default="filed", help="For a paper already sent, served or filed: when.")
     s.set_defaults(fn=cmd_draft_add)
 
     s = sub.add_parser("draft-file", help="Record a new version of a draft as a new file (copied into the case folder if it's outside it).")
@@ -1001,6 +1033,9 @@ def main(argv=None):
     s.add_argument("--file", required=True)
     s.add_argument("--label", default=None)
     s.add_argument("--status", choices=DRAFT_STATUSES)
+    s.add_argument("--kind", choices=DRAFT_KINDS)
+    s.add_argument("--front", default=None)
+    s.add_argument("--title", default=None)
     s.add_argument("--note", default=None)
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True)
@@ -1062,6 +1097,14 @@ def main(argv=None):
     s.add_argument("--load-bearing", action="store_true")
     s.add_argument("--independent", action="store_true", help="This is the second, independent reading.")
     s.set_defaults(fn=cmd_mark_read)
+
+    s = sub.add_parser("mark-resolve", help="Andy's decision on which of two differing readings of a load-bearing mark stands, after comparing it with another instance of the mark (the third source). The other reading is marked withdrawn.")
+    _db_arg(s)
+    s.add_argument("stamp")
+    s.add_argument("--keep", required=True, choices=("primary", "independent"))
+    s.add_argument("--how", required=True, help="The other instance of the mark, and how the two were compared.")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_mark_resolve)
 
     s = sub.add_parser("mark-candidates", help="The third source: pages elsewhere in the record whose looks record the same kind of mark as a contested one.")
     _db_arg(s)

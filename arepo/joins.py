@@ -42,14 +42,26 @@ def _index(con, kind: str, rid: str, title: str, text: str) -> None:
 
 
 # ------------------------------------------------------------------------------------------------------------- rulings
+def _ruling_command(title, words, status, ruled_on, source, fronts, came_from) -> str:
+    q = sight.quoted
+    return (f"arepo ruling-add --title {q(title)} --words {q(words)}" + (f" --status {q(status)}" if status != "in force" else "")
+            + (f" --ruled-on {q(ruled_on)}" if _clean(ruled_on) else "") + (f" --source {q(source)}" if _clean(source) else "")
+            + "".join(f" --front {f.strip()}" for f in fronts or [] if f and f.strip())
+            + (f" --came-from {q(came_from)}" if _clean(came_from) else "") + " --who \"Andy\"")
+
+
 def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, status: str = "in force", ruled_on=None,
-               source=None, fronts=None, came_from=None) -> dict:
-    """A ruling: one of Andy's standing decisions about how the case is run, with its status."""
+               source=None, fronts=None, came_from=None, ticked: bool = False) -> dict:
+    """A ruling: one of Andy's standing decisions about how the case is run, with its status. Only 'waiting on Andy' (proposed,
+    not yet his word) is filed without his yes (ticked): a ruling in force, or one that was, records his decision."""
     title, words, who = _clean(title), (words or "").strip(), _clean(who)
     if not (title and words and who):
         raise ArepoError("A ruling needs a title, its words and who is filing it.")
     if status not in RULING_STATUSES:
         raise ArepoError(f"A ruling's status is one of: {', '.join(RULING_STATUSES)}.")
+    if status != "waiting on Andy" and not ticked:
+        sight.not_his_yet(f"Filing a ruling as '{status}' records his standing decision (file it as 'waiting on Andy' to propose it)",
+                          f"the ruling '{title}'", _ruling_command(title, words, status, ruled_on, source, fronts, came_from))
     begin_write(con)
     try:
         rid = next_id(con, "rulings", "ruling_id", "RU")
@@ -62,8 +74,10 @@ def add_ruling(con: sqlite3.Connection, *, title: str, words: str, who: str, sta
     except Exception:
         con.rollback()
         raise
+    then = (f" It's proposed, not his word yet: once he says yes to its words, run `arepo ruling-edit {rid} --status \"in force\" "
+            f"--who \"Andy\" --why \"his yes in chat\"`; the record guard asks him before it runs." if status == "waiting on Andy" else "")
     return {"ruling_id": rid, "status": status, "fronts": hung,
-            "message": f"Filed {rid} ({status}). {NOT_A_FACT} Tell the person in one line."}
+            "message": f"Filed {rid} ({status}).{then} {NOT_A_FACT} Tell the person in one line."}
 
 
 def update_ruling(con: sqlite3.Connection, ruling_id: str, *, who: str, why: str, title=None, words=None, ruled_on=None, source=None,
@@ -81,6 +95,21 @@ def update_ruling(con: sqlite3.Connection, ruling_id: str, *, who: str, why: str
             sight.refuse("Marking it superseded", ruling_id, f"arepo ruling-edit {ruling_id} --status superseded"
                          + (f" --superseded-by {superseded_by.strip()}" if (superseded_by or "").strip() else "")
                          + f" --who \"Andy\" --why {sight.quoted(why)}")
+        if not ticked:
+            q = sight.quoted
+            said = {k: v for k, v in (("words", (words or "").strip() or None), ("ruled_on", _clean(ruled_on)), ("source", _clean(source)))
+                    if v is not None and v != old[k]}
+            flags = "".join(f" --{k.replace('_', '-')} {q(v)}" for k, v in said.items())
+            if status == "in force" and old["status"] != "in force":
+                sight.not_his_yet(f"Putting {ruling_id} in force records his standing decision", ruling_id,
+                                  f"arepo ruling-edit {ruling_id} --status \"in force\"{flags} --who \"Andy\" --why {q(why)}")
+            if old["status"] == "in force" and status == "waiting on Andy":
+                sight.refuse("Taking it out of force", ruling_id,
+                             f"arepo ruling-edit {ruling_id} --status \"waiting on Andy\" --who \"Andy\" --why {q(why)}",
+                             f"takes {ruling_id} out of force")
+            if said and old["status"] != "waiting on Andy":
+                sight.not_his_yet(f"Changing what {ruling_id} says, or when or where it was made, changes his standing decision",
+                                  ruling_id, f"arepo ruling-edit {ruling_id}{flags} --who \"Andy\" --why {q(why)}")
         v = lanes.update(con, lanes.RULING, ruling_id, {"title": _clean(title), "words": (words or "").strip() or None,
                                                         "ruled_on": _clean(ruled_on), "source": _clean(source), "status": status,
                                                         "superseded_by": _clean(superseded_by)}, who=who, why=why)
@@ -150,6 +179,11 @@ def update_decision(con: sqlite3.Connection, decision_id: str, *, who: str, why:
         old = lanes.must_get(con, lanes.DECISION, decision_id, DECISION_LOOKS)
         if status == "dropped" and old["status"] != "dropped" and not ticked:
             sight.refuse("Dropping it", decision_id, f"arepo decision-edit {decision_id} --status dropped --who \"Andy\" --why {sight.quoted(why)}")
+        said = (answer or "").strip() or None
+        if not ticked and ((said is not None and said != old["answer"]) or (status == "answered" and old["status"] != "answered")):
+            sight.not_his_yet(f"Recording an answer to {decision_id} records his answer", decision_id,
+                              f"arepo decision-edit {decision_id} --answer {sight.quoted(said or old['answer'] or '')} --who \"Andy\" "
+                              f"--why {sight.quoted(why)}")
         v = lanes.update(con, lanes.DECISION, decision_id, {"question": (question or "").strip() or None, "blocks": _clean(blocks),
                                                             "status": status, "answer": (answer or "").strip() or None,
                                                             "asked_on": _clean(asked_on)}, who=who, why=why)

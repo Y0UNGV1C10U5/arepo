@@ -40,7 +40,7 @@ def test_brief_must_include_the_rule_needed_to_plan(lanes_db):
     con = connect(lanes_db)
     fid = add_front(con, title="Settlement", position="Negotiations open", aim="Resolve", who="Owner")
     add_ruling(con, title="Timing decision", words="Do not make an offer until the inspection has finished.",
-               fronts=[fid], who="Owner")
+               fronts=[fid], who="Owner", ticked=True)        # the owner's yes (his rule, 11 November 2026)
     result = brief(con)
     import json
     assert "Do not make an offer until the inspection has finished." in json.dumps(result), result

@@ -12,12 +12,13 @@ import re
 import shutil
 import sqlite3
 
-from . import lanes
+from . import lanes, sight
 from .db import ArepoError, audit, begin_write, next_id, now, sha256_file
 from .lanes import DRAFT, clean
 
 KINDS = ("motion", "letter", "stipulation", "pleading", "discovery set", "proposed order", "brief", "other", "not sorted")
 STATUSES = ("draft", "sent", "served", "filed", "not sorted")
+HIS = ("sent", "served", "filed")    # each says what Andy did with the paper, so only his yes records it (sight.YOURS)
 FOLDER = "Drafts and filings"
 LOOKS_LIKE = "Drafts look like DR3; 'arepo drafts' lists them."
 WHAT_THIS_IS = "A draft or filing: work product beside the record, kept with every version. Not a fact; the filed paper is the record."
@@ -52,6 +53,37 @@ def _check(kind=None, status=None):
         raise ArepoError(f"A draft's kind is one of: {', '.join(KINDS)}.")
     if status is not None and status not in STATUSES:
         raise ArepoError(f"A draft's status is one of: {', '.join(STATUSES)}.")
+
+
+def _whole(con, file_path) -> str:
+    """A file the plug names, as a whole path for the command line (a relative one is read from the case folder)."""
+    given = os.path.expanduser((file_path or "").strip())
+    return given if os.path.isabs(given) else os.path.join(case_folder(con), given)
+
+
+def _flags(con, *, file_path=None, label=None, status=None, kind=None, front_id=None, title=None, note=None, file_no=None) -> str:
+    q = sight.quoted
+    return "".join(f" --{k} {v}" for k, v in (
+        ("title", q(title) if clean(title) else None), ("kind", q(kind) if kind else None), ("front", clean(front_id)),
+        ("status", q(status) if status else None), ("file", q(_whole(con, file_path)) if file_path else None),
+        ("file-no", str(int(file_no)) if file_no is not None else None), ("label", q(label) if clean(label) else None),
+        ("note", q(note) if clean(note) else None)) if v)
+
+
+def _his_yes(draft_id: str, old_status: str, status, new_file, command: str) -> None:
+    """Refuse a change that records what Andy did with a paper, or changes it, unless he said yes (the caller checks ticked).
+    status: the status asked for, or None. new_file: the file number the status would then be about, or None."""
+    becomes = status or old_status
+    if status is not None and status != old_status and status in HIS:
+        clause = f"Marking {draft_id} {status} records that he {status} it"
+    elif status is not None and status != old_status and old_status in HIS:
+        clause = f"Taking '{old_status}' off {draft_id} changes what the record says he did with it"
+    elif new_file is not None and becomes in HIS:
+        clause = (f"{draft_id} is marked {becomes}, so making another file the one it's about records that file as the one he "
+                  f"{becomes} (a version made after that is usually a new paper: record it with add_draft)")
+    else:
+        return
+    sight.not_his_yet(clause, draft_id, command)
 
 
 def _front(con, front_id):
@@ -210,9 +242,10 @@ def _record_file(con, draft_id, title, src, who, label, note, allow_outside, cop
 
 def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not sorted", status: str = "draft", front_id=None,
               file_path=None, label=None, came_from=None, why: str = "filed", note=None, allow_outside: bool = False,
-              commit: bool = True, _copies: list = None) -> dict:
+              commit: bool = True, _copies: list = None, ticked: bool = False) -> dict:
     """Start a draft (a motion, letter, stipulation, pleading, discovery set ...), optionally with its first file.
-    _copies: a list owned by a caller doing several at once, which then takes back the copies itself if it stops."""
+    _copies: a list owned by a caller doing several at once, which then takes back the copies itself if it stops.
+    A paper recorded as sent, served or filed says what Andy did, so that needs his yes (ticked)."""
     kind = (kind or "not sorted").strip().lower()
     status = (status or "draft").strip().lower()
     _check(kind, status)
@@ -221,6 +254,10 @@ def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not
         raise ArepoError("A draft needs a title, e.g. 'Motion for leave to file the SAC'.")
     if not who:
         raise ArepoError("Say who is recording the draft: a person's name, or the AI's.")
+    if status in HIS and not ticked:
+        sight.not_his_yet(f"Recording a paper as {status} records that he {status} it", f"the draft '{title}'",
+                          "arepo draft-add" + _flags(con, title=title, kind=kind, status=status, front_id=front_id, file_path=file_path,
+                                                     label=label, note=note) + f" --who \"Andy\" --why {sight.quoted(why)}")
     copies = [] if _copies is None else _copies
     begin_write(con)
     try:
@@ -246,9 +283,10 @@ def add_draft(con: sqlite3.Connection, *, title: str, who: str, kind: str = "not
 
 def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, who: str, why: str, label=None, status=None,
                    kind=None, front_id=None, title=None, note=None, allow_outside: bool = False, commit: bool = True,
-                   _copies: list = None) -> dict:
+                   _copies: list = None, ticked: bool = False) -> dict:
     """Record a new version of a draft as a new file and make it the one the draft's status is about, with any change of
-    status, kind, front or title in the same new version of the draft."""
+    status, kind, front or title in the same new version of the draft. On a paper marked sent, served or filed, or one
+    being marked so, that records what Andy did, so it needs his yes (ticked)."""
     who, why = lanes.who_why(who, why, "recording the file")
     status = status.strip().lower() if status else None
     kind = kind.strip().lower() if kind else None
@@ -257,6 +295,10 @@ def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, wh
     begin_write(con)
     try:
         d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+        if not ticked:
+            _his_yes(draft_id, d["status"], status, "new", f"arepo draft-file {draft_id}" + _flags(
+                con, file_path=file_path, label=label, status=status, kind=kind, front_id=front_id, title=title, note=note)
+                     + f" --who \"Andy\" --why {sight.quoted(why)}")
         fid = _front(con, clean(front_id))
         file_no, path = _record_file(con, draft_id, d["title"], file_path, who, label, note, allow_outside, copies)
         lanes.update(con, DRAFT, draft_id, {"current_file": file_no, "status": status, "kind": kind, "front_id": fid,
@@ -277,18 +319,25 @@ def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, wh
 
 
 def update_draft(con: sqlite3.Connection, draft_id: str, *, who: str, why: str, title=None, kind=None, front_id=None, status=None,
-                 current_file=None, commit: bool = True) -> dict:
-    """Change a draft by adding a version: its status (with the date in the reason), kind, front, title, or which file it's about."""
+                 current_file=None, commit: bool = True, ticked: bool = False) -> dict:
+    """Change a draft by adding a version: its status (with the date in the reason), kind, front, title, or which file it's about.
+    Marking it sent, served or filed, taking that off, or changing which file such a paper is about records what Andy did, so
+    those need his yes (ticked)."""
     who, why = lanes.who_why(who, why, "changing the draft")
     kind = kind.strip().lower() if kind else None
     status = status.strip().lower() if status else None
     _check(kind, status)
     begin_write(con)
     try:
-        lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
+        d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
         if current_file is not None and not con.execute("SELECT 1 FROM draft_files WHERE draft_id = ? AND file_no = ?",
                                                         (draft_id, int(current_file))).fetchone():
             raise ArepoError(f"{draft_id} has no file {current_file}.")
+        if not ticked:
+            moved = int(current_file) if current_file is not None and int(current_file) != d["current_file"] else None
+            _his_yes(draft_id, d["status"], status, moved, f"arepo draft-edit {draft_id}" + _flags(
+                con, status=status, file_no=current_file, kind=kind, front_id=front_id, title=title)
+                     + f" --who \"Andy\" --why {sight.quoted(why)}")
         changes = {"title": clean(title), "kind": kind, "status": status, "front_id": _front(con, clean(front_id)),
                    "current_file": int(current_file) if current_file is not None else None}
         version = lanes.update(con, DRAFT, draft_id, changes, who=who, why=why)
@@ -376,7 +425,7 @@ def plan_from_folder(folder: str, out_csv: str) -> dict:
     return {"files": len(rows), "drafts": len({r["draft"] for r in rows}), "plan": out_csv}
 
 
-def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run: bool = False) -> dict:
+def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run: bool = False, ticked: bool = False) -> dict:
     """Record drafts from a plan (see plan_from_folder): rows with the same 'draft' name become one draft, in the order given,
     each row a file (a version). Files outside the case folder are copied into its 'Drafts and filings' folder; nothing is
     overwritten. A blank kind, status or front means 'not sorted' or none. All in one go: the dry run makes every check the
@@ -431,6 +480,9 @@ def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run:
     report = {"drafts": len(groups), "files": len(rows), "dry_run": dry_run}
     if dry_run:
         return report
+    if not ticked and any(f["status"] in HIS for files in groups.values() for f in files):
+        sight.not_his_yet("The plan marks papers sent, served or filed, which records that he did that", os.path.basename(plan_csv),
+                          f"arepo drafts-seed --plan {sight.quoted(os.path.abspath(plan_csv))} --who \"Andy\"")
     copies, made = [], []
     begin_write(con)
     try:
@@ -439,12 +491,12 @@ def seed_from_plan(con: sqlite3.Connection, plan_csv: str, *, who: str, dry_run:
             res = add_draft(con, title=name, who=who, kind=first["kind"], status=first["status"], front_id=first["front"],
                             file_path=first["path"], label=first["label"], why=first["why"] or f"seeded from {os.path.basename(plan_csv)}",
                             allow_outside=True, commit=False, came_from=f"seeded from {os.path.basename(plan_csv)}, row {first['row']}",
-                            _copies=copies)
+                            _copies=copies, ticked=ticked)
             made.append(res["draft_id"])
             for f in files[1:]:
                 add_draft_file(con, res["draft_id"], file_path=f["path"], who=who, label=f["label"], status=f["status"],
                                why=f["why"] or f"seeded from {os.path.basename(plan_csv)}, row {f['row']}", allow_outside=True, commit=False,
-                               _copies=copies)
+                               _copies=copies, ticked=ticked)
         con.commit()
     except BaseException:
         con.rollback()

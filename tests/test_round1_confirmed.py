@@ -40,7 +40,7 @@ def test_stage_a_front_recency_includes_evidence_and_drafts(lanes_db, monkeypatc
     did = drafts.add_draft(con, title="Letter", kind="letter", front_id="FR2", who="Owner")["draft_id"]
     monkeypatch.setattr(lanes, "now", lambda: "2027-03-01T00:00:00+00:00")
     evidence.update_evidence(con, "L2", state="asked for", why="Requested", who="Owner")
-    drafts.update_draft(con, did, status="sent", why="Sent", who="Owner")
+    drafts.update_draft(con, did, status="sent", why="Sent", who="Owner", ticked=True)   # the owner's yes (his rule, 11 November 2026)
     result = {f["front_id"]: f for f in review(con, as_of="2027-03-02T00:00:00+00:00")["fronts"]}
     assert "L2" in result["FR1"]["moved_recently"]
     assert did in result["FR2"]["moved_recently"]

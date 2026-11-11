@@ -27,6 +27,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from . import sight
 from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
 from .drafts import case_folder, confined
 from .prints import vouch
@@ -492,10 +493,12 @@ def _same_reading(a: str, b: str) -> bool:
     return n(a) == n(b)
 
 
-def read_mark(con, stamp: str, *, who: str, reading: str, load_bearing: bool = False, independent: bool = False) -> dict:
+def read_mark(con, stamp: str, *, who: str, reading: str, load_bearing: bool = False, independent: bool = False,
+              ticked: bool = False) -> dict:
     """A mark that decides something, read from a close-up, never from the machine text. The first reading comes before the
     machine text. A load-bearing mark (a service date or method, a signature in dispute, a redaction over a term that
-    matters) is read a second time by a different reader, from the close-up and the question alone."""
+    matters) is read a second time by a different reader, from the close-up and the question alone. That second reading is
+    the person's, so it's recorded only from the command line, which asks him (ticked)."""
     who = _who(who, "reading the mark")
     reading = re.sub(r"\s+", " ", (reading or "").strip())
     if not reading:
@@ -525,6 +528,10 @@ def read_mark(con, stamp: str, *, who: str, reading: str, load_bearing: bool = F
             if who.lower() == (lk["mark_reader_primary"] or "").lower():
                 raise ArepoError(f"The second reading must come from someone other than {lk['mark_reader_primary']}, who made the first: "
                                  "a person, or a fresh reader given only the close-up and the question.")
+            if not ticked:
+                sight.not_his_yet(f"The second reading of a load-bearing mark is his to give or check, and this records it in {who}'s name",
+                                  p["stamp"], f"arepo mark-read {p['stamp']} --independent --reading {sight.quoted(reading)} "
+                                              f"--who {sight.quoted(who)}")
             status = ("resolved" if _same_reading(reading, lk["mark_read_primary"]) else
                       "UNRESOLVED: the two readings differ; compare the mark with another instance of it in the record (the third source)")
             con.execute("UPDATE page_reviews SET mark_read_independent = ?, mark_reader_independent = ?, mark_status = ? WHERE review_id = ?",
@@ -541,9 +548,10 @@ def read_mark(con, stamp: str, *, who: str, reading: str, load_bearing: bool = F
                      "Now read the page's machine text (extract_page)." if not lk["extract_methods"] else "Mark read.")}
 
 
-def resolve_mark(con, stamp: str, *, who: str, keep: str, how: str) -> dict:
+def resolve_mark(con, stamp: str, *, who: str, keep: str, how: str, ticked: bool = False) -> dict:
     """Two readings of a load-bearing mark differ: a third source (another instance of the same mark elsewhere, compared by
-    measurement) settles which stands. The losing reading is marked WITHDRAWN, in terms."""
+    measurement) settles which stands. The losing reading is marked WITHDRAWN, in terms. Which stands is the person's
+    decision, so it's recorded only from the command line, which asks him (ticked)."""
     who = _who(who, "settling the mark")
     keep, how = (keep or "").strip().lower(), re.sub(r"\s+", " ", (how or "").strip())
     if keep not in ("primary", "independent"):
@@ -556,6 +564,9 @@ def resolve_mark(con, stamp: str, *, who: str, keep: str, how: str) -> dict:
         lk = _latest_look(con, p["page_id"])
         if not lk or not (lk["mark_status"] or "").startswith("UNRESOLVED"):
             raise ArepoError(f"{p['stamp']} has no unresolved mark to resolve.")
+        if not ticked:
+            sight.not_his_yet("Settling which reading stands records his decision", p["stamp"],
+                              f"arepo mark-resolve {p['stamp']} --keep {keep} --how {sight.quoted(how)} --who \"Andy\"")
         lose = "mark_read_independent" if keep == "primary" else "mark_read_primary"
         con.execute(f"UPDATE page_reviews SET {lose} = ?, mark_status = ? WHERE review_id = ?",
                     ("WITHDRAWN: " + lk[lose], f"resolved by a third source: {how}", lk["review_id"]))

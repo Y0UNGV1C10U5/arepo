@@ -57,7 +57,7 @@ def test_the_third_source_finds_another_instance_and_measures_it(lanes_db):
     curve = (90, 300, 140, 360, 180, 250, 240, 320)
     contested = _taken_to_a_mark(con, _signed(os.path.join(inbox, "notice.pdf"), curve))
     ik.read_mark(con, contested, who="Hermes", reading="J. Smith", load_bearing=True)
-    assert ik.read_mark(con, contested, who="Andy", reading="J. Smyth", independent=True)["mark_status"].startswith("UNRESOLVED")
+    assert ik.read_mark(con, contested, who="Andy", reading="J. Smyth", independent=True, ticked=True)["mark_status"].startswith("UNRESOLVED")
     twin = _taken_to_a_mark(con, _signed(os.path.join(inbox, "earlier letter.pdf"), curve))
     other = _taken_to_a_mark(con, _signed(os.path.join(inbox, "another letter.pdf"), (90, 330, 120, 250, 200, 360, 260, 270)))
 
@@ -76,7 +76,7 @@ def test_the_third_source_finds_another_instance_and_measures_it(lanes_db):
     assert far["overlap_iou"] < near["overlap_iou"] - 0.2
     logged = [json.loads(r[0]) for r in con.execute("SELECT detail_json FROM audit WHERE action = 'mark-compare' ORDER BY seq")]
     assert [d["other"] for d in logged] == [twin, other] and logged[0]["iou"] == near["overlap_iou"]
-    res = ik.resolve_mark(con, contested, who="Andy", keep="primary",
+    res = ik.resolve_mark(con, contested, who="Andy", keep="primary", ticked=True,
                           how=f"compared with {twin} (overlap {near['overlap_iou']}, ink counts {near['ink_count_ratio']}x apart)")
     assert res["mark_status"].startswith("resolved by a third source")
     from arepo.check import run_check

@@ -74,8 +74,8 @@ def test_evidence_fronts_rulings_and_decisions_leave_play_only_on_andys_yes(lane
     assert _version(con, "fronts", "front_id", "FR1") == v + 1                                        # where it stands: free
     fr.update_front(con, "FR1", who="Andy", why="his words", aim="Get the hot water fixed", ticked=True)
 
-    r1 = joins.add_ruling(con, title="No numbers first", words="Never name a number first.", who="Andy")["ruling_id"]
-    r2 = joins.add_ruling(con, title="Numbers after the hearing", words="Made up: replaced.", who="Andy")["ruling_id"]
+    r1 = joins.add_ruling(con, title="No numbers first", words="Never name a number first.", who="Andy", ticked=True)["ruling_id"]
+    r2 = joins.add_ruling(con, title="Numbers after the hearing", words="Made up: replaced.", who="Andy", ticked=True)["ruling_id"]
     with pytest.raises(ArepoError, match=RULE) as e:
         joins.update_ruling(con, r1, who="Hermes", why="replaced", superseded_by=r2)
     assert f"arepo ruling-edit {r1} --status superseded --superseded-by {r2}" in str(e.value)

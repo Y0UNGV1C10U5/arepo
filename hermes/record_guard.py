@@ -52,13 +52,15 @@ HERE = Path(__file__).resolve().parent
 
 # Arepo commands that are the person's: they tick, settle, sign off or change the record outside
 # the plug. The edits are here because only the command line can take something out of play (Andy,
-# 11 November 2026: nothing leaves his sight without his yes); carry-signoffs carries sign-offs over.
+# 11 November 2026: nothing leaves his sight without his yes) or record something as his (his yes the
+# same day: his reading of a mark, which reading stands, a ruling in force, his answer to a decision
+# owed, a paper sent, served or filed); carry-signoffs carries sign-offs over.
 # Everything else Arepo's command line does, the plug can do too, so it goes ahead.
 TICKS = frozenset({
     "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
-    "labels-from-legacy", "carry-signoffs",
+    "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit",
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
@@ -284,6 +286,7 @@ class Shell:
         self.asks: list[str] = []
         self.scripts = scripts if scripts is not None else set()   # scripts this chat's file tool wrote, judged then
         self.wrote: set[str] = set()                                 # files this command writes (a judged script is no longer)
+        self.removed: set[str] = set()                               # files it deletes, moves away or empties
 
     def path(self, word: str) -> str | None:
         if not word or word.startswith("-"):
@@ -411,6 +414,8 @@ class Shell:
         elif prog == "tee":
             for f in _operands(args):
                 self._overwrite(f, "tee")
+        elif prog in ("touch", "mkdir"):
+            self.wrote |= {q for q in (self.path(f) for f in _operands(args)) if q}
         elif prog == "dd":
             for a in args:
                 if a.startswith("of="):
@@ -482,6 +487,8 @@ class Shell:
             return
         for f in operands:
             p = self.path(f)
+            if p is not None:
+                self.removed.add(p)
             if p is None:
                 # Working folder unknown (a chat's terminal can start inside the case folder): a name
                 # that exists in a case folder is treated as that file.
@@ -598,15 +605,20 @@ _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASK
 _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 
 
-# Andy's rule, 11 November 2026: nothing leaves his sight without his yes. These commands are the only way something is
-# taken out of play (Arepo's plug refuses it), so their card says so.
+# Andy's rules, 11 November 2026: nothing leaves his sight without his yes, and nothing is recorded as his without it.
+# These commands are the only way something is taken out of play, or recorded as his (Arepo's plug refuses both), so
+# their card says so.
 OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit"})
+AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-file",
+                      "draft-edit", "drafts-seed"})
 
 
 def _tick(sub: str) -> str:
-    if sub in OUT_OF_PLAY:
-        return (f"This would change the case record (arepo {sub}), and can take something out of play. Allow once only if "
-                "Hermes has shown you the item in its actual words and you said yes to this change (check the call at the end); "
+    can = [what for what, subs in (("take something out of play", OUT_OF_PLAY), ("record something as yours", AS_YOURS))
+           if sub in subs]
+    if can:
+        return (f"This would change the case record (arepo {sub}), and can {' or '.join(can)}. Allow once only if "
+                "Hermes has shown you the item in its actual words and you said yes to exactly this (check the call at the end); "
                 "otherwise Deny.")
     return (f"This would change the case record (arepo {sub}). "
             "Allow once only if it's the change you asked for (check the call at the end); otherwise Deny.")
@@ -1164,11 +1176,10 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
                 asks += python_findings(s, code, blocks, cwd=sh.cwd)
         if tool == "terminal" and not workdir and sh.cwd != start:
             new_cwd = sh.cwd or ""
-        for w in re.findall(r"""(?:'([^']*)'|"([^"]*)"|(\S+))""", _flatten_home(text, s.home)):
-            p = next((x for x in w if x), "")
-            if p.startswith("/") and s.is_control(_real(p)) and re.search(r"(>|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b|\brm\b|\bln\b|\binstall\b|\btruncate\b)", text):
-                blocks.append(_RULES)
-                break
+        # Judged by what the command writes, deletes, moves or empties, read from the command itself: a listing that names the
+        # rules folder and sends errors to /dev/null changes nothing (Fable's report of 11 November 2026).
+        if any(s.is_control(p) for p in sh.wrote | sh.removed):
+            blocks.append(_RULES)
     elif tool == "execute_code":
         asks += python_findings(s, str(args.get("code") or ""), blocks)
     elif tool in ("write_file", "patch"):

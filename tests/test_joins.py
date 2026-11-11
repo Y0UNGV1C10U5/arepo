@@ -172,13 +172,13 @@ def test_rulings_and_decisions_owed_are_versioned_lanes_the_check_covers(sample_
     q1 = joins.add_decision(con, question="Made up: hold mediation before the hearing, or ask to move it?", who="Hermes",
                             blocks="the mediation date", fronts=[fid])["decision_id"]
     assert (r1, q1) == ("RU1", "Q1")
-    joins.update_ruling(con, r1, who="Andy", why="made up: his word in chat", status="in force")
-    r2 = joins.add_ruling(con, title="Offer after the hearing", words="Made up: replaced.", who="Andy")["ruling_id"]
+    joins.update_ruling(con, r1, who="Andy", why="made up: his word in chat", status="in force", ticked=True)
+    r2 = joins.add_ruling(con, title="Offer after the hearing", words="Made up: replaced.", who="Andy", ticked=True)["ruling_id"]
     joins.update_ruling(con, r1, who="Andy", why="made up: replaced by RU2", superseded_by=r2, ticked=True)
     assert joins.open_ruling(con, r1)["status"] == "superseded" and len(joins.open_ruling(con, r1)["versions"]) == 3
     with pytest.raises(ArepoError, match="his words"):
         joins.update_decision(con, q1, who="Hermes", why="w", status="answered")
-    joins.update_decision(con, q1, who="Hermes", why="made up: Andy answered in chat", answer="Ask to move it.")
+    joins.update_decision(con, q1, who="Hermes", why="made up: Andy answered in chat", answer="Ask to move it.", ticked=True)
     assert joins.list_decisions(con)["count"] == 0 and joins.list_decisions(con, "answered")["items"][0]["answer"] == "Ask to move it."
     from arepo import fronts as fr
     assert fr.hang_on_front(con, fid, [r2, q1], who="m")["hung"] == [r2]          # Q1 was already on it
