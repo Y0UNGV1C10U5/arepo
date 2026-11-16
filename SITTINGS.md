@@ -770,3 +770,31 @@ in the main profile, under Claude's baton brief of that date)
 - The build board: `Outputs/2026-11-16_register-board_v2.py` makes the register into a four-column page (Andy, card wfitvg).
 - Next: merge, Claude's review, then go-live v5 (the guard, the cost watch and this code, one restart) on Andy's word;
   then the smoke test (R6) with the new sandbox check, and the jobs on his word (R7).
+
+**Sitting 18: restraint; the guard fixes and the cost watch merged; go-live v5 ready** (16 November 2026, late night, Hermes)
+
+- Andy's ruling (in REGISTER.md's rules): "we're not building pentagon access here." From now on a new gap holds up use
+  only if it could realistically lose or change a case file in normal use and the nightly backup couldn't bring it back.
+  Everything else gets a row and waits until Hillside is in use. Hermes takes its own recommendation on small choices.
+- Merged onto main, each fix written test-first by a helper and checked again here:
+  - R12 (a quoted `>` read as a redirect) and R96 (other quoted punctuation read as the end of a command);
+  - R95 (`>&` not seen as a write);
+  - R97 (`$'...'` quoting hiding a write);
+  - R98 (the search for a short name giving up);
+  - R99 (a shortcut leading into the case folder);
+  - R90 (the cost watch counts the month by when money was spent).
+- Fixed here, test-first:
+  - R102: in `cp FROM <case file> 2>/dev/null` the `2` was read as cp's destination;
+  - a note written with `cat`/`tee` and a quoted heredoc is judged without its own words, because an apostrophe in a
+    new note had it refused.
+- R100 (a judged script changed afterwards) is built in a clone and NOT merged: it makes every rerun of a script ask a
+  card. R103 lists the rare ways round the guard, parked.
+- main at 4959676: 273 passed. go-live v5 (`Outputs/2026-11-16_go-live-guard-jobs_v5.sh`): 87 of 87 against main, and
+  each of its 17 deliberately broken copies fails at least one test. Its text changes are
+  `Outputs/2026-11-16_go-live-v5-edits_v1.json` (6 edits, made by `..._edits-maker_v1.py` from the kit copy; each checked
+  once before and once after) and the CHANGELOG line. `Outputs/2026-11-16_switch-on-jobs_v2.sh` pins the new
+  cost_watch.py (538757f2a9325442): 10 of 10.
+- Ready, not live: the sandbox check for the smoke test (`Outputs/2026-11-16_hillside-box-check_v1.sh`, 26 tests with a
+  stand-in docker), R82's migrate script (23 tests), R87 v2 (19 of 19, the WebUI's 4500 still pass), and the take-out
+  design for R101 (`Outputs/2026-11-16_take-out-design_v1.md`).
+- Next, on Andy's word: go-live v5, the smoke test, the jobs on (`Outputs/2026-11-17_morning-steps_v1.md`).
