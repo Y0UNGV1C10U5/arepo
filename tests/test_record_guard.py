@@ -1040,3 +1040,22 @@ def test_filing_away_goes_without_a_card_and_a_plain_move_is_still_refused(world
         assert action(ask("terminal", {"command": cmd})) == "block", cmd
     code = f"import os\nos.rename({str(case / 'Inbox' / 'unnamed.pdf')!r}, {str(case / 'Filed' / 'x.pdf')!r})"
     assert action(ask("execute_code", {"code": code})) == "block"
+
+
+def test_a_copy_into_a_case_folder_named_with_target_directory_is_judged_however_it_is_spelled(world):
+    """The outside review of 17 November 2026, finding 1: `cp --target-directory=FOLDER file` (and `cp -tFOLDER file`) put a
+    file into the case folder over a namesake with no refusal; only the separate-word spelling was read."""
+    ask, case = world["ask"], world["case"]
+    (case / "Inbox").mkdir(exist_ok=True)
+    (case / "Inbox" / "letter.pdf").write_bytes(b"%PDF the one already there")
+    spelled = [f'cp --target-directory="{case}/Inbox" /tmp/letter.pdf', f'cp -t "{case}/Inbox" /tmp/letter.pdf',
+               f'cp --target-directory "{case}/Inbox" /tmp/letter.pdf', f'cp "-t{case}/Inbox" /tmp/letter.pdf',
+               f'install --target-directory="{case}/Inbox" /tmp/letter.pdf', f'rsync /tmp/letter.pdf "{case}/Inbox/"',
+               f'mv --target-directory="{case}/Inbox" /tmp/letter.pdf', f'mv -t "{case}/Inbox" /tmp/letter.pdf',
+               f'mv /tmp/letter.pdf "{case}/Inbox/"', f'mv /tmp/letter.pdf "{case}/Inbox"',
+               f'rsync -t /tmp/letter.pdf "{case}/Inbox/letter.pdf"', f'rsync -at /tmp/letter.pdf "{case}/Inbox/"']
+    answers = [(cmd, action(ask("terminal", {"command": cmd}))) for cmd in spelled]
+    wrong = [cmd for cmd, got in answers if got != "block"]
+    assert not wrong, f"{len(wrong)} of {len(answers)} let through:\n" + "\n".join(wrong)
+    new = f'cp --target-directory="{case}/Inbox" /tmp/brand-new-name.pdf'       # a new name in the Inbox is still fine
+    assert action(ask("terminal", {"command": new})) == "go"

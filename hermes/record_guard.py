@@ -524,24 +524,25 @@ class Shell:
         if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
             self._destroy(args, prog)
         elif prog == "mv":
-            files = _operands(args)
-            self._destroy(files[:-1] if len(files) > 1 else files, "mv")
-            if len(files) > 1:
-                self._overwrite(files[-1], "mv")
+            files, t = _operands(args), _into(args)
+            if t:                                                # mv -t FOLDER files...: every file named is moved
+                self._destroy(files, "mv")
+                self._lands(t, files, "mv")
+            else:
+                self._destroy(files[:-1] if len(files) > 1 else files, "mv")
+                if len(files) > 1:
+                    self._lands(files[-1], files[:-1], "mv")
         elif prog in ("cp", "install", "ln", "rsync"):
             self._shortcut(prog, args)
-            files = _operands(args)
+            # rsync's -t keeps times and takes no folder; for the others -t FOLDER, -tFOLDER, --target-directory FOLDER and
+            # --target-directory=FOLDER all name where the files land (the outside review of 17 November 2026, finding 1).
+            files = _operands(args, plain=("-t",)) if prog == "rsync" else _operands(args)
             if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
                 self._destroy(files, "rsync")
-            t = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-t", "--target-directory")), None)
+            t = None if prog == "rsync" else _into(args)
             sources, dest = (files, t) if t else (files[:-1], files[-1] if len(files) > 1 else None)
             if dest and (prog != "ln" or any(a.startswith("-") and "f" in a for a in args if not a.startswith("--"))):
-                d = self.path(dest)
-                if d and os.path.isdir(d) and self.s.in_case(d):     # into a folder: each file keeps its own name
-                    for src in sources:
-                        self._overwrite(os.path.join(d, os.path.basename(src.rstrip("/"))), prog)
-                else:
-                    self._overwrite(dest, prog)
+                self._lands(dest, sources, prog)
         elif prog == "link":
             self._shortcut(prog, args)
         elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
@@ -679,6 +680,15 @@ class Shell:
             return
         elif os.path.exists(p):
             self.blocks.append(_KEEP)
+
+    def _lands(self, dest: str, sources: list[str], how: str) -> None:
+        """Files copied or moved to dest: into a case folder each keeps its own name, so each namesake there is judged."""
+        d = self.path(dest)
+        if d and os.path.isdir(d) and self.s.in_case(d):
+            for src in sources:
+                self._overwrite(os.path.join(d, os.path.basename(src.rstrip("/"))), how)
+        else:
+            self._overwrite(dest, how)
 
     def _other_record(self, args: list[str], strict: bool = True) -> str | None:
         """A command that changes a record runs only on the record the plug reads. Why not, or None. Not strict: when the
@@ -916,9 +926,23 @@ def _tar_extracts(args: list[str]) -> bool:
     return bool(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*", first)) or any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", a) for a in args)
 
 
-def _operands(args: list[str]) -> list[str]:
+def _into(args: list[str]) -> str | None:
+    """The folder cp, mv, install or ln was told to put its files in, however the option is spelled."""
+    for i, a in enumerate(args):
+        if a == "--":
+            return None
+        if a in ("-t", "--target-directory"):
+            return args[i + 1] if i + 1 < len(args) else None
+        if a.startswith("--target-directory="):
+            return a.split("=", 1)[1]
+        if a.startswith("-t") and len(a) > 2:
+            return a[2:]
+    return None
+
+
+def _operands(args: list[str], plain: tuple = ()) -> list[str]:
     out, i, end = [], 0, False
-    takes_value = {"-t", "-S", "--suffix", "-m", "--mode", "-o", "-g", "--target-directory", "-e", "-f"}
+    takes_value = {"-t", "-S", "--suffix", "-m", "--mode", "-o", "-g", "--target-directory", "-e", "-f"} - set(plain)
     while i < len(args):
         a = args[i]
         if end or not a.startswith("-") or a == "-":
