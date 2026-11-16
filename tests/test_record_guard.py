@@ -757,6 +757,47 @@ def test_a_short_name_is_looked_for_all_through_the_case_folder(world):
         shut.chmod(0o755)
 
 
+def test_a_dollar_quote_cannot_hide_a_write_or_a_delete(world, tmp_path):
+    """R97: in Bash's $'...' quoting, \\' is a quote kept as text, and the guard's word splitter doesn't know that. So in
+    echo $'\\'' > FILE \\' the guard saw echo and one long word, while Bash writes FILE (the same for rm, mv and tee).
+    A command with $'...' is now read by the cautious check for words it can't split: a write, delete or move that may
+    reach the case folder or the rules is refused, and ordinary work goes ahead (made-up folders only)."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    letter = case / "letter.pdf"
+    away = tmp_path / "elsewhere"
+    away.mkdir()
+    there = {"workdir": str(away)}               # a folder the guard knows, outside the case folder
+    q, e = "$'\\''", "\\'"                       # Bash reads $'\'' as one quote and \' as another, both plain text
+    calls = [({"command": f'echo {q} > "{letter}" {e}'}, "block"),
+             ({"command": f'echo {q} > "{letter}" {e}', **there}, "block"),
+             ({"command": f'echo {q} >> "{letter}" {e}', **there}, "block"),
+             ({"command": f'rm {q} "{letter}" {e}', **there}, "block"),
+             ({"command": f'mv {q} "{letter}" /tmp/ {e}', **there}, "block"),
+             ({"command": f'echo x | tee {q} "{letter}" {e}', **there}, "block"),
+             ({"command": f"rm {q} letter.pdf {e}"}, "block"),                   # the chat's folder unknown: the name is there
+             ({"command": f"rm {q} letter.pdf {e}", "workdir": str(case)}, "block"),
+             ({"command": f'echo {q} > "{profile}/SOUL.md" {e}', **there}, "block"),       # the rules
+             ({"command": f"bash -c $'echo x > \\'{letter}\\''", **there}, "block"),
+             # Ordinary work with $'...' goes ahead.
+             ({"command": "echo $'a\\tb' > /tmp/r97-made-up.txt"}, "go"),
+             ({"command": "echo $'a\\tb' > /tmp/r97-made-up.txt", **there}, "go"),
+             ({"command": f"grep -c $'\\t' \"{letter}\""}, "go"),
+             ({"command": f"grep -c $'\\t' \"{letter}\" 2>/dev/null", **there}, "go"),
+             ({"command": "grep $'\\t' notes.csv | cut -d $'\\t' -f1 > /tmp/r97-cols.txt"}, "go"),
+             ({"command": "printf $'a\\tb\\n' >&2", **there}, "go"),
+             # A $' inside other quotes is plain text: the command is read word by word, as before.
+             ({"command": f"grep -v '^$' \"{letter}\" > /tmp/r97-lines.txt"}, "go")]
+    wrong = [f"{got} (wanted {want}): {args['command']}" + (" (in a known folder)" if "workdir" in args else "")
+             for n, (args, want) in enumerate(calls) if (got := action(ask("terminal", args, session=f"r97-{n}"))) != want]
+    assert not wrong, f"{len(wrong)} of {len(calls)} judged wrong:\n" + "\n".join(wrong)
+    a = ask("terminal", {"command": f'rm {q} "{letter}" {e}', **there})
+    assert "$'" in a["message"] and "new file" in a["message"]          # it says how to write the command again
+    # A cd it can't read leaves the chat's folder unknown, so a short name after it is looked for in the case folders.
+    assert action(ask("terminal", {"command": "cd /tmp"}, session="r97-cd")) == "go"
+    assert action(ask("terminal", {"command": f"cd \"{case}\" && echo $'made\\tup'"}, session="r97-cd")) == "go"
+    assert action(ask("terminal", {"command": "rm letter.pdf"}, session="r97-cd")) == "block"
+
+
 def test_anything_that_writes_goes_only_into_the_plugs_record(world):
     """The outside review's C3 and B12: no write into another database, and no naming --db twice."""
     ask, case = world["ask"], world["case"]

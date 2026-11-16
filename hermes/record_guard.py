@@ -392,8 +392,8 @@ class Shell:
         word = self.s.locked_word(flat)
         if word:
             self.asks.append(_locked(word))
-        segs = _segments(text)
-        if segs is None:      # unbalanced quotes: fall back to plain words
+        segs = None if _dollar_quoted(text) else _segments(text)
+        if segs is None:      # unbalanced quotes, or Bash's $'...' quoting (R97): fall back to plain words
             self._coarse(flat)
             return
         for words in segs:
@@ -404,8 +404,19 @@ class Shell:
             self.asks.append(_AREPO_CLI)
         if re.search(r"\bsqlite3\b", flat) and (self.s.names_case(flat) or ".db" in flat):
             self.asks.append(_DATABASE)
-        if self.s.names_case(flat) and re.search(r"(?<![\w-])(rm|rmdir|unlink|shred|truncate|mv)(?![\w-])|-delete\b|\bsed\s+-i", flat):
-            self.blocks.append(_KEEP)
+        # Its words can't be split, so any '>' may be a real redirect and any word a file (R97). A write, delete or move
+        # that may reach the case folder or the rules is refused: what it names, or where it runs, says whether it may.
+        moved = re.search(r"(?<![\w-])(cd|pushd|popd)(?![\w-])", flat)
+        if COARSE_CHANGE.search(flat) or ">" in COARSE_NO_FILE.sub("", flat):
+            names = {w for g in re.findall(r"'([^']+)'|\"([^\"]+)\"", flat) for w in g if w}     # quotes can't be trusted:
+            names |= set(re.findall(r"[^\s'\"\\;&|()<>`$=]+", flat))                         # each word, both ways
+            rules = self.s.profile_dir or ""
+            if (self.s.names_case(flat) or self.s.in_case(self.cwd) or "/.hermes/" in flat
+                    or (rules and (rules in flat or _under(self.cwd or "", rules)))
+                    or ((self.cwd is None or moved) and any(self.s.found_in_case(w) for w in names))):
+                self.blocks.append(_UNREAD_QUOTES)
+        if moved:
+            self.cwd = None      # it went somewhere the guard can't read: from here on, the chat's folder is unknown
 
     def _one(self, words: list[str], flat: str, depth: int) -> None:
         # Redirections write to the word after them, whatever the command is. A '>' in quotes is still PLAIN_GT here,
@@ -793,6 +804,36 @@ def _unseen(how: str) -> str:
 
 def _wild(w: str) -> bool:
     return any(c in w for c in "*?[") or "$" in w or "`" in w
+
+
+def _dollar_quoted(text: str) -> bool:
+    """Does the text use Bash's $'...' quoting, where \\' is a quote kept as text? The guard's word splitter (Python's
+    shlex) doesn't know it, so such a command can't be split into words (R97). Quotes are read as the splitter reads
+    them before that: a $' inside other quotes is plain text."""
+    quote, i = None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote is None and text.startswith("$'", i):
+            return True
+        if quote is None and c in "'\"":
+            quote = c
+        elif c == quote:
+            quote = None
+        i += 1
+    return False
+
+
+# For a command whose words can't be split: what may change a file, and the '>' that write none (2>&1, >&2, >&-, >/dev/null).
+COARSE_CHANGE = re.compile(r"(?<![\w-])(" + "|".join(re.escape(w) for w in sorted(
+    DESTROY | {"mv", "cp", "tee", "dd", "install", "ln", "rsync"}, key=len, reverse=True)) + r")(?![\w-])|-delete\b|\b(sed|perl)\s+-i")
+COARSE_NO_FILE = re.compile(r"(\d*|&)>>?(&(\d+-?|-)|\|?\s*/dev/null)(?![^\s;&|()<>'\"])")
+_UNREAD_QUOTES = ("The guard can't split this command into words: it uses Bash's $'…' quoting, or quotes that don't close. It may "
+                  "write, delete or move something in the case folder or the rules, so it's refused. Write the command with plain "
+                  "quotes (for a tab, \"$(printf '\\t')\"). Nothing in the case folder is deleted, moved or overwritten: save your "
+                  "work as a new file.")
 
 
 # The plain argument that is the file they write: the last one.
