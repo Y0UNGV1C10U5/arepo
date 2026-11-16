@@ -671,6 +671,15 @@ def cmd_intake_done(a):
     return 0
 
 
+def cmd_file_away(a):
+    from .filing import file_away
+    res = file_away(connect(a.db), a.doc_id, kind=a.kind, title=a.title, date=a.date, who=a.who)
+    print(res["message"])
+    for c in res["companions"]:
+        print(f"  with it: {c['from']} → {c['to']}")
+    return 0
+
+
 def cmd_progress(a):
     from .progress import progress, render_progress
     con = connect(a.db)
@@ -1148,6 +1157,16 @@ def main(argv=None):
     s.add_argument("doc_id")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_done)
+
+    s = sub.add_parser("file-away", help="File a document intake has finished out of the Inbox into Filed/<kind>/ under a clear name: "
+                                         "moved, never copied or written over, its fingerprint checked, the record and its log told in one go.")
+    _db_arg(s)
+    s.add_argument("doc_id")
+    s.add_argument("--kind", required=True, help="court, letters, evidence or other.")
+    s.add_argument("--title", required=True, help="A plain title for the file name: what the document is, in a few words.")
+    s.add_argument("--date", default=None, help="The document's own date, YYYY-MM-DD (leave out to use the day it was added).")
+    s.add_argument("--who", required=True)
+    s.set_defaults(fn=cmd_file_away)
 
     s = sub.add_parser("drafts-seed", help="Record drafts from a plan made by drafts-plan and filled in by a person. All or nothing.")
     _db_arg(s)
