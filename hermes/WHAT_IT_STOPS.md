@@ -38,6 +38,8 @@ by itself.
 | Taking something out of play (a note parked, a dead end, done, in record or merged; evidence held; a front's aim or state; a ruling superseded; a decision dropped): the plug refuses it, and the command that does it | asks, saying it can take something out of play; refused when nobody would be asked | `test_taking_something_out_of_play_asks_first`, `test_the_command_line_does_it_and_the_plug_does_not` |
 | A case database opened directly; Arepo's own code run directly | asks | `test_the_database_opens_only_through_arepo` |
 | Deleting, moving or overwriting anything in the case folder (shell, Python, the file tools) | refused | `test_nothing_in_the_case_folder_is_deleted_moved_or_overwritten`, `test_python_writes_are_judged_by_where_they_land` |
+| The file tools given a short path (it lands in whatever folder the chat's terminal last went to, which the guard can't be sure of) | refused: give the full path | `test_a_short_path_in_the_file_tools_is_refused` |
+| Files named inside a patch's text (Update, Add, Delete, Move), whatever mode the call says | judged one by one, like the file tools' path | `test_every_file_a_patch_names_in_its_text_is_judged` |
 | Code that saves into the case folder under names it can't read | asks | `test_python_writes_are_judged_by_where_they_land` |
 | A script file: judged by its words when the file tool writes it, or when it's in the case folder | as for code given inline | `test_a_script_file_is_judged_by_its_words_like_code_given_inline` |
 | A script file the guard hasn't read | asks; refused when nobody would be asked | the same test |

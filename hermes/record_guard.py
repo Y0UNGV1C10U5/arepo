@@ -585,6 +585,13 @@ _AREPO_DB_SET = ("Which database arepo opens is set by the profile (the box's AR
 _KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your work as a new file "
          "(a new name, or a new version in the drafts lane) instead.")
 
+# Hermes's patch tool, in its other mode, names its files in the patch text (tools/patch_parser.py). Read a little more
+# loosely than Hermes reads them (any case, spaces before the stars), so nothing it would act on goes unjudged.
+_V4A_ONE = re.compile(r"(?im)^[ \t]*\*\*\*\s*(Update|Add|Delete)\s+File:\s*(.+)$")
+_V4A_MOVE = re.compile(r"(?im)^[ \t]*\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$")
+_SHORT = ("Give the file tools a full path, starting with /. A short path lands in whatever folder the chat's terminal "
+          "last went to, and the guard can't be sure which folder that is.")
+
 # The cards. Andy answers them on his own, so each says in whole sentences what the call does and which
 # button fits. A card for anything that changes the record carries one of RECORD_WORDS: with nobody there
 # to ask, those calls are refused instead (see decide()).
@@ -1187,12 +1194,38 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
     elif tool == "execute_code":
         asks += python_findings(s, str(args.get("code") or ""), blocks)
     elif tool in ("write_file", "patch"):
-        p = _real(str(args.get("path") or ""))
-        if s.is_control(p):
-            blocks.append(_RULES)
-        elif s.in_case(p) and (tool == "patch" or os.path.exists(p)):
-            blocks.append(_KEEP)
-        word = s.locked_word(os.path.basename(p))
+        # Every file the call reaches: write_file's path; patch's path; and, in patch's other mode, every file its text names
+        # (*** Update/Add/Delete File: and *** Move File: a -> b, read as Hermes reads them, and read whether or not the call
+        # says mode=patch). How each is reached: "new" may only make a new file; "edit" changes one; "gone" deletes or moves.
+        reach: list[tuple[str, str]] = []
+        if args.get("path"):
+            reach.append((str(args["path"]), "new" if tool == "write_file" else "edit"))
+        if tool == "patch" and args.get("patch"):
+            text = str(args["patch"]).replace("\r", "")
+            for m in _V4A_ONE.finditer(text):
+                reach.append((m.group(2).strip(), {"update": "edit", "add": "new"}.get(m.group(1).lower(), "gone")))
+            for m in _V4A_MOVE.finditer(text):
+                reach += [(m.group(1).strip(), "gone"), (m.group(2).strip(), "new")]
+        for raw, how in reach:
+            flat = _flatten_home(raw, s.home)
+            if not os.path.isabs(flat):
+                # A short path lands in the folder the chat's terminal last finished in, in the box, never in Hermes's own
+                # folder on Sonic, and the guard can't be sure which folder that is (a cd in a batch, a subshell, a failed
+                # cd). So it is refused: the full path makes plain where the file goes. Found 16 November 2026 (R94).
+                if s.profile_dir and s.is_control(_real(os.path.join(s.profile_dir, flat))):
+                    blocks.append(_RULES)
+                elif s.found_in_case(flat):
+                    blocks.append(_KEEP)
+                else:
+                    blocks.append(_SHORT)
+                continue
+            p = _real(flat)
+            if s.is_control(p):
+                blocks.append(_RULES)
+            elif s.in_case(p) and (how != "new" or os.path.lexists(p)):
+                blocks.append(_KEEP)
+        p = _real(_flatten_home(reach[0][0], s.home)) if reach else ""
+        word = next((w for raw, _ in reach if (w := s.locked_word(os.path.basename(raw.rstrip("/"))))), None)
         if word and not blocks:
             asks.append(_locked(word, "writes"))
         scripts = _session_scripts(state or {}, session)
@@ -1202,8 +1235,8 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             asks += found
             if not blocks and not found and state is not None:
                 _remember_scripts(state, session, scripts | {p})           # judged: running it later needs no card
-        elif p in scripts and state is not None:
-            _remember_scripts(state, session, scripts - {p})               # patched: judged again when it runs
+        elif tool == "patch" and state is not None and (gone := scripts & {_real(_flatten_home(r, s.home)) for r, _ in reach}):
+            _remember_scripts(state, session, scripts - gone)              # patched: judged again when it runs
     elif tool in ("read_file", "search_files"):
         target = str(args.get("path") or "")
         word = s.locked_word(os.path.basename(target.rstrip("/"))) or (tool == "search_files" and s.locked_word(str(args.get("pattern") or "")))

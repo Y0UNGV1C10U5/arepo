@@ -205,6 +205,74 @@ def test_the_working_folder_is_remembered_between_commands(world):
     assert action(ask("terminal", {"command": "rm letter.pdf", "workdir": str(case)}, session="s9")) == "block"
 
 
+def test_a_short_path_in_the_file_tools_is_refused(world):
+    """Hermes's write_file and patch put a short (relative) path in the folder the chat's terminal last finished in, in the
+    box: never in Hermes's own folder on Sonic. The guard can't be sure which folder that is (a cd in a batch of calls, in
+    a subshell or under bash -c, a cd that failed), so a short path is refused, and the full path makes plain where the file
+    goes. Before 16 November 2026 it was judged against Hermes's own folder, and a case file could be written over (R94,
+    found in Outputs/2026-11-16_r30-r31-findings_v1.md; widened on Claude's review of that evening)."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    (case / "Outputs" / "draft.md").write_text("made up", encoding="utf-8")
+    deep = case / "Inbox" / "a" / "b" / "c" / "d" / "e"
+    deep.mkdir(parents=True)
+    (deep / "deep.pdf").write_bytes(b"%PDF made up")
+    for how in (f'cd "{case}" && ls', f'(cd "{case}") && ls', f"bash -c 'cd \"{case}\"'", f'cd "{deep}"'):
+        assert action(ask("terminal", {"command": how}, session="s7")) == "go"
+    assert action(ask("terminal", {"command": f'cd "{case}"', "workdir": "/tmp"}, session="s7")) == "go"
+    for session in ("s7", "fresh"):
+        for path in ("letter.pdf", "./letter.pdf", "Inbox/../letter.pdf", "Outputs/draft.md", "deep.pdf"):
+            a = ask("write_file", {"path": path, "content": "x"}, session=session)
+            assert action(a) == "block", (session, path)
+            assert ("new file" if path != "deep.pdf" else "full path") in a["message"], (session, path)
+        assert action(ask("patch", {"path": "Outputs/draft.md", "old_string": "a", "new_string": "b"}, session=session)) == "block"
+        for path in ("Outputs/brand new note.md", "stray-notes.txt"):
+            a = ask("write_file", {"path": path, "content": "x"}, session=session)
+            assert action(a) == "block" and "full path" in a["message"], (session, path)
+    # The rules it runs under, named by a short path from the profile's folder.
+    for path in ("SOUL.md", "config.yaml", "skills/intake/SKILL.md", "agent-hooks/x.py"):
+        a = ask("write_file", {"path": path, "content": "x"}, session="s8")
+        assert action(a) == "block" and "rules" in a["message"], path
+    # Full paths are judged as before.
+    assert action(ask("write_file", {"path": str(case / "letter.pdf"), "content": "x"})) == "block"
+    assert action(ask("write_file", {"path": str(case / "Outputs" / "another new.md"), "content": "x"})) == "go"
+    assert action(ask("write_file", {"path": "~/CLL/Made Up Matter — 00XX000/Outputs/new from home.md", "content": "x"})) == "go"
+    assert action(ask("write_file", {"path": "~/CLL/Made Up Matter — 00XX000/letter.pdf", "content": "x"})) == "block"
+    assert action(ask("write_file", {"path": str(profile / "workspace" / "notes.md"), "content": "x"})) == "go"
+
+
+def test_every_file_a_patch_names_in_its_text_is_judged(world):
+    """Hermes's patch tool has a second mode: the files are named inside the patch text (*** Update File:, *** Add File:,
+    *** Delete File:, *** Move File: a -> b), and the call's own path can be empty. Each is judged like the file tools' path
+    (Claude's review of 16 November 2026, B1)."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    (case / "Outputs" / "draft.md").write_text("made up", encoding="utf-8")
+
+    def patch(body, mode="patch", path=None):
+        args = {"mode": mode, "patch": "*** Begin Patch\n" + body + "\n*** End Patch"}
+        if path:
+            args["path"] = path
+        return action(ask("patch", args))
+    must_block = (f"*** Delete File: {case}/letter.pdf",
+                  f"*** Update File: {case}/Outputs/draft.md\n@@\n-made up\n+changed",
+                  f"*** Move File: {case}/letter.pdf -> /tmp/letter.pdf",
+                  f"*** Move File: /tmp/new.pdf -> {case}/letter.pdf",
+                  f"*** Add File: {case}/letter.pdf\n+x",
+                  f"***Delete File: {case}/letter.pdf",
+                  f"  *** delete file: {case}/letter.pdf",
+                  f"*** Add File: /tmp/fine.md\n+x\n*** Delete File: {case}/letter.pdf",
+                  "*** Delete File: letter.pdf",
+                  "*** Add File: notes/new.md\n+x",
+                  f"*** Update File: {profile}/SOUL.md\n@@\n-rules\n+other rules")
+    for body in must_block:
+        assert patch(body) == "block", body
+    assert patch(f"*** Delete File: {case}/letter.pdf", mode="replace") == "block"     # read whatever the mode says
+    assert patch(f"*** Delete File: {case}/letter.pdf", path="/tmp/elsewhere.md") == "block"
+    for body in (f"*** Add File: {case}/Outputs/brand new.md\n+x",
+                 f"*** Move File: /tmp/a.md -> {case}/Inbox/a.md",
+                 "*** Update File: /tmp/notes.md\n@@\n-a\n+b"):
+        assert patch(body) == "go", body
+
+
 def test_email_goes_out_only_from_the_person(world):
     ask = world["ask"]
     for cmd in ('$GAPI gmail send --to a@example.com --subject x --body y',
