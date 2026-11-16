@@ -110,7 +110,8 @@ the old ones are only stopped when idle, never deleted.
 ## The cost line (`cost_report.py`)
 
 One line for the next-steps panel: the last turn, this chat and the month so far, read from Hermes's own cost
-estimates in the profile's `state.db` (read-only). Install it in the profile's `kit/` folder.
+estimates in the profile's `state.db` (read-only). Install it in the profile's `kit/` folder. The month is what was
+spent in it, using the cost watch's memory of where each chat stood before the 1st when the watch is running.
 
 ## Scheduled jobs that run with no AI (`jobs/`)
 

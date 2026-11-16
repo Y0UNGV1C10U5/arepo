@@ -2,10 +2,14 @@
 """What Hermes has spent: the last turn, this chat, and the month so far. One line, for the next-steps panel.
 
 Hermes keeps a running cost estimate for every chat in its own database (state.db, from the token counts each
-answer reports and its price list). It only reads that database. To work out the last turn it keeps one small file per chat in the profile's cache
+answer reports and its price list). It only reads that database, and the cost watch's memory. To work out the last turn it keeps one small file per chat in the profile's cache
 (cache/cost_report/), so it does write that, and nothing else. The "last turn" is what the chat has spent
 since the last time this was run in that chat, so run it once a turn, when the panel is shown. The month is the
 calendar month in Brisbane, and counts every chat in this Hermes profile.
+
+The month counts what was spent in it, as the cost watch does (jobs/cost_watch.py): a chat that runs on past the 1st
+counts what it has spent since the watch's last look before the 1st, read from the watch's memory
+(cache/cost_watch/said.json, read only). Without that memory, only chats started this month are counted.
 
   cost_report.py [--profile DIR] [--session ID] [--json]
 
@@ -30,14 +34,31 @@ def _spent(row) -> float:
     return float(actual if actual is not None else (estimated or 0.0))
 
 
+def _stood(profile: str, start: dt.datetime) -> dict | None:
+    """Where each chat stood when the month began, from the cost watch's memory; None if it has none for this month."""
+    try:
+        said = json.loads(Path(profile, "cache", "cost_watch", "said.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if said.get("month") == f"{start:%Y-%m}" and "start" in said:
+        return said["start"]
+    if said.get("month") == f"{start - dt.timedelta(days=1):%Y-%m}" and "seen" in said:
+        return said["seen"]                         # the watch hasn't looked yet this month: its last look before the 1st
+    return None
+
+
 def report(profile: str, session: str | None, now: dt.datetime | None = None) -> dict:
     now = now or dt.datetime.now(ZONE)
     start = now.astimezone(ZONE).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     con = sqlite3.connect(f"file:{Path(profile, 'state.db')}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    rows = con.execute("SELECT id, started_at, estimated_cost_usd, actual_cost_usd, cost_status FROM sessions "
-                       "WHERE started_at >= ?", (start.timestamp(),)).fetchall()
-    month = sum(_spent(r) for r in rows)
+    rows = con.execute("SELECT id, started_at, estimated_cost_usd, actual_cost_usd, cost_status FROM sessions").fetchall()
+    stood = _stood(profile, start)
+    if stood is None:                               # no memory to split an older chat by month: count only this month's chats
+        rows = [r for r in rows if r["started_at"] >= start.timestamp()]
+    this_month = {r["id"]: max(_spent(r) - (stood or {}).get(r["id"], 0.0), 0.0) for r in rows}
+    rows = [r for r in rows if this_month[r["id"]] > 0]
+    month = sum(this_month.values())
     actual = any(r["actual_cost_usd"] is not None for r in rows)
     out = {"month": round(month, 2), "month_name": start.strftime("%B"), "kind": "actual" if actual else "Hermes's estimate"}
     if session:

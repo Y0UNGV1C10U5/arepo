@@ -58,3 +58,26 @@ def test_it_writes_only_one_small_file_per_chat_and_its_description_says_so(tmp_
     assert new_files == ["cache/cost_report/b.json"]
     doc = cost.__doc__ or ""
     assert "never writes" not in doc and "cache/cost_report/" in doc
+
+
+def test_a_chat_that_runs_on_past_the_1st_counts_what_it_spent_this_month(tmp_path):
+    """R90: the month counted only chats started in it. Like the cost watch, it now counts what each chat spent since the
+    watch's last look before the 1st, from the watch's own memory (read only)."""
+    spec = importlib.util.spec_from_file_location("cost_watch", SCRIPT.parent / "jobs" / "cost_watch.py")
+    watch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(watch)
+    con = sqlite3.connect(tmp_path / "state.db")
+    con.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT)")
+    t = lambda *a: dt.datetime(*a, tzinfo=BNE).timestamp()
+    con.execute("INSERT INTO sessions VALUES ('runs-on', ?, 6.0, NULL, 'estimated')", (t(2026, 10, 30, 20, 0),))
+    con.commit()
+    watch.watch(tmp_path, dt.datetime(2026, 10, 31, 21, 11, tzinfo=BNE))                 # the watch's last look before the 1st
+    con.execute("UPDATE sessions SET estimated_cost_usd = 9.0 WHERE id = 'runs-on'")       # $3 of it spent in November
+    con.execute("INSERT INTO sessions VALUES ('b', ?, 0.40, NULL, 'estimated')", (t(2026, 11, 9, 20, 0),))
+    con.commit()
+    now = dt.datetime(2026, 11, 10, 9, 0, tzinfo=BNE)
+    assert cost.report(str(tmp_path), "runs-on", now) == {"month": 3.4, "month_name": "November", "kind": "Hermes's estimate",
+                                                          "chat": 9.0, "last_turn": 9.0}
+    watch.watch(tmp_path, now)                                                              # the watch's first look in November
+    assert cost.report(str(tmp_path), None, now)["month"] == 3.4
+    assert "cache/cost_watch/said.json" in (cost.__doc__ or "")
