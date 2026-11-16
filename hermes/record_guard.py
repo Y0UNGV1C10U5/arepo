@@ -302,7 +302,9 @@ _PUT_BACK = str.maketrans({v: k for k, v in PLAIN.items()})
 
 def _hide_plain(line: str) -> str:
     """The line with each of ';&|()<>' in quotes, or after a backslash, swapped for its placeholder (PLAIN). Read as
-    shlex reads it: nothing is escaped inside single quotes; a backslash keeps the next character plain everywhere else."""
+    shlex reads it: nothing is escaped inside single quotes; a backslash keeps the next character plain everywhere else.
+    A number glued to a redirect outside quotes (2>/dev/null, 2>&1, 1>>FILE) is the redirect's, so it's dropped: the
+    splitter would make it a word of the command's own, and cp's last word, where it copies to, would be read as 2."""
     out, quote, i = [], None, 0
     while i < len(line):
         c = line[i]
@@ -310,6 +312,13 @@ def _hide_plain(line: str) -> str:
             out += [c, PLAIN.get(line[i + 1], line[i + 1])]
             i += 2
             continue
+        if quote is None and c.isdigit() and (i == 0 or line[i - 1] in " \t;&|("):
+            j = i
+            while j < len(line) and line[j].isdigit():
+                j += 1
+            if j < len(line) and line[j] in "<>":
+                i = j
+                continue
         if quote is None and c in "'\"":
             quote = c
         elif c == quote:
@@ -322,6 +331,28 @@ def _hide_plain(line: str) -> str:
 def _plain(word: str) -> str:
     """The word as the shell reads it: each placeholder put back as its sign."""
     return word.translate(_PUT_BACK)
+
+
+# The line a heredoc starts on, when it only feeds a file's words to cat or tee: nothing after it in the line pipes,
+# chains or runs anything else.
+_NOTE_OPENER = re.compile(r"(?:cat|tee)(?:\s[^|;&`$()]*)?")
+
+
+def _data_heredocs_out(text: str) -> str:
+    """The text with the body of each heredoc that is only a file's words taken out: one fed to cat or tee whose
+    shell won't run anything in it (its end word is quoted, or it has no $( or backquote). An apostrophe in a note
+    ("Andy's") left the quotes unbalanced and sent the whole command to the cautious reading. The line that writes
+    the file stays, so where it writes is judged as before."""
+    def cut(m: re.Match) -> str:
+        start = text.rfind("\n", 0, m.start()) + 1
+        first, _, _ = m.group(0).partition("\n")
+        line = text[start:m.start()] + first
+        if not _NOTE_OPENER.fullmatch(line.strip().replace("<<-", " ").replace("<<", " ").replace("'", "").replace('"', "")):
+            return m.group(0)
+        if not m.group(1) and ("$(" in m.group(3) or "`" in m.group(3)):
+            return m.group(0)
+        return first + "\n"
+    return HEREDOC.sub(cut, text)
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
@@ -400,6 +431,9 @@ class Shell:
         if word:
             self.asks.append(_locked(word))
         segs = None if _dollar_quoted(text) else _segments(text)
+        if segs is None and not _dollar_quoted(text):     # a note's own words can't be split: judge the command without them
+            plain = _data_heredocs_out(text)
+            segs = _segments(plain) if plain != text else None
         if segs is None:      # unbalanced quotes, or Bash's $'...' quoting (R97): fall back to plain words
             self._coarse(flat)
             return

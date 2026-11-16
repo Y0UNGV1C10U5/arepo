@@ -850,6 +850,44 @@ def test_a_dollar_quote_cannot_hide_a_write_or_a_delete(world, tmp_path):
     assert action(ask("terminal", {"command": "rm letter.pdf"}, session="r97-cd")) == "block"
 
 
+def test_a_new_note_with_an_apostrophe_is_written(world, tmp_path):
+    """A note written through cat or tee with a quoted heredoc: its body is the file's words, not commands. An
+    apostrophe in it ("Andy's") left the quotes unbalanced, so the whole command went to the cautious reading, and a
+    new note in the case folder was refused (16 November 2026). Over a case file it's still refused, and a body fed to
+    a shell, or one the shell expands, is still judged (made-up folders only)."""
+    ask, case = world["ask"], world["case"]
+    letter, new = case / "letter.pdf", case / "Outputs" / "fresh-note.md"
+    body = "Andy's note, made up\nIt's two lines\n"
+    calls = [({"command": f"cat > \"{new}\" <<'EOF'\n{body}EOF"}, "go"),
+             ({"command": f"cat <<'EOF' > \"{new}\"\n{body}EOF"}, "go"),
+             ({"command": f"tee \"{new}\" <<\"EOF\"\n{body}EOF"}, "go"),
+             ({"command": f"cat > \"{letter}\" <<'EOF'\n{body}EOF"}, "block"),          # over a case file
+             ({"command": f"tee \"{letter}\" <<'EOF'\n{body}EOF"}, "block"),
+             ({"command": f"cat <<'EOF' | bash\nrm \"{letter}\" # Andy's\nEOF"}, "block"),  # fed to a shell
+             ({"command": f"cat > \"{new}\" <<EOF\n$(rm \"{letter}\") Andy's\nEOF"}, "block")]  # expanded by the shell
+    wrong = [f"{got} (wanted {want}): {args['command']!r}"
+             for n, (args, want) in enumerate(calls) if (got := action(ask("terminal", args, session=f"note-{n}"))) != want]
+    assert not wrong, f"{len(wrong)} of {len(calls)} judged wrong:\n" + "\n".join(wrong)
+
+
+def test_an_error_redirect_does_not_hide_where_a_copy_lands(world):
+    """In cp FROM TO 2>/dev/null the shell reads 2> as one redirect, but the guard's splitter made the 2 a word of its
+    own, so cp's last word, the place it copies to, was read as 2 and a case file was overwritten with no refusal
+    (a helper's finding, 16 November 2026). A number glued to a redirect is the redirect's, not the command's."""
+    ask, case = world["ask"], world["case"]
+    letter, fresh = case / "letter.pdf", case / "Outputs" / "fresh.pdf"
+    calls = [({"command": f"cp /tmp/x.pdf \"{letter}\" 2>/dev/null"}, "block"),
+             ({"command": f"cp /tmp/x.pdf \"{letter}\" 2>&1"}, "block"),
+             ({"command": f"cp /tmp/x.pdf \"{letter}\" 2>>/tmp/err.txt"}, "block"),
+             ({"command": f"cp /tmp/x.pdf \"{fresh}\" 2>/dev/null"}, "go"),
+             ({"command": f"echo 2>\"{letter}\""}, "block"),               # 2> over a case file is a write all the same
+             ({"command": "echo 2 > /tmp/made-up-two.txt"}, "go"),
+             ({"command": f"grep -c x \"{letter}\" 2>/dev/null"}, "go")]
+    wrong = [f"{got} (wanted {want}): {args['command']}"
+             for n, (args, want) in enumerate(calls) if (got := action(ask("terminal", args, session=f"fd-{n}"))) != want]
+    assert not wrong, f"{len(wrong)} of {len(calls)} judged wrong:\n" + "\n".join(wrong)
+
+
 def test_anything_that_writes_goes_only_into_the_plugs_record(world):
     """The outside review's C3 and B12: no write into another database, and no naming --db twice."""
     ask, case = world["ask"], world["case"]
@@ -969,7 +1007,9 @@ def test_a_separator_in_quotes_is_not_the_end_of_the_command(world):
              ({"command": f"sort -t '|' -k1 '{letter}'"}, "go"),
              ({"command": f"grep -c '(' '{letter}' && grep -c ')' '{letter}'"}, "go"),
              ({"command": f"awk -F '&' '{{print $1}}' '{letter}' > /tmp/out.txt"}, "go"),
-             ({"command": f"cp /tmp/x '{case}/a\ue000b.txt'"}, "go")]     # a new file: its name isn't read as a>b.txt
+             ({"command": f"cp /tmp/x '{case}/a\ue000b.txt'"}, "block")]  # a placeholder in the text is read coarsely, and since
+    # R97 the coarse reading refuses a write into the case folder, even a new file: a name with a private character in it
+    # is never real work (merged 16 November 2026, night)
     (case / "a>b.txt").write_text("made up", encoding="utf-8")
     answers = [(args["command"], want, action(ask("terminal", args))) for args, want in writes + reads]
     wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
