@@ -237,6 +237,8 @@ def test_a_version_3_database_is_brought_up_to_4_with_nothing_lost(sample_db):
     db, _ = sample_db
     con = connect(db)
     n_sources = con.execute("SELECT count(*) FROM fact_sources").fetchone()[0]
+    for v in ("note_links_now", "lane_links_now"):              # a version 3 database had none of version 10's views either
+        con.execute(f"DROP VIEW {v}")
     for t in ("note_versions", "note_links", "statements", "notes"):
         con.execute(f"DROP TABLE {t}")
     con.executescript("""
@@ -249,7 +251,7 @@ INSERT INTO fs3 SELECT * FROM fact_sources; DROP TABLE fact_sources; ALTER TABLE
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(db)
-    assert "version 9" in migrate(db, who="test")
+    assert "version 10" in migrate(db, who="test")
     con = connect(db)
     assert con.execute("SELECT count(*) FROM fact_sources").fetchone()[0] == n_sources
     assert "'statement'" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'fact_sources'").fetchone()[0]

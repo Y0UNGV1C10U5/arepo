@@ -105,7 +105,8 @@ def test_taking_something_out_of_play_asks_first(world):
     ask = world["ask"]
     for cmd in ('arepo note-edit N12 --status "dead end" --who Andy --why "x"', "arepo note-merge N40 N12 --who Andy --why dup",
                 'arepo evidence-edit L10 --state held --who Andy --why "x"', 'arepo front-edit FR2 --state paused --who Andy --why "x"',
-                "arepo ruling-edit RU2 --status superseded --who Andy --why x", "arepo decision-edit Q3 --status dropped --who Andy --why x"):
+                "arepo ruling-edit RU2 --status superseded --who Andy --why x", "arepo decision-edit Q3 --status dropped --who Andy --why x",
+                'arepo take-off FR2 N12 L22 --who Andy --why "x"'):
         a = ask("terminal", {"command": cmd})
         assert action(a) == "approve", cmd
         assert "can take something out of play" in a["message"] and "in its actual words" in a["message"], cmd

@@ -13,7 +13,7 @@ import re
 import sqlite3
 
 from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now, stamp_sha
-from . import sight
+from . import lanes, sight
 from .labels import add_label, label_of, with_labels
 
 KINDS = ("strategy", "theory", "idea", "lead", "memory", "observation", "decision", "next step", "standing", "summary", "general")
@@ -115,12 +115,21 @@ def _clean_links(con, links, note_id=None) -> list:
 
 
 def _add_links(con, note_id, links, who) -> list:
+    """Link a note to each target. Returns the links that are new, counting a front the note had been taken off and is now
+    hung back on (that needs no yes, and is recorded)."""
     added = []
     for t in links:
         cur = con.execute("INSERT OR IGNORE INTO note_links(note_id, target_id, added_at, added_by) VALUES (?,?,?,?)", (note_id, t, now(), who))
-        if cur.rowcount:
+        if cur.rowcount or lanes.put_back(con, note_id, t, who):
             added.append(t)
     return added
+
+
+def taken_off_fronts(con, item_id: str) -> list:
+    """The fronts item_id was taken off on Andy's word and hasn't been hung back on: which, when, by whom and why."""
+    return [{"front": r["front_id"], "at": r["changed_at"], "by": r["changed_by"], "why": r["why"]} for r in con.execute(
+        "SELECT * FROM front_changes c WHERE item_id = ? AND change = 'taken off' AND seq = "
+        "(SELECT max(seq) FROM front_changes WHERE front_id = c.front_id AND item_id = c.item_id) ORDER BY seq", (item_id,))]
 
 
 def _index_note(con, note_id, title, body):
@@ -207,7 +216,7 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
                "next_move": n["next_move"] if next_move is None else _clean(next_move),
                "merged_into": _merged_into or n["merged_into"]}
         changed = any(new[k] != n[k] for k in new)
-        if not changed and not [t for t in links if not con.execute("SELECT 1 FROM note_links WHERE note_id = ? AND target_id = ?", (note_id, t)).fetchone()]:
+        if not changed and not [t for t in links if not con.execute("SELECT 1 FROM note_links_now WHERE note_id = ? AND target_id = ?", (note_id, t)).fetchone()]:
             raise ArepoError(f"Nothing to change in {note_id}: give new words, a new title, status, kind or next move, or a new link.")
         version = n["version"]
         if changed:
@@ -259,7 +268,7 @@ def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why
             raise ArepoError(f"{into} was itself merged into {rows[into]['merged_into']}. Merge into that note instead.")
         if not ticked:
             sight.refuse(f"Folding it into {into}", spare, f"arepo note-merge {spare} {into} --who \"Andy\" --why {sight.quoted(why)}")
-        carried = [r[0] for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? AND target_id != ?", (spare, into))]
+        carried = [r[0] for r in con.execute("SELECT target_id FROM note_links_now WHERE note_id = ? AND target_id != ?", (spare, into))]
         res = update_note(con, spare, who=who, why=why, status="merged", add_links=[into], commit=False, _merged_into=into, ticked=True)
         moved = _add_links(con, into, [t for t in carried if t != into], who)
         if moved:
@@ -282,9 +291,12 @@ def open_note(con: sqlite3.Connection, note_id: str, history: bool = False) -> d
     out = {k: n[k] for k in n.keys()}
     out["what_this_is"] = NOT_A_FACT
     out["links"] = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
-                    for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? ORDER BY added_at, target_id", (note_id,))]
+                    for r in con.execute("SELECT target_id FROM note_links_now WHERE note_id = ? ORDER BY added_at, target_id", (note_id,))]
     out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
-    out["linked_from_notes"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (note_id,))]
+    taken = taken_off_fronts(con, note_id)
+    if taken:
+        out["taken_off"] = taken
+    out["linked_from_notes"] = [r[0] for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ? ORDER BY note_id", (note_id,))]
     settled = [r[0] for r in con.execute("SELECT statement_id FROM statements WHERE from_note = ? ORDER BY settled_at", (note_id,))]
     if settled:
         out["settled_as"] = settled
@@ -312,7 +324,7 @@ def list_notes(con: sqlite3.Connection, kind=None, status="all", limit: int = 10
     elif status != "all":
         sql += " AND status = ?"; args.append(status)
     if front:
-        sql += " AND note_id IN (SELECT note_id FROM note_links WHERE target_id = ?)"; args.append(front)
+        sql += " AND note_id IN (SELECT note_id FROM note_links_now WHERE target_id = ?)"; args.append(front)
     total = con.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
     sql += " ORDER BY changed_at DESC, CAST(substr(note_id, 2) AS INTEGER) LIMIT ? OFFSET ?"
     args += [max(1, min(int(limit), 500)), max(0, int(offset))]

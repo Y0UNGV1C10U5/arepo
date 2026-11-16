@@ -64,6 +64,7 @@ arepo fronts --db CASE.db                     # the strategy lane
 arepo front-add --db CASE.db --title "Deposit" --position "..." [--aim ...] [--win-if ...] [--lose-if ...] [--top] --who "Andy"
 arepo front-edit --db CASE.db FR2 --why "..." [--position ...] [--aim ...] [--state paused] --who "Andy"
 arepo hang --db CASE.db FR2 N12 L22 DR3 HILL000123 --who "Andy"   # hang things on a front (pages and facts: what it rests on)
+arepo take-off --db CASE.db FR2 N12 DR3 --why "belongs on FR4" --who "Andy"   # only on the person's yes: each is kept, and its take-off recorded
 arepo evidence --db CASE.db [--state all|live|held ...]          # evidence wanted (everything by default, each with its label)
 arepo evidence-add --db CASE.db --title "..." [--state "asked for"] [--coming-from "..."] [--link FR2] --who "Andy"
 arepo evidence-edit --db CASE.db L22 --why "arrived" --state held --settled-by HILL000123 --who "Andy"

@@ -252,7 +252,7 @@ def list_decisions(con: sqlite3.Connection, status: str = "open") -> dict:
 
 
 def _fronts_of(con, row_id: str) -> list:
-    return [r[0] for r in con.execute("SELECT l.target_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id "
+    return [r[0] for r in con.execute("SELECT l.target_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id "
                                       "WHERE l.from_id = ? ORDER BY l.target_id", (row_id,))]
 
 
@@ -466,7 +466,7 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
     fronts = []
     for f in con.execute("SELECT * FROM fronts WHERE kind = 'front' AND state IN ('active', 'paused') ORDER BY place"):
         fid = f["front_id"]
-        on = [r[0] for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ?", (fid,))]
+        on = [r[0] for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ?", (fid,))]
         clocks = []
         for cid in on:
             c = con.execute(f"SELECT * FROM clocks WHERE clock_id = ? AND {LIVE}", (cid,)).fetchone()
@@ -486,13 +486,13 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
             clocks.append(item)
         clocks.sort(key=lambda x: (x.pop("sort"), x["clock_id"]))
         steps = [dict(r) for r in con.execute(
-            "SELECT n.note_id, n.title, n.next_move, n.status FROM notes n JOIN note_links l ON l.note_id = n.note_id "
+            "SELECT n.note_id, n.title, n.next_move, n.status FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
             "WHERE l.target_id = ? AND n.kind = 'next step' AND n.status IN ('open','working') ORDER BY n.note_id", (fid,))]
         owed = [dict(r) for r in con.execute(
-            "SELECT d.decision_id, d.question, d.blocks FROM decisions d JOIN lane_links l ON l.from_id = d.decision_id "
+            "SELECT d.decision_id, d.question, d.blocks FROM decisions d JOIN lane_links_now l ON l.from_id = d.decision_id "
             "WHERE l.target_id = ? AND d.status = 'open' ORDER BY d.decision_id", (fid,))]
         rulings = [dict(r) for r in con.execute(
-            "SELECT r.ruling_id, r.title, r.status FROM rulings r JOIN lane_links l ON l.from_id = r.ruling_id "
+            "SELECT r.ruling_id, r.title, r.status FROM rulings r JOIN lane_links_now l ON l.from_id = r.ruling_id "
             "WHERE l.target_id = ? AND r.status != 'superseded' ORDER BY r.ruling_id", (fid,))]
         papers = [dict(r) for r in con.execute("SELECT draft_id, title, kind, status FROM drafts WHERE front_id = ? ORDER BY draft_id", (fid,))]
         contra = [dict(r) for r in con.execute(
@@ -510,11 +510,11 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
                        "papers": papers, "open_contradictions": contra,
                        **({"not_written_yet": missing} if missing else {})})
     loose_q = [dict(r) for r in con.execute("SELECT decision_id, question, blocks FROM decisions WHERE status = 'open' AND decision_id NOT IN "
-                                            "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY decision_id")]
+                                            "(SELECT from_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id) ORDER BY decision_id")]
     loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
-                                            "(SELECT from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id) ORDER BY ruling_id")]
+                                            "(SELECT from_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id) ORDER BY ruling_id")]
     unhung = [r[0] for r in con.execute(f"SELECT clock_id FROM clocks WHERE {LIVE} AND clock_id NOT IN "
-                                        "(SELECT target_id FROM lane_links l JOIN fronts f ON f.front_id = l.from_id) ORDER BY clock_id")]
+                                        "(SELECT target_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.from_id) ORDER BY clock_id")]
     # Each ruling's own words, once: a ruling governing three fronts is listed on each by name, and its words are here
     # (the outside review's B8: the words are what an answer has to follow).
     named = {r["ruling_id"] for f in fronts for r in f["rulings"]} | {r["ruling_id"] for r in loose_r}

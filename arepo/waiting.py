@@ -175,7 +175,7 @@ def _proposals(con) -> list:
 
 
 def _fronts_titles(con, row_id: str) -> str:
-    rows = con.execute("SELECT f.title FROM lane_links l JOIN fronts f ON f.front_id = l.target_id WHERE l.from_id = ? "
+    rows = con.execute("SELECT f.title FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id WHERE l.from_id = ? "
                        "ORDER BY f.front_id", (row_id,)).fetchall()
     return "; ".join(r[0] for r in rows)
 

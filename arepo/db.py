@@ -8,8 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "9"
-MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8")   # versions 'arepo migrate' brings up to date in place
+SCHEMA_VERSION = "10"
+MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -203,7 +203,8 @@ def migrate(path: str, who: str = "arepo") -> str:
     6 to 7 lets one already in the record change by a ticked change, every version kept, and gives a clock a status.
     7 to 8 gives a clock a kind (a date, a window or a condition) and whose move it is, sorts a contradiction by side, and adds
     the rulings, the decisions owed, how things depend on each other, and when each outside channel was last read.
-    8 to 9 adds the labels: the old record's own words for each moved-in item (arepo labels-from-legacy fills them in)."""
+    8 to 9 adds the labels: the old record's own words for each moved-in item (arepo labels-from-legacy fills them in).
+    9 to 10 lets a thing come off a front, only on Andy's yes, as its own change (nothing has come off one yet)."""
     con = connect(path, check_version=False)
     counts = {}
     try:

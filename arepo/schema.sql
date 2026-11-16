@@ -741,6 +741,37 @@ BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 CREATE TRIGGER IF NOT EXISTS lane_links_no_delete BEFORE DELETE ON lane_links
 BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 
+-- Taking a thing off a front (version 10): only on Andy's yes, and recorded as its own change. The link it hung by stays as it
+-- was made, so the history still shows it was there; a row here says when it came off, on whose word and why, and another
+-- when it was hung back on. Rows are kept as written: never changed or removed. A draft's front is its own column, so taking
+-- a draft off is a new version of the draft instead.
+CREATE TABLE IF NOT EXISTS front_changes (
+  seq        INTEGER PRIMARY KEY,
+  front_id   TEXT NOT NULL REFERENCES fronts(front_id),
+  item_id    TEXT NOT NULL,                 -- a note, evidence-wanted item, ruling or decision owed on it, or something it rests on
+  change     TEXT NOT NULL CHECK (change IN ('taken off', 'put back')),
+  changed_at TEXT NOT NULL,
+  changed_by TEXT NOT NULL,
+  why        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS front_changes_pair ON front_changes(front_id, item_id);
+CREATE TRIGGER IF NOT EXISTS front_changes_no_update BEFORE UPDATE ON front_changes
+BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
+CREATE TRIGGER IF NOT EXISTS front_changes_no_delete BEFORE DELETE ON front_changes
+BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
+CREATE TRIGGER IF NOT EXISTS front_changes_no_replace BEFORE INSERT ON front_changes WHEN EXISTS (SELECT 1 FROM front_changes WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
+-- The links as they stand now: every link, less those whose latest change took them off their front.
+CREATE VIEW IF NOT EXISTS note_links_now AS
+SELECT l.* FROM note_links l
+WHERE coalesce((SELECT c.change FROM front_changes c WHERE c.front_id = l.target_id AND c.item_id = l.note_id
+                ORDER BY c.seq DESC LIMIT 1), '') != 'taken off';
+CREATE VIEW IF NOT EXISTS lane_links_now AS
+SELECT l.* FROM lane_links l
+WHERE coalesce((SELECT c.change FROM front_changes c
+                WHERE (c.front_id = l.target_id AND c.item_id = l.from_id) OR (c.front_id = l.from_id AND c.item_id = l.target_id)
+                ORDER BY c.seq DESC LIMIT 1), '') != 'taken off';
+
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
   seq         INTEGER PRIMARY KEY,

@@ -223,7 +223,7 @@ def _what_moved(con, seq: int) -> dict:
         elif a in ("note-edit", "note-link"):
             m["notes_changed"].append(obj)
             m["fronts"] |= {t for t in d.get("targets") or [] if str(t).startswith("FR")}
-        elif a in ("front-add", "front-edit", "front-link"):
+        elif a in ("front-add", "front-edit", "front-link", "take-off", "front-back"):
             m["fronts"].add(obj)
         elif a == "fronts-from-legacy":
             m["fronts"] |= set(keys(d))
@@ -319,8 +319,8 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
     moved_ids = set(m["notes_new"]) | set(m["notes_changed"]) | set(m["evidence"]) | set(m["drafts"])
     for f in con.execute("SELECT front_id, title, state FROM fronts WHERE kind = 'front' ORDER BY place"):
         fid = f["front_id"]
-        on = {r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ?", (fid,))}
-        on |= {r[0] for r in con.execute("SELECT from_id FROM lane_links WHERE target_id = ?", (fid,))}
+        on = {r[0] for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ?", (fid,))}
+        on |= {r[0] for r in con.execute("SELECT from_id FROM lane_links_now WHERE target_id = ?", (fid,))}
         on |= {d["draft_id"] for d in drafts if d["front_id"] == fid}
         what = [i for i in list(m["notes_new"]) + list(m["notes_changed"]) + list(m["evidence"]) + list(m["drafts"]) if i in on and i in moved_ids]
         if not include_memories:

@@ -128,15 +128,15 @@ def _watchers(con) -> list:
     marks = ",".join("?" * len(WATCHED_NOTE_KINDS))
     for n in con.execute(f"SELECT note_id, kind, title, body, next_move, changed_at FROM notes WHERE status IN ('open','working') AND kind IN ({marks})",
                          WATCHED_NOTE_KINDS):
-        links = [r[0] for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ?", (n["note_id"],))]
+        links = [r[0] for r in con.execute("SELECT target_id FROM note_links_now WHERE note_id = ?", (n["note_id"],))]
         out.append({"id": n["note_id"], "what": n["kind"], "title": n["title"], "at": n["changed_at"],
                     "text": f"{n['title']} {n['body']} {n['next_move'] or ''}", "anchors": _anchors(con, links)})
     for f in con.execute("SELECT front_id, title, aim, position, win_if, lose_if, changed_at FROM fronts WHERE kind = 'front' AND state = 'active'"):
-        links = [r[0] for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ?", (f["front_id"],))]
+        links = [r[0] for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ?", (f["front_id"],))]
         out.append({"id": f["front_id"], "what": "front", "title": f["title"], "at": f["changed_at"],
                     "text": " ".join(x or "" for x in (f["title"], f["aim"], f["position"], f["win_if"], f["lose_if"])), "anchors": _anchors(con, links)})
     for e in con.execute("SELECT item_id, title, body, coming_from, changed_at FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted')"):
-        links = [r[0] for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ?", (e["item_id"],))]
+        links = [r[0] for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ?", (e["item_id"],))]
         out.append({"id": e["item_id"], "what": "evidence wanted", "title": e["title"], "at": e["changed_at"],
                     "text": f"{e['title']} {e['body']} {e['coming_from'] or ''}", "anchors": _anchors(con, links)})
     return out
@@ -244,15 +244,16 @@ def _rating(body: str):
 
 def _moved_on_front(con, fid: str) -> list:
     """(when, what) for everything that hangs on a front and has changed or been hung there: its notes, its evidence-wanted
-    items, its drafts, and what it rests on."""
-    out = [(r[0], r[1]) for r in con.execute("SELECT n.changed_at, n.note_id FROM notes n JOIN note_links l ON l.note_id = n.note_id "
+    items, its drafts, and what it rests on; and anything taken off it or hung back on."""
+    out = [(r[0], r[1]) for r in con.execute("SELECT n.changed_at, n.note_id FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
                                              "WHERE l.target_id = ?", (fid,))]
-    out += [(r[0], r[1]) for r in con.execute("SELECT l.added_at, l.note_id FROM note_links l WHERE l.target_id = ?", (fid,))]
-    out += [(r[0], r[1]) for r in con.execute("SELECT e.changed_at, e.item_id FROM evidence_wanted e JOIN lane_links l ON l.from_id = e.item_id "
+    out += [(r[0], r[1]) for r in con.execute("SELECT l.added_at, l.note_id FROM note_links_now l WHERE l.target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT e.changed_at, e.item_id FROM evidence_wanted e JOIN lane_links_now l ON l.from_id = e.item_id "
                                               "WHERE l.target_id = ?", (fid,))]
-    out += [(r[0], r[1]) for r in con.execute("SELECT added_at, from_id FROM lane_links WHERE target_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT added_at, from_id FROM lane_links_now WHERE target_id = ?", (fid,))]
     out += [(r[0], r[1]) for r in con.execute("SELECT changed_at, draft_id FROM drafts WHERE front_id = ?", (fid,))]
-    out += [(r[0], fid) for r in con.execute("SELECT added_at FROM lane_links WHERE from_id = ?", (fid,))]
+    out += [(r[0], fid) for r in con.execute("SELECT added_at FROM lane_links_now WHERE from_id = ?", (fid,))]
+    out += [(r[0], r[1]) for r in con.execute("SELECT changed_at, item_id FROM front_changes WHERE front_id = ?", (fid,))]
     return out
 
 
@@ -276,7 +277,7 @@ def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: 
     fronts = []
     for f in con.execute("SELECT * FROM fronts WHERE kind = 'front' ORDER BY place"):
         fid = f["front_id"]
-        hanging = con.execute("SELECT n.note_id, n.kind, n.status, n.changed_at FROM notes n JOIN note_links l ON l.note_id = n.note_id "
+        hanging = con.execute("SELECT n.note_id, n.kind, n.status, n.changed_at FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
                               "WHERE l.target_id = ?", (fid,)).fetchall()
         live = [h for h in hanging if h["status"] in LIVE]
         steps = [h for h in live if h["kind"] == "next step"]
@@ -315,13 +316,13 @@ def review(con: sqlite3.Connection, *, stalled_days: int = STALLED_DAYS, limit: 
                                   "AND (next_move IS NULL OR trim(next_move) = '') ORDER BY changed_at DESC")
     out["not_on_a_front"] = {
         "notes": listing(f"SELECT note_id, kind, title FROM notes WHERE status IN ('open','working') AND kind IN ({k(ON_A_FRONT_KINDS)}) AND note_id NOT IN "
-                         "(SELECT l.note_id FROM note_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY kind, changed_at DESC"),
+                         "(SELECT l.note_id FROM note_links_now l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY kind, changed_at DESC"),
         "evidence_wanted": listing("SELECT item_id, state, title FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted') "
-                                   "AND item_id NOT IN (SELECT l.from_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY place"),
+                                   "AND item_id NOT IN (SELECT l.from_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') ORDER BY place"),
         "drafts": listing("SELECT draft_id, kind, status, title FROM drafts WHERE front_id IS NULL ORDER BY draft_id"),
         # Standing notes (rulings, trackers, housekeeping) are counted apart: many belong in the rulings register now.
         "standing_notes": listing("SELECT note_id, title FROM notes WHERE status IN ('open','working') AND kind = 'standing' AND note_id NOT IN "
-                                  "(SELECT l.note_id FROM note_links l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') "
+                                  "(SELECT l.note_id FROM note_links_now l JOIN fronts f ON f.front_id = l.target_id AND f.kind = 'front') "
                                   "ORDER BY CAST(substr(note_id, 2) AS INTEGER)", rest="list_notes(kind='standing')")}
     out["likely_duplicates"] = duplicates(con, corpus, limit)
 
