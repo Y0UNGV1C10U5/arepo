@@ -759,6 +759,10 @@ def build_server(db_path: str) -> MCPServer:
     def file_away(doc_id: str, kind: str, title: str, filed_by: str, date: Optional[str] = None) -> dict:
         return run(lambda con: fl.file_away(con, doc_id, kind=kind, title=title, date=date, who=filed_by))
 
+    @tool(description="What's still in the case folder's Inbox: each record document there (its id, file name, whether its intake is done, and the files that go with it), the files the record doesn't know, and the delivery folders kept there, each as one line. A document whose file isn't where the record says is looked for by its fingerprint, and where it is now is reported (never recorded). Names only: nothing is opened or read." + PAGED)
+    def inbox_left(offset: int = 0) -> dict:
+        return _page(run(fl.inbox_left), offset, "inbox_left", "items")
+
     # ------------------------------------------------------------------------------------------ drafts and filings
     @tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2)." + PAGED)
     def list_drafts(status: Optional[str] = None, front: Optional[str] = None, offset: int = 0) -> dict:

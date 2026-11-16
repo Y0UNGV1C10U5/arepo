@@ -22,6 +22,14 @@ A document already under Filed/ is filed again the same way when its kind, title
 within Filed/, with the same checks and a log entry of its own, and the files filed with it (the last file-away entry
 names them) go with it under the new name.
 
+Delivery folders kept in the Inbox (a backup or delivery taken in with 'arepo receive', each with its received_files
+rows) stay whole until Andy says: a document in one isn't filed away, and inbox_left shows the folder as one line.
+
+inbox_left is read-only: what's still in the Inbox by record document (its id, file name and whether intake is done),
+the files the record doesn't know, and the delivery folders left there. Names only, no contents. When a document's file
+isn't where the record says, it and the record check look for the same fingerprint under Inbox/ and Filed/ and say
+where it is now; they never change the record by themselves.
+
 The file is moved, never copied, and never over anything. Its fingerprint is checked before and at the new place. The
 record's 'where it sits now' (held_at) and the log entry saying from where to where, with the fingerprint, are written in
 one go; if that fails, the file is put back. What went into the record (the file's first place, name and fingerprint)
@@ -143,6 +151,52 @@ def moves(con) -> dict:
     return out
 
 
+# ------------------------------------------------------------------------------------------ delivery folders
+def _deliveries(con, root: str) -> dict:
+    """{'Inbox/<folder>': its batch name} for each delivery folder 'arepo receive' kept inside the Inbox."""
+    out, inbox = {}, os.path.realpath(os.path.join(root, INBOX))
+    for batch, kept in con.execute("SELECT DISTINCT batch, kept_at FROM received_files WHERE kept_at IS NOT NULL ORDER BY batch"):
+        p = kept.split(" → ", 1)[0]
+        p = p if os.path.isabs(p) else os.path.join(root, p)
+        if _within(p, inbox):
+            rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)), inbox).replace(os.sep, "/")
+            if "/" in rel:
+                out.setdefault(f"{INBOX}/{rel.split('/')[0]}", batch)
+    return out
+
+
+def _in_delivery(rel: str, deliveries: dict):
+    return next((f for f in deliveries if rel.startswith(f + "/")), None)
+
+
+# ------------------------------------------------------------------------------------ where a lost file is now
+def find_elsewhere(con, want: dict) -> dict:
+    """{fingerprint: [where a file with it sits under Inbox/ or Filed/]} for each fingerprint in want ({fingerprint: its
+    size in bytes, or None}). Reads only; only files of a wanted size are fingerprinted, where the size is known."""
+    root, found = case_folder(con), {s: [] for s in want}
+    if not want:
+        return found
+    sizes, unsized = {v for v in want.values() if v is not None}, any(v is None for v in want.values())
+    for top in (INBOX, FILED):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(root, top)):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                p = os.path.join(dirpath, fn)
+                try:
+                    if os.path.islink(p) or (not unsized and os.path.getsize(p) not in sizes):
+                        continue
+                    sha = sha256_file(p)
+                except OSError:
+                    continue
+                if sha in found:
+                    found[sha].append(_rel(root, p))
+    return found
+
+
+def _sizes(con) -> dict:
+    return {r[0]: r[1] for r in con.execute("SELECT doc_id, bytes FROM intakes")}
+
+
 # -------------------------------------------------------------------------------------------- what goes with it
 def _arrival(con, doc_id: str):
     """The log entry of the arrival that put this document in the tray, if it came that way."""
@@ -245,6 +299,11 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         if not again and not _within(src, os.path.join(root, INBOX)):
             raise ArepoError(f"{doc_id}'s file isn't in the Inbox or under {FILED} (it's at {_rel(root, src)}). Only a document in the "
                              "Inbox is filed away, and only one already filed is filed again. Nothing was moved.")
+        deliveries = _deliveries(con, root)
+        kept_in = _in_delivery(_rel(root, os.path.join(os.path.realpath(os.path.dirname(src)), os.path.basename(src))), deliveries)
+        if kept_in:
+            raise ArepoError(f"{doc_id}'s file sits in {kept_in}, a delivery folder kept in the Inbox ('{deliveries[kept_in]}'). "
+                             "Delivery folders stay whole until Andy says. Nothing was moved.")
         if os.path.islink(src) or not os.path.isfile(src):
             raise ArepoError(f"{doc_id}'s file isn't there ({_rel(root, src)}): the record says it sits there. Nothing was moved.")
         sha = sha256_file(src)
@@ -317,3 +376,74 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         out["message"] += f" Not found in the Inbox, so not moved: {', '.join(missing)}."
     return out
 
+
+
+# ------------------------------------------------------------------------------------------- what's left in the Inbox
+def inbox_left(con) -> dict:
+    """What's still in the case folder's Inbox: each record document held there (its id, file, and whether intake is done),
+    the files the record doesn't know, and each delivery folder kept there as one line. Names only; nothing is opened.
+    A document whose file isn't where the record says is looked for by its fingerprint under Inbox/ and Filed/, and where
+    it is now is reported, never recorded."""
+    root = case_folder(con)
+    inbox = os.path.join(root, INBOX)
+    deliveries = _deliveries(con, root)
+    intakes = {r[0]: r[1] for r in con.execute("SELECT doc_id, status FROM intakes")}
+    docs, known, lost = [], set(), {}
+    for d in con.execute("SELECT * FROM documents WHERE held_at IS NOT NULL ORDER BY doc_id").fetchall():
+        held = d["held_at"]
+        if " → " in held or not os.path.isabs(held):
+            continue
+        there = os.path.isfile(held) and not os.path.islink(held)
+        if not there:
+            lost[d["doc_id"]] = d
+        if not _within(held, inbox):
+            continue
+        rel = _rel(root, os.path.join(os.path.realpath(os.path.dirname(held)), os.path.basename(held)))
+        if _in_delivery(rel, deliveries):
+            continue
+        st = intakes.get(d["doc_id"])
+        row = {"what": "document", "doc_id": d["doc_id"], "file": rel,
+               "intake": ("done" if st == "complete" else "in progress" if st == "open" else
+                          "not started" if d["status"] == "received" else "not through intake")}
+        known.add(rel)
+        if there:
+            with_it = [c[0] for c in _companions(con, root, d) if os.path.isfile(os.path.join(root, *c[0].split("/")))]
+            known.update(with_it)
+            if with_it:
+                row["goes_with"] = with_it
+        else:
+            row["missing"] = True
+        docs.append(row)
+    sizes = _sizes(con)
+    want = {(d["held_sha256"] or d["sha256"]): sizes.get(i) for i, d in lost.items() if (d["held_sha256"] or d["sha256"])}
+    found = find_elsewhere(con, want) if want else {}
+    same_as = {p: i for i, d in lost.items() for p in found.get(d["held_sha256"] or d["sha256"], [])}
+    for row in docs:
+        if row.get("missing"):
+            d = lost[row["doc_id"]]
+            row["same_file_at"] = found.get(d["held_sha256"] or d["sha256"], [])
+    unknown, folders = [], []
+    for dirpath, dirnames, filenames in os.walk(inbox):
+        here = _rel(root, dirpath)
+        keep = []
+        for dn in sorted(dirnames):
+            sub = f"{here}/{dn}"
+            if sub in deliveries:
+                n = sum(len(fs) for _, _, fs in os.walk(os.path.join(dirpath, dn)))
+                folders.append({"what": "delivery folder, left alone", "folder": sub, "batch": deliveries[sub], "files": n})
+            else:
+                keep.append(dn)
+        dirnames[:] = keep
+        for fn in sorted(filenames):
+            rel = f"{here}/{fn}"
+            if rel not in known:
+                row = {"what": "not in the record", "file": rel}
+                if rel in same_as:
+                    row["same_file_as"] = same_as[rel]
+                unknown.append(row)
+    items = docs + sorted(unknown, key=lambda r: r["file"]) + folders
+    return {"items": items,
+            "counts": {"documents": len(docs), "taken_in_not_filed": sum(1 for r in docs if r["intake"] == "done"),
+                       "not_in_the_record": len(unknown), "delivery_folders": len(folders)},
+            "note": ("Names only: nothing in these files was opened or read. A document leaves the Inbox when it's filed "
+                     "(intake_done with its kind and title, or file_away). Delivery folders stay whole until Andy says.")}

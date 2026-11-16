@@ -378,11 +378,20 @@ def run_check(con: sqlite3.Connection, files: bool = True):
             elif r["held_sha256"] and sha != r["held_sha256"]:
                 changed_f.append(r)
         file_problems = len(missing_f) + len(changed_f)
+        elsewhere = {}
+        if missing_f:            # where a missing file is now, by its fingerprint under Inbox/ and Filed/: reported, never recorded
+            from .filing import _sizes, find_elsewhere
+            sizes, want_of = _sizes(con), {r[0]: r[1] for r in con.execute("SELECT doc_id, coalesce(held_sha256, sha256) FROM documents")}
+            found = find_elsewhere(con, {want_of[r["doc_id"]]: sizes.get(r["doc_id"]) for r in missing_f if want_of.get(r["doc_id"])})
+            elsewhere = {r["doc_id"]: found.get(want_of.get(r["doc_id"])) for r in missing_f if found.get(want_of.get(r["doc_id"]))}
+        reported["missing_found_elsewhere"] = len(elsewhere)
         if file_problems:
             blocking += file_problems
             say(f"  ✗ {len(missing_f)} files the record holds are missing and {len(changed_f)} have changed since they were taken in. First ones:")
             for r in (missing_f + changed_f)[:8]:
-                say(f"      {r['doc_id']} {r['file_name']}: {'missing' if r in missing_f else 'changed'} at {r['held_at']}")
+                say(f"      {r['doc_id']} {r['file_name']}: {'missing' if r in missing_f else 'changed'} at {r['held_at']}"
+                    + (f"; the same file (by fingerprint) is at {', '.join(elsewhere[r['doc_id']][:3])}. Nothing was changed: "
+                       "put it back where the record says" if r["doc_id"] in elsewhere else ""))
         else:
             say(f"  ✓ All {len(held)} files the record holds are where it says, and unchanged.")
     else:

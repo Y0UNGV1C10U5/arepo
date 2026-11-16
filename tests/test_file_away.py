@@ -463,3 +463,72 @@ def test_a_filed_document_is_filed_again_when_its_kind_title_or_date_is_correcte
     assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
     text, blocking, _ = run_check(con)
     assert blocking == 0, text
+
+
+# ------------------------------------------------------------------------------------- what's left in the Inbox
+def test_inbox_left_lists_what_is_waiting_by_document_and_what_the_record_does_not_know(case, tmp_path, capsys):
+    from arepo.cli import main
+    from arepo.filing import file_away, inbox_left
+    from arepo.plug import build_server
+    from arepo.receive import receive
+    con, folder, doc = case
+    db = con.execute("PRAGMA database_list").fetchone()[2]
+    _take_in(con, doc)                                                     # taken in, not filed: still in the Inbox
+    waiting = ik.add_document(con, _pdf(os.path.join(folder, "Inbox", "scan0005.pdf"), lines=("A WAITING PAGE",)), who="Hermes")["doc_id"]
+    going = ik.add_document(con, _pdf(os.path.join(folder, "Inbox", "scan0006.pdf"), lines=("A PAGE BEING READ",)), who="Hermes")["doc_id"]
+    ik.start(con, going, who="Hermes")
+    gone = ik.add_document(con, _pdf(os.path.join(folder, "Inbox", "scan0007.pdf"), lines=("A FILED PAGE",)), who="Hermes")["doc_id"]
+    _take_in(con, gone, kind="other", title="Filed page", date="2026-11-01")
+    with open(os.path.join(folder, "Inbox", "stray note.pdf"), "wb") as f:
+        f.write(b"%PDF made up, never put in the tray")
+    os.makedirs(os.path.join(folder, "Inbox", "sub"))
+    with open(os.path.join(folder, "Inbox", "sub", "odd.txt"), "w") as f:
+        f.write("made up")
+    delivery = tmp_path / "a delivery"
+    delivery.mkdir()
+    _pdf(str(delivery / "kept copy.pdf"), lines=("A PAGE FROM A MADE-UP BACKUP",))
+    con.close()
+    receive(db, str(delivery), folder, batch="MADE-UP BACKUP", keep_in="Inbox/MADE-UP BACKUP", who="test")
+    con = connect(db)
+    in_delivery = con.execute("SELECT doc_id FROM documents WHERE held_at LIKE ?", ("%MADE-UP BACKUP%",)).fetchone()[0]
+
+    res = inbox_left(con)
+    rows = {(r.get("doc_id") or r.get("file") or r.get("folder")): r for r in res["items"]}
+    assert rows[doc] == {"what": "document", "doc_id": doc, "file": "Inbox/unnamed.pdf", "intake": "done"}
+    assert rows[waiting]["intake"] == "not started" and rows[going]["intake"] == "in progress"
+    assert rows["Inbox/stray note.pdf"]["what"] == rows["Inbox/sub/odd.txt"]["what"] == "not in the record"
+    assert rows["Inbox/MADE-UP BACKUP"] == {"what": "delivery folder, left alone", "folder": "Inbox/MADE-UP BACKUP",
+                                            "batch": "MADE-UP BACKUP",
+                                            "files": len(_files_in(os.path.join(folder, "Inbox", "MADE-UP BACKUP")))}   # the copy and its manifest
+    assert gone not in rows and in_delivery not in rows and len(res["items"]) == 6
+    assert res["counts"] == {"documents": 3, "taken_in_not_filed": 1, "not_in_the_record": 2, "delivery_folders": 1}
+    assert "Nothing here is real" not in json.dumps(res) and "A WAITING PAGE" not in json.dumps(res)   # names only
+
+    _take_in(con, in_delivery)
+    with pytest.raises(ArepoError, match="delivery"):                      # a delivery folder Andy keeps there stays whole
+        file_away(con, in_delivery, kind="other", title="Backup page", who="Hermes")
+    assert os.path.exists(os.path.join(folder, "Inbox", "MADE-UP BACKUP", "kept copy.pdf"))
+    assert main(["inbox-left", "--db", db]) == 0
+    out = capsys.readouterr().out
+    assert f"{doc}  Inbox/unnamed.pdf" in out and "Inbox/stray note.pdf" in out and "Inbox/MADE-UP BACKUP" in out
+    con.close()
+    got = _call(build_server(db), "inbox_left")["result"]
+    assert {r.get("doc_id") for r in got["items"]} >= {doc, waiting, going}
+    assert run_check(connect(db))[1] == 0
+
+
+def test_a_file_moved_by_hand_is_found_by_its_fingerprint_and_only_reported(case):
+    from arepo.filing import inbox_left
+    con, folder, doc = case
+    _take_in(con, doc)
+    os.makedirs(os.path.join(folder, "Filed", "Other"))
+    os.rename(os.path.join(folder, "Inbox", "unnamed.pdf"), os.path.join(folder, "Filed", "Other", "moved by hand.pdf"))
+    n = con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    held = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0]
+    text, blocking, summ = run_check(con)
+    assert blocking >= 1 and "the same file (by fingerprint) is at Filed/Other/moved by hand.pdf" in text
+    assert summ["missing_found_elsewhere"] == 1
+    row = [r for r in inbox_left(con)["items"] if r.get("doc_id") == doc][0]
+    assert row["missing"] is True and row["same_file_at"] == ["Filed/Other/moved by hand.pdf"]
+    assert con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == held      # report only
+    assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
