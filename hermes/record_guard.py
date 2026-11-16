@@ -35,6 +35,8 @@ written in this file; the case folders are found from the settings when it runs:
   media_roots      folders besides the case folders that the image and video tools may look in (chat attachments)
   log              a file to log every ask and refusal to (optional)
   state_dir        where it remembers each chat's working folder (optional)
+  find_folders     how many folders, and find_seconds how long, it may look through the case folders for a short
+                   name before it answers "not sure", a refusal (optional: 100,000 and 2)
 """
 from __future__ import annotations
 
@@ -105,6 +107,10 @@ class Settings:
         self.log = raw.get("log")
         state = raw.get("state_dir") or (os.path.join(self.profile_dir, "cache", "record_guard") if self.profile_dir else None)
         self.state_dir = state
+        # How far the guard may look through the case folders for a short name before it answers "not sure" (R98).
+        self.find_folders = int(raw.get("find_folders", 100_000))
+        self.find_seconds = float(raw.get("find_seconds", 2.0))
+        self._tree: tuple[list[str], set[str], float] | bool | None = None
         # Besides the case folders, where Hermes's image and video tools (which run beside Hermes, not in its
         # terminal's box) may look: the chat's attachments (media_roots) and the profile's own caches.
         self.media_roots = [_real(p) for p in raw.get("media_roots", [])] + (
@@ -126,24 +132,46 @@ class Settings:
         return bool(path) and any(_under(path, r) for r in self.case_roots)
 
     def found_in_case(self, rel: str) -> bool:
-        """With the working folder unknown, could this relative name be a case file? Looks for it
-        (or, with wildcards, anything matching it) in every folder of every case, four levels deep."""
+        """With the working folder unknown, could this relative name be a case file? Looks for it (or, with wildcards,
+        anything matching it) in every folder of every case, all the way down. When the look can't finish (more than
+        find_folders folders, longer than find_seconds, or a folder it can't read), the answer is yes: not sure is a
+        refusal (R98)."""
+        import fnmatch
         import glob
         if not rel or rel.startswith(("/", "~", "$")):
             return False
-        seen = 0
-        for root in self.case_roots:
-            for here, dirs, _files in os.walk(root):
-                depth = here[len(root):].count(os.sep)
-                if depth >= 4:
-                    dirs[:] = []
-                seen += 1
-                if seen > 5000:
-                    return False
-                target = os.path.join(here, rel)
-                if (glob.glob(glob.escape(here) + os.sep + rel) if _wild(rel) else os.path.lexists(target)):
-                    return True
+        tree = self._case_tree()
+        if tree is None:
+            return True
+        folders, names, until = tree
+        if "/" not in rel and rel not in (".", ".."):      # a plain name: is it the name of anything there?
+            return any(fnmatch.fnmatchcase(n, rel) for n in names) if _wild(rel) else rel in names
+        for here in folders:
+            if time.monotonic() > until:
+                return True
+            if (glob.glob(glob.escape(here) + os.sep + rel) if _wild(rel) else os.path.lexists(os.path.join(here, rel))):
+                return True
         return False
+
+    def _case_tree(self) -> tuple[list[str], set[str], float] | None:
+        """Every folder in the case folders and every name in them, read once per call, with the time the look must end
+        by; None if they can't all be read within the settings."""
+        if self._tree is None:
+            self._tree = False                    # until it's read whole, not sure (and it's read only once a call)
+            until = time.monotonic() + self.find_seconds
+            folders: list[str] = []
+            names: set[str] = set()
+            unread: list[OSError] = []
+            for root in self.case_roots:
+                for here, dirs, files in os.walk(root, onerror=unread.append):
+                    folders.append(here)
+                    names.update(dirs, files)
+                    if len(folders) > self.find_folders or time.monotonic() > until:
+                        return None
+            if any(not isinstance(e, FileNotFoundError) for e in unread):    # gone is empty; shut may hold it
+                return None
+            self._tree = (folders, names, until)
+        return self._tree if isinstance(self._tree, tuple) else None
 
     def records(self) -> tuple[str | None, str | None]:
         """The case database the profile's Arepo plug reads (config.yaml: mcp_servers → arepo → --db), and

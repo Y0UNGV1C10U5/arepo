@@ -717,6 +717,46 @@ def test_ordinary_commands_that_reach_the_case_folder_are_judged(world):
     assert action(ask("terminal", {"command": f"bash '{big}'"})) == "approve"
 
 
+def test_a_short_name_is_looked_for_all_through_the_case_folder(world):
+    """R98: in a chat whose folder the guard doesn't know, a short name that exists in a case folder counts as that file.
+    The guard looked only four folders deep, and after 5,000 folders answered "not there". Now it looks all the way down,
+    and when it can't finish (more folders or more time than its settings allow, or a folder it can't read) the answer is
+    "not sure", which is a refusal. A name that's nowhere in a small case folder still goes (made-up folders only)."""
+    ask, case, settings = world["ask"], world["case"], world["settings"]
+    deep = case / "Inbox" / "1" / "2" / "3" / "4" / "5"          # six folders below the case folder
+    deep.mkdir(parents=True)
+    (deep / "deep.pdf").write_bytes(b"%PDF made up")
+    for n in range(300):                                          # a bigger tree, 300 folders
+        (case / "Outputs" / "many" / f"f{n // 20}" / f"g{n}").mkdir(parents=True)
+    unknown = [("rm deep.pdf", "block"),             # six folders down
+               ("rm deep*.pdf", "block"),
+               ("rm 5/*.pdf", "block"),
+               ("mv 5/deep.pdf /tmp/", "block"),
+               ("echo x > deep.pdf", "block"),
+               ("rm -rf .", "block"),                # wherever the chat is, it may be a case folder
+               ("rm stray-notes.txt", "go"),         # nowhere in the case folder
+               ("rm 5/*.txt", "go")]
+    wrong = [f"{got} (wanted {want}): {cmd}" for n, (cmd, want) in enumerate(unknown)
+             if (got := action(ask("terminal", {"command": cmd}, session=f"unknown{n}"))) != want]
+    assert not wrong, "\n".join(wrong)
+    # When the look can't finish, not sure is no.
+    raw = json.loads(settings.read_text(encoding="utf-8"))
+    for limits in ({"find_folders": 100}, {"find_seconds": 0}):
+        settings.write_text(json.dumps({**raw, **limits}), encoding="utf-8")
+        assert action(ask("terminal", {"command": "rm stray-notes.txt"}, session="budget")) == "block", limits
+    settings.write_text(json.dumps({**raw, "find_folders": 100_000, "find_seconds": 30}), encoding="utf-8")
+    assert action(ask("terminal", {"command": "rm stray-notes.txt"}, session="budget")) == "go"
+    # A folder it can't read may hold the name.
+    shut = case / "Inbox" / "shut"
+    shut.mkdir()
+    shut.chmod(0)
+    try:
+        if not os.access(shut, os.R_OK):                          # (as root every folder can be read)
+            assert action(ask("terminal", {"command": "rm stray-notes.txt"}, session="shut")) == "block"
+    finally:
+        shut.chmod(0o755)
+
+
 def test_anything_that_writes_goes_only_into_the_plugs_record(world):
     """The outside review's C3 and B12: no write into another database, and no naming --db twice."""
     ask, case = world["ask"], world["case"]
