@@ -938,3 +938,39 @@ def test_a_greater_than_sign_in_quotes_is_not_a_write(world):
     answers = [(args["command"], want, action(ask("terminal", args))) for args, want in reads + writes]
     wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
     assert not wrong, f"{len(wrong)} of {len(answers)} judged wrong:\n" + "\n".join(wrong)
+
+
+def test_a_separator_in_quotes_is_not_the_end_of_the_command(world):
+    """R12, the rest of it (Claude's review of 16 November 2026, problem 1): the splitting dropped the quotes from every
+    sign the shell treats specially, not only '>'. A quoted ';', '|', '&', '(' or ')' came out bare and read as the end
+    of the command, so the file named after it was read as a new command and rm -f ';' FILE went through unasked; bash
+    deletes FILE. A sign the shell reads as text is text; a real separator still ends the command. Made-up folders only."""
+    ask, case = world["ask"], world["case"]
+    letter = case / "letter.pdf"
+    here = {"workdir": str(case)}
+    writes = [({"command": f"rm -f ';' '{letter}'"}, "block"),
+              ({"command": f"rm -f \\; '{letter}'"}, "block"),
+              ({"command": f"truncate -s 0 '|' '{letter}'"}, "block"),
+              ({"command": f"echo x | tee '&' '{letter}'"}, "block"),
+              ({"command": f"mv '&&' '{case}/Outputs' /tmp/"}, "block"),
+              ({"command": f"cd '{case}' && rm -f ';' letter.pdf"}, "block"),
+              ({"command": f"rm -f '(' '{letter}'"}, "block"),
+              ({"command": f"rm -f ')' '{letter}'"}, "block"),
+              ({"command": f"rm -f '<' '{letter}'"}, "block"),
+              ({"command": f"rm -f \"|\" \"{letter}\""}, "block"),
+              ({"command": f"rm -f '||' '{letter}'"}, "block"),
+              ({"command": f"shred -u '&' '{letter}'"}, "block"),
+              ({"command": f"bash -c \"rm -f ';' '{letter}'\""}, "block"),
+              ({"command": f"echo x > /tmp/a ';' && rm -f '{letter}'"}, "block"),     # a real separator still ends it
+              ({"command": f"grep -c x /tmp/a; rm -f '{letter}'"}, "block"),
+              ({"command": f"rm -f '\ue001' '{letter}'"}, "block")]                   # the placeholder itself: read coarsely
+    reads = [({"command": "grep -c ';' letter.pdf", **here}, "go"),
+             ({"command": f"find '{case}' -name x -exec cat {{}} \\;"}, "go"),
+             ({"command": f"sort -t '|' -k1 '{letter}'"}, "go"),
+             ({"command": f"grep -c '(' '{letter}' && grep -c ')' '{letter}'"}, "go"),
+             ({"command": f"awk -F '&' '{{print $1}}' '{letter}' > /tmp/out.txt"}, "go"),
+             ({"command": f"cp /tmp/x '{case}/a\ue000b.txt'"}, "go")]     # a new file: its name isn't read as a>b.txt
+    (case / "a>b.txt").write_text("made up", encoding="utf-8")
+    answers = [(args["command"], want, action(ask("terminal", args))) for args, want in writes + reads]
+    wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
+    assert not wrong, f"{len(wrong)} of {len(answers)} judged wrong:\n" + "\n".join(wrong)
