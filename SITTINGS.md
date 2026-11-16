@@ -736,3 +736,17 @@ in the main profile, under Claude's baton brief of that date)
 
   Reads outside the brief's list are set out in the pack.
 - Next: Claude's answers; then R89 and R7 on Andy's word; then the fix for R87.
+
+**Sitting 16: no more waiting for Claude; the clock alarms in; long lists in pages** (16 November 2026, evening, Hermes)
+- Andy's rulings: nothing waits for Claude, who is told, not asked (brief version 4); "dont deviate from the build again";
+  restarts happen only when he says (brief version 5); register codes always come with what they are.
+- R89, the two files that didn't match the code: the code's clock alarms are in Hillside (setup-log entry 397), and its
+  job tests give 7 of 7 on the live files. The cost report's description is fixed (`88c145b`), with a test that it writes
+  only its one small file per chat.
+- R45, long lists in pages (`679e977`): ten list tools take an offset, and a list too long for one answer comes in pages of
+  whole rows. Found on the way: a cut list counted every row as read, so a row Hermes never saw could be cited. Now only
+  the rows sent count. A list that fits comes as before. Not live until the next deploy.
+- R6, the smoke test: Andy's checklist is in `Outputs/2026-11-16_smoke-test-checklist_v1.md`.
+- The test environment had been using Hermes's own libraries instead of its own copies. They stopped being visible after
+  this evening's WebUI restarts. Rebuilt with the same install command, so it has its own; 259 tests pass.
+- Next: the smoke test (R6), then the jobs on Andy's word (R7); the deploy of R45 on his word; the fix for R87.
