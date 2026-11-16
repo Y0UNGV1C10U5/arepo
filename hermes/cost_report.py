@@ -2,7 +2,8 @@
 """What Hermes has spent: the last turn, this chat, and the month so far. One line, for the next-steps panel.
 
 Hermes keeps a running cost estimate for every chat in its own database (state.db, from the token counts each
-answer reports and its price list). This reads it, never writes it. The "last turn" is what the chat has spent
+answer reports and its price list). It only reads that database. To work out the last turn it keeps one small file per chat in the profile's cache
+(cache/cost_report/), so it does write that, and nothing else. The "last turn" is what the chat has spent
 since the last time this was run in that chat, so run it once a turn, when the panel is shown. The month is the
 calendar month in Brisbane, and counts every chat in this Hermes profile.
 
