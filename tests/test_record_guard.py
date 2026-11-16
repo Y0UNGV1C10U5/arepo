@@ -1014,3 +1014,29 @@ def test_a_separator_in_quotes_is_not_the_end_of_the_command(world):
     answers = [(args["command"], want, action(ask("terminal", args))) for args, want in writes + reads]
     wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
     assert not wrong, f"{len(wrong)} of {len(answers)} judged wrong:\n" + "\n".join(wrong)
+
+
+def test_filing_away_goes_without_a_card_and_a_plain_move_is_still_refused(world):
+    """R109: Arepo files a document intake has finished out of the Inbox itself, checking everything (intake complete, the
+    same file by fingerprint, never over anything, the record and its log in one go), so its own commands and the plug's
+    tools need no card. Moving a case file by hand stays refused."""
+    ask, case = world["ask"], world["case"]
+    (case / "Inbox" / "unnamed.pdf").write_bytes(b"%PDF made up")
+    for cmd in ('arepo file-away DOC0007 --kind court --title "Andy\'s notice of hearing" --date 2026-11-03 --who Hillside',
+                f"arepo file-away DOC0007 --kind letters --title 'Letter from the council' --who Hillside --db '{case}/CASE.db'",
+                'arepo intake-done DOC0007 --kind evidence --title "Photo of the heater" --date 2026-11-02 --who Hillside',
+                "arepo inbox-left", f"arepo inbox-left --db '{case}/CASE.db'", f"arepo inbox-left --db '{case}/other.db'"):
+        assert action(ask("terminal", {"command": cmd})) == "go", cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "go", cmd     # nothing to ask
+    a = ask("terminal", {"command": f"arepo file-away DOC0007 --kind court --title x --who Hillside --db '{case}/other.db'"})
+    assert action(a) == "block"                                            # it writes, so only into the plug's record
+    for tool, args in (("mcp_arepo_file_away", {"doc_id": "DOC0007", "kind": "court", "title": "Notice", "filed_by": "Hillside"}),
+                       ("mcp_arepo_intake_done", {"doc_id": "DOC0007", "kind": "court", "title": "Notice", "filed_by": "Hillside"}),
+                       ("mcp_arepo_inbox_left", {})):
+        assert action(ask(tool, args)) == "go", tool
+    for cmd in (f'mv "{case}/Inbox/unnamed.pdf" "{case}/Filed/Court/2026-11-03 Notice (DOC0007).pdf"',
+                f'mkdir -p "{case}/Filed/Court" && mv "{case}/Inbox/unnamed.pdf" "{case}/Filed/Court/"',
+                f'cd "{case}/Inbox" && mv unnamed.pdf ../Filed/x.pdf'):
+        assert action(ask("terminal", {"command": cmd})) == "block", cmd
+    code = f"import os\nos.rename({str(case / 'Inbox' / 'unnamed.pdf')!r}, {str(case / 'Filed' / 'x.pdf')!r})"
+    assert action(ask("execute_code", {"code": code})) == "block"
