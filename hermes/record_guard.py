@@ -66,7 +66,12 @@ TICKS = frozenset({
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
-                         "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting"})
+                         "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
+                         "inbox-left"})
+# Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
+# out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
+# over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
+# the plug's record only, like any other write (R109). A plain mv of a case file is still refused.
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
