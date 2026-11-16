@@ -324,11 +324,12 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     src = (source or "").strip()
     made, in_tray, not_taken = [], [], []
 
-    def save_pdf(markup: str, stem: str, what: str) -> str:
+    def save_pdf(markup: str, stem: str, what: str, src: str, src_sha: str) -> str:
         data, maker = page_to_pdf(markup, stem)
         os.makedirs(folder, exist_ok=True)
         out = _new_file(os.path.join(folder, _safe(stem) + ".pdf"), data)
-        made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker})
+        # The file it was made from, with its fingerprint, so filing away can take that file with it (R109).
+        made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
 
     pending = []
@@ -346,7 +347,8 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         by = (transcribed_by or "").strip()
         if not by:
             raise ArepoError("Say who or what made the transcript (a person, or the program and its model). Nothing was added.")
-        pdf = save_pdf(transcript_page(original, sha, transcript, by), os.path.splitext(name)[0] + " transcript", f"the recording {name}")
+        pdf = save_pdf(transcript_page(original, sha, transcript, by), os.path.splitext(name)[0] + " transcript", f"the recording {name}",
+                       original, sha)
         tray(pdf, (src + "; " if src else "") + f"transcript of the recording {name} (sha256 {sha[:16]}…), made by {by}")
     elif ext in MAIL_EXT:
         with open(original, "rb") as f:
@@ -358,7 +360,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
             atts.append({"name": aname, "data": data, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                          "type": part.get_content_type()})
         subject = msg.get("Subject") or "email"
-        pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}")
+        pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}", original, sha)
         said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"
         tray(pdf, said)
         for a in atts:
@@ -369,9 +371,10 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
             if aext in AS_IS:
                 tray(saved, asaid)
             elif aext in TEXT_EXT + DATA_EXT:
-                tray(save_pdf(text_page(a["data"], a["name"], a["sha256"], "the attachment"), os.path.splitext(saved)[0], a["name"]), asaid)
+                tray(save_pdf(text_page(a["data"], a["name"], a["sha256"], "the attachment"), os.path.splitext(saved)[0], a["name"],
+                              saved, a["sha256"]), asaid)
             elif aext in WEB_EXT:
-                tray(save_pdf(web_page(a["data"], a["name"], a["sha256"]), os.path.splitext(saved)[0], a["name"]), asaid)
+                tray(save_pdf(web_page(a["data"], a["name"], a["sha256"]), os.path.splitext(saved)[0], a["name"], saved, a["sha256"]), asaid)
             else:
                 not_taken.append({"file": os.path.basename(saved), "why": (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
                                   if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email.")})
@@ -379,7 +382,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         with open(original, "rb") as f:
             data = f.read()
         markup = web_page(data, name, sha) if ext in WEB_EXT else text_page(data, name, sha)
-        pdf = save_pdf(markup, os.path.splitext(name)[0], f"the {'web page' if ext in WEB_EXT else 'file'} {name}")
+        pdf = save_pdf(markup, os.path.splitext(name)[0], f"the {'web page' if ext in WEB_EXT else 'file'} {name}", original, sha)
         tray(pdf, (src + "; " if src else "") + f"made from {name} (sha256 {sha[:16]}…)")
     # Every document the arrival makes goes into the tray with the arrival's own log entry, in one go: if anything fails,
     # none of it is in the record (the files made on disk stay, new and unread).
@@ -393,10 +396,14 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
                 if not con.in_transaction:          # it failed part way through writing: the whole arrival stops
                     raise
                 not_taken.append({"file": os.path.basename(file_path), "why": str(e)})
-        audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None,
-              {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "sha256": sha,
-               "made": [{"file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"), "sha256": m["sha256"], "made_by": m["made_by"]}
-                        for m in made], "in_tray": [d["doc_id"] for d in in_tray], "not_taken": [n["file"] for n in not_taken]})
+        rel = lambda p: os.path.relpath(p, case_folder(con)).replace(os.sep, "/")
+        logged = {"original": rel(original), "sha256": sha,
+                  "made": [{"file": rel(m["file"]), "sha256": m["sha256"], "made_by": m["made_by"], "from_file": rel(m["from_file"]),
+                            "from_sha256": m["from_sha256"]} for m in made],
+                  "in_tray": [d["doc_id"] for d in in_tray], "not_taken": [n["file"] for n in not_taken]}
+        if ext in SOUND_EXT and os.path.realpath(transcript).startswith(case_folder(con) + os.sep):
+            logged["transcript"] = {"file": rel(transcript), "sha256": sha256_file(transcript)}   # kept with the recording (R109)
+        audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None, logged)
         con.commit()
     except Exception:
         con.rollback()
@@ -406,7 +413,8 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     if not_taken:
         msg += f" {len(not_taken)} couldn't go in: " + "; ".join(f"{n['file']}: {n['why']}" for n in not_taken)
     return {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "original_sha256": sha,
-            "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/")} for m in made],
+            "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"),
+                      "from_file": os.path.relpath(m["from_file"], case_folder(con)).replace(os.sep, "/")} for m in made],
             "in_tray": in_tray, "not_taken": not_taken, "message": msg}
 
 

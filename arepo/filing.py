@@ -10,6 +10,14 @@ The name is '<YYYY-MM-DD> <plain title> (<doc id>).<ext>': the document's own da
 the title in letters, numbers, spaces, dashes and apostrophes, at most 80 characters; the file's own ending. The doc id
 makes the name unique and findable from the record.
 
+What goes with it (its companions), when they're in the Inbox: the files its arrival's log ties to it that aren't
+documents of their own. For the document made from an arrival's original (an email's PDF, a text file's or web page's
+PDF, a recording's transcript PDF): the original (the .eml, .txt, .html, .json or recording), a recording's transcript
+text, and what the arrival saved beside an email without putting it in the tray (an attachment intake can't read). For a
+PDF made from an email's text or web-page attachment: the attachment as it was saved. An email's other attachments are
+documents of their own and are filed on their own. Each is named after the document's file with its own ending: the
+original '<name>.eml', a transcript '<name> transcript.txt', an attachment '<name> attachment letter.docx'.
+
 The file is moved, never copied, and never over anything. Its fingerprint is checked before and at the new place. The
 record's 'where it sits now' (held_at) and the log entry saying from where to where, with the fingerprint, are written in
 one go; if that fails, the file is put back. What went into the record (the file's first place, name and fingerprint)
@@ -20,6 +28,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import posixpath
 import re
 
 from .db import ArepoError, begin_write, sha256_file
@@ -130,6 +139,68 @@ def moves(con) -> dict:
     return out
 
 
+# -------------------------------------------------------------------------------------------- what goes with it
+def _arrival(con, doc_id: str):
+    """The log entry of the arrival that put this document in the tray, if it came that way."""
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE ? ORDER BY seq",
+                                 (f'%"{doc_id}"%',)):
+        d = json.loads(detail)
+        if doc_id in (d.get("in_tray") or []):
+            return d
+    return None
+
+
+def _companions(con, root: str, d) -> list:
+    """[(where it is, relative to the case folder; its fingerprint as logged, or None; what it is)] for the files that go
+    with a document in the Inbox. See the module's notes for what counts."""
+    a = _arrival(con, d["doc_id"])
+    if not a:
+        return []
+    docs = list(a.get("in_tray") or [])
+    files = {_rel(root, r[0]) for r in con.execute(f"SELECT file_path FROM documents WHERE doc_id IN ({','.join('?' * len(docs))})", docs)}
+    mine, made, out = _rel(root, d["file_path"]), list(a.get("made") or []), []
+
+    def add(rel, sha, role):
+        if rel and rel not in files and rel != mine and all(rel != o[0] for o in out):
+            out.append((rel, sha, role))
+
+    for m in made:
+        if m.get("file") == mine:
+            add(m.get("from_file"), m.get("from_sha256"), "original")
+    if docs and docs[0] == d["doc_id"]:
+        add(a.get("original"), a.get("sha256"), "original")
+        t = a.get("transcript") or {}
+        add(t.get("file"), t.get("sha256"), "transcript")
+        for m in made:
+            if m.get("file") not in files:
+                add(m.get("file"), m.get("sha256"), "beside")
+                add(m.get("from_file"), m.get("from_sha256"), "beside")
+        beside = posixpath.dirname(made[0]["file"]) if made else posixpath.dirname(a.get("original") or "")
+        for n in a.get("not_taken") or []:
+            add(posixpath.join(beside, n) if beside else n, None, "beside")
+    return [c for c in out if c[0].startswith(INBOX + "/")]
+
+
+def _companion_name(stem: str, rel: str, role: str, a_original: str, used: set) -> str:
+    own = posixpath.basename(rel)
+    if role == "original":
+        name = stem + os.path.splitext(own)[1]
+    elif role == "transcript":
+        name = f"{stem} transcript{os.path.splitext(own)[1]}"
+    else:
+        prefix = os.path.splitext(posixpath.basename(a_original or ""))[0] + " "    # '<email name> attachment x.docx'
+        if a_original and own.startswith(prefix) and len(own) > len(prefix):
+            own = own[len(prefix):]
+        base, ext = os.path.splitext(own)
+        name = f"{stem} {base[:60].rstrip()}{ext}"
+    base, ext = os.path.splitext(name)
+    k = 2
+    while name in used:
+        name, k = f"{base} ({k}){ext}", k + 1
+    used.add(name)
+    return name
+
+
 # ---------------------------------------------------------------------------------------------------- filing away
 def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -> dict:
     """File one document intake has finished out of the Inbox into Filed/<kind>/ under a clear name, in one go with its
@@ -171,14 +242,36 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         dest = os.path.join(folder, f"{day} {t} ({doc_id}){os.path.splitext(src)[1]}")
         if os.path.lexists(dest):
             raise ArepoError(f"There's already a file at {_rel(root, dest)}; nothing is ever written over. Nothing was moved.")
+        stem = os.path.splitext(os.path.basename(dest))[0]
+        filed_already, used, plan, missing = moves(con), {os.path.basename(dest)}, [], []
+        a_original = (_arrival(con, doc_id) or {}).get("original")
+        for rel, want_c, role in _companions(con, root, d):
+            p = os.path.join(root, *rel.split("/"))
+            if (rel, want_c) in filed_already or not os.path.lexists(p):
+                missing.append(rel)
+                continue
+            if os.path.islink(p) or not os.path.isfile(p):
+                raise ArepoError(f"{rel}, which goes with {doc_id}, isn't a plain file. Nothing was moved.")
+            got = sha256_file(p)
+            if want_c and got != want_c:
+                raise ArepoError(f"{rel}, which goes with {doc_id}, has changed since it arrived (its fingerprint differs). "
+                                 "Nothing was moved; put the original back first.")
+            to = os.path.join(folder, _companion_name(stem, rel, role, a_original, used))
+            if os.path.lexists(to):
+                raise ArepoError(f"There's already a file at {_rel(root, to)}; nothing is ever written over. Nothing was moved.")
+            plan.append((p, to, got))
         os.makedirs(folder, exist_ok=True)
         confined(con, os.path.join(folder, "x"))
         moved = []
         try:
             _move(src, dest, sha)
             moved.append((src, dest))
+            for p, to, got in plan:
+                _move(p, to, got)
+                moved.append((p, to))
             con.execute("UPDATE documents SET held_at = ?, held_sha256 = ? WHERE doc_id = ?", (dest, sha, doc_id))
-            detail = {"from": _rel(root, src), "to": _rel(root, dest), "sha256": sha, "kind": k, "companions": []}
+            detail = {"from": _rel(root, src), "to": _rel(root, dest), "sha256": sha, "kind": k,
+                      "companions": [{"from": _rel(root, p), "to": _rel(root, to), "sha256": got} for p, to, got in plan]}
             vouch(con, [("document", doc_id)], who, "file-away", doc_id, detail)
             con.commit()
         except BaseException:
@@ -189,7 +282,12 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         if con.in_transaction:
             con.rollback()
         raise
-    out = {"doc_id": doc_id, "from": detail["from"], "to": detail["to"], "sha256": sha, "companions": []}
-    out["message"] = f"{doc_id} is filed: {out['from']} → {out['to']} (the same file, by fingerprint)."
+    out = {"doc_id": doc_id, "from": detail["from"], "to": detail["to"], "sha256": sha,
+           "companions": [{"from": c["from"], "to": c["to"]} for c in detail["companions"]]}
+    out["message"] = (f"{doc_id} is filed: {out['from']} → {out['to']} (the same file, by fingerprint)"
+                      + (f", with {len(plan)} {'file' if len(plan) == 1 else 'files'} that go with it." if plan else "."))
+    if missing:
+        out["not_found"] = missing
+        out["message"] += f" Not found in the Inbox, so not moved: {', '.join(missing)}."
     return out
 

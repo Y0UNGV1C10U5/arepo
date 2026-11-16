@@ -216,3 +216,126 @@ def test_the_command_line_and_the_plug_file_away(case, capsys):
     con.close()
     assert "isn't taken in" in _call(srv, "file_away", doc_id=doc3, kind="other", title="Later", filed_by="Hermes")["error"]
     assert run_check(connect(db))[1] == 0
+
+
+# ------------------------------------------------------------------------------------------- what goes with it
+MAKERS = ("soffice", "libreoffice", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "wkhtmltopdf")
+needs_a_maker = pytest.mark.skipif(not any(shutil.which(m) for m in MAKERS),
+                                   reason="needs a program that makes PDFs (LibreOffice, Chrome or wkhtmltopdf)")
+
+
+def _email(folder):
+    import email.message
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "white").save(buf, "PNG")
+    m = email.message.EmailMessage()
+    m["From"], m["To"] = "Manager <manager@example.com>", "Tenant <tenant@example.com>"
+    m["Date"], m["Subject"] = "Tue, 10 Nov 2026 09:15:00 -0800", "Boiler inspection"
+    m.set_content("The inspector comes Thursday at 9. Nothing here is real.")
+    m.add_attachment(buf.getvalue(), maintype="image", subtype="png", filename="photo.png")
+    m.add_attachment(b"Notes about the boiler.\n", maintype="text", subtype="plain", filename="notes.txt")
+    m.add_attachment(b"PK\x03\x04 not really a word file", maintype="application",
+                     subtype="vnd.openxmlformats-officedocument.wordprocessingml.document", filename="letter.docx")
+    p = os.path.join(folder, "Inbox", "boiler.eml")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb") as f:
+        f.write(bytes(m))
+    return p
+
+
+def _files_in(folder):
+    return sorted(os.path.relpath(os.path.join(d, f), folder).replace(os.sep, "/") for d, _, fs in os.walk(folder) for f in fs)
+
+
+@needs_a_maker
+def test_an_email_is_filed_with_its_original_and_the_attachments_left_beside_it(lanes_db):
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away
+    folder = os.path.dirname(lanes_db)
+    eml = _email(folder)
+    con = connect(lanes_db)
+    res = arrive(con, "Inbox/boiler.eml", who="Hermes", source="emailed by the manager")
+    mail, photo, notes = [d["doc_id"] for d in res["in_tray"]]
+    arrivals = os.path.dirname(res["made"][0]["file"])                     # Inbox/<day> arrivals
+    log = json.loads(con.execute("SELECT detail_json FROM audit WHERE action = 'arrive'").fetchone()[0])
+    # A new arrival's log says which file each PDF was made from, with its fingerprint.
+    assert [m["from_file"] for m in log["made"]] == ["Inbox/boiler.eml", f"{arrivals}/boiler attachment notes.txt"]
+    assert log["made"][0]["from_sha256"] == sha256_file(eml)
+    for d in (mail, photo, notes):
+        _take_in(con, d)
+
+    r = file_away(con, mail, kind="letters", title="Email about the boiler inspection", date="2026-11-10", who="Hermes")
+    stem = f"Filed/Letters and email/2026-11-10 Email about the boiler inspection ({mail})"
+    assert r["to"] == stem + ".pdf"
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [
+        ("Inbox/boiler.eml", stem + ".eml"),                                                   # the original it was made from
+        (f"{arrivals}/boiler attachment letter.docx", stem + " attachment letter.docx")]     # an attachment intake can't read
+    d = json.loads(_log(con)[3])
+    assert [c["sha256"] for c in d["companions"]] == [sha256_file(os.path.join(folder, *c["to"].split("/"))) for c in r["companions"]]
+    assert run_check(con)[1] == 0
+
+    assert file_away(con, photo, kind="evidence", title="Photo of the cupboard", date="2026-11-10", who="Hermes")["companions"] == []
+    r = file_away(con, notes, kind="letters", title="Notes about the boiler", date="2026-11-10", who="Hermes")
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [
+        (f"{arrivals}/boiler attachment notes.txt", f"Filed/Letters and email/2026-11-10 Notes about the boiler ({notes}).txt")]
+    assert _files_in(os.path.join(folder, "Inbox")) == []                 # the Inbox holds only what's waiting: nothing
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text
+
+
+@needs_a_maker
+def test_a_file_made_into_a_pdf_goes_with_it_and_a_changed_or_blocked_one_stops_the_move(lanes_db):
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away
+    folder = os.path.dirname(lanes_db)
+    os.makedirs(os.path.join(folder, "Inbox"))
+    with open(os.path.join(folder, "Inbox", "portal read.json"), "w", encoding="utf-8") as f:
+        json.dump({"events": [{"date": "2026-11-09", "what": "Hearing set"}]}, f)
+    con = connect(lanes_db)
+    res = arrive(con, "Inbox/portal read.json", who="Hermes", source="read of the court's portal")
+    doc = res["in_tray"][0]["doc_id"]
+    made = res["made"][0]["file"]
+    _take_in(con, doc)
+    n = con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    original = os.path.join(folder, "Inbox", "portal read.json")
+    with open(original, "a", encoding="utf-8") as f:
+        f.write(" ")
+    with pytest.raises(ArepoError, match="portal read.json.*changed"):
+        file_away(con, doc, kind="court", title="Portal read", date="2026-11-09", who="Hermes")
+    assert os.path.exists(os.path.join(folder, *made.split("/"))) and con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
+    with open(original, "rb+") as f:
+        f.truncate(os.path.getsize(original) - 1)
+    stem = os.path.join(folder, "Filed", "Court", f"2026-11-09 Portal read ({doc})")
+    os.makedirs(os.path.dirname(stem))
+    with open(stem + ".json", "w") as f:
+        f.write("in the way")
+    with pytest.raises(ArepoError, match="already a file"):
+        file_away(con, doc, kind="court", title="Portal read", date="2026-11-09", who="Hermes")
+    assert os.path.exists(os.path.join(folder, *made.split("/"))) and os.path.exists(original)    # neither moved
+    os.remove(stem + ".json")
+    r = file_away(con, doc, kind="court", title="Portal read", date="2026-11-09", who="Hermes")
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [("Inbox/portal read.json", f"Filed/Court/2026-11-09 Portal read ({doc}).json")]
+    assert run_check(con)[1] == 0
+
+
+def test_a_recording_goes_with_its_transcript(lanes_db, monkeypatch):
+    from arepo import arrivals
+    from arepo.filing import file_away
+    folder = os.path.dirname(lanes_db)
+    os.makedirs(os.path.join(folder, "Inbox"))
+    with open(os.path.join(folder, "Inbox", "call.m4a"), "wb") as f:
+        f.write(b"\x00\x00\x00\x20ftypM4A made up")
+    with open(os.path.join(folder, "Inbox", "call.txt"), "w", encoding="utf-8") as f:
+        f.write("Speaker 1: Nothing here is real.\n")
+    page = _pdf(os.path.join(str(folder), "..", "made.pdf"), lines=("TRANSCRIPT OF A MADE-UP CALL", "Speaker 1: Nothing here is real."))
+    monkeypatch.setattr(arrivals, "page_to_pdf", lambda *a: (open(page, "rb").read(), "test converter"))
+    con = connect(lanes_db)
+    res = arrivals.arrive(con, "Inbox/call.m4a", who="Hermes", transcript="Inbox/call.txt", transcribed_by="a made-up program")
+    doc = res["in_tray"][0]["doc_id"]
+    _take_in(con, doc)
+    r = file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    stem = f"Filed/Evidence/2026-11-01 Call with the office ({doc})"
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [("Inbox/call.m4a", stem + ".m4a"), ("Inbox/call.txt", stem + " transcript.txt")]
+    assert _files_in(os.path.join(folder, "Inbox")) == [] and run_check(con)[1] == 0
