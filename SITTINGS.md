@@ -798,3 +798,25 @@ in the main profile, under Claude's baton brief of that date)
   stand-in docker), R82's migrate script (23 tests), R87 v2 (19 of 19, the WebUI's 4500 still pass), and the take-out
   design for R101 (`Outputs/2026-11-16_take-out-design_v1.md`).
 - Next, on Andy's word: go-live v5, the smoke test, the jobs on (`Outputs/2026-11-17_morning-steps_v1.md`).
+
+**Sitting 19: go-live v5 live; smoke test passed; jobs on; mail room, intake on Sonnet, file-away begun** (16-17 November 2026, night, Hermes)
+
+- go-live v5 went live at 10:52 pm on 16 November (SETUP-LOG 405): Arepo 4959676, the guard, the cost watch and Hillside's
+  rules v1.17. The first two tries put everything back themselves: three guard tests fail when their scratch folder's path
+  holds a space. Fixed by pointing TEST_SCRATCH to ~/.hermes/cache/scratch (Outputs/2026-11-16_go-v5_v1.sh).
+- Smoke test R6 passed (SETUP-LOG 406). The canary was refused; the box check gave 39/39; restore drill v3
+  (Outputs/2026-11-17_restore-drill-s9_v3.sh) gave PROVED. v2 had stopped because the WebUI rewrites Hillside's config.yaml
+  and wraps the record path over two lines. R7's three no-AI jobs are on.
+- Found in use:
+  - Thinking 'max' made each answer take 5-9 minutes; Andy's /reasoning medium fixed it (kept, R105).
+  - Chat attachments land outside the box (R104; WebUI patch built: Outputs/2026-11-17_webui-attach-inbox_v1.patch, 19/19).
+  - Hillside's rules still send changes to claude.ai (R107).
+- Andy's calls:
+  - The mail room, R106 (Roxy files case mail as .eml into Inbox/; spec Outputs/2026-11-17_mail-room-spec_v2.md).
+  - Intake on Claude Sonnet, R108.
+  - File away at intake, R109 (Filed/Court, Filed/Letters and email, Filed/Evidence, Filed/Other; a helper is building it in
+    ~/.hermes/cache/scratch/file-away/code).
+  - Hands off Hillside for every profile, R111.
+  - Locking the case folder to Hillside only, R110 (parked).
+- Next: one go-live v6 with R109 (Arepo, the guard, the intake skill and SOUL's no-moving rule), R104 plus R87 v2 (WebUI) and
+  R107 (rules wording), on Andy's word and one restart.
