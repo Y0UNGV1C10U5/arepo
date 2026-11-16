@@ -680,6 +680,25 @@ def cmd_file_away(a):
     return 0
 
 
+def cmd_inbox_left(a):
+    from .filing import inbox_left
+    res = inbox_left(connect(a.db))
+    for r in res["items"]:
+        if r["what"] == "document":
+            print(f"{r['doc_id']}  {r['file']}  (intake {r['intake']})" + (" — missing here" if r.get("missing") else "")
+                  + (f"; the same file is at {', '.join(r['same_file_at'])}" if r.get("same_file_at") else ""))
+            for c in r.get("goes_with", []):
+                print(f"         with it: {c}")
+        elif r["what"] == "not in the record":
+            print(f"   ---  {r['file']}  (the record doesn't know it)" + (f"; the same file as {r['same_file_as']}" if r.get("same_file_as") else ""))
+        else:
+            print(f"   ---  {r['folder']}/  (delivery '{r['batch']}', {r['files']} files, left alone)")
+    c = res["counts"]
+    print(f"{c['documents']} documents ({c['taken_in_not_filed']} taken in, not filed), {c['not_in_the_record']} files the record "
+          f"doesn't know, {c['delivery_folders']} delivery folders. {res['note']}")
+    return 0
+
+
 def cmd_progress(a):
     from .progress import progress, render_progress
     con = connect(a.db)
@@ -1171,6 +1190,11 @@ def main(argv=None):
     s.add_argument("--date", default=None, help="The document's own date, YYYY-MM-DD (leave out to use the day it was added).")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_file_away)
+
+    s = sub.add_parser("inbox-left", help="What's still in the case folder's Inbox, by record document, with the files the record doesn't know "
+                                          "and the delivery folders left there. Names only. Reads only.")
+    _db_arg(s)
+    s.set_defaults(fn=cmd_inbox_left)
 
     s = sub.add_parser("drafts-seed", help="Record drafts from a plan made by drafts-plan and filled in by a person. All or nothing.")
     _db_arg(s)
