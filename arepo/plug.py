@@ -149,6 +149,42 @@ def _fronts_within(out: dict, budget: Optional[int] = None) -> dict:
     return res
 
 
+PAGED = (" A long list comes in pages: if the answer's page has a next_offset, call again with the same filters and "
+         "offset=next_offset. Rows not sent aren't read.")
+
+
+def _page(out: dict, offset: int, tool: str, key: Optional[str] = None, budget: Optional[int] = None) -> dict:
+    """R45. A list answer kept under budget characters, where Hermes would file anything longer away behind a 1,500-character
+    preview: whole rows from offset while they fit, then where the next page starts. A list that fits comes as it always
+    has. Only the rows sent are in the answer, so only they count as read. key names where the rows sit in the answer
+    (None: the answer is the list). A row too big for a page by itself still comes, alone, so a page always moves on."""
+    budget = budget or ANSWER_CHARS
+    if "result" not in out:
+        return out
+    offset = max(0, int(offset or 0))
+    if offset == 0 and len(_text(out)) <= budget:
+        return out
+    rows = out["result"] if key is None else out["result"][key]
+
+    def put(kept: list) -> dict:
+        return {**out, "result": kept} if key is None else {**out, "result": {**out["result"], key: kept}}
+
+    room = budget - 400 - len(_text(put([])))            # what's left for rows, after the rest of the answer and the page note
+    kept, used = [], 0
+    for r in rows[offset:]:
+        size = len(_text(r)) + 1
+        if kept and used + size > room:
+            break
+        kept.append(r)
+        used += size
+    nxt = offset + len(kept)
+    page = {"from": offset, "shown": len(kept), "total": len(rows), "next_offset": nxt if nxt < len(rows) else None}
+    if nxt < len(rows):
+        page["rest"] = (f"{len(rows) - nxt} more not in this answer, so not read yet. Call {tool} again with the same "
+                        f"filters and offset={nxt} for the next page.")
+    return {**put(kept), "page": page}
+
+
 class ReadLog:
     """What this plug session has actually read. A proposal may only cite what was read: a page opened, a banked entry
     read from its first character to its last, a letter seen in the register, a settled statement opened, a fact opened,
@@ -291,10 +327,10 @@ def build_server(db_path: str) -> MCPServer:
                  tier: Optional[str] = None, status: Optional[str] = None, limit: int = 100, offset: int = 0) -> dict:
         return run(lambda con: record.timeline(con, date_from, date_to, category, tier, status, limit, offset))
 
-    @tool(description="The live dates. With no filter: every clock in the record, as written, with its source and the day it falls due where its words name one plainly. With within_days (0 for today, 7 for the next 7 days, 21 for the three-week check): only the clocks falling due from today to then, nearest first, each in both of the case's time zones with the days to go.")
-    def clocks(within_days: Optional[int] = None) -> dict:
+    @tool(description="The live dates. With no filter: every clock in the record, as written, with its source and the day it falls due where its words name one plainly. With within_days (0 for today, 7 for the next 7 days, 21 for the three-week check): only the clocks falling due from today to then, nearest first, each in both of the case's time zones with the days to go." + PAGED)
+    def clocks(within_days: Optional[int] = None, offset: int = 0) -> dict:
         if within_days is None:
-            out = run(record.clocks)
+            out = _page(run(record.clocks), offset, "clocks")
             if "result" in out:
                 log.saw_clocks(out["result"])
             return out
@@ -303,16 +339,16 @@ def build_server(db_path: str) -> MCPServer:
             log.saw_clocks(out["result"]["clocks"])
         return out
 
-    @tool(description="Things in the record that don't agree (contradictions, also called divergences or D-items), with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn.")
-    def contradictions(status: Optional[str] = None) -> dict:
-        out = run(lambda con: record.contradictions(con, status))
+    @tool(description="Things in the record that don't agree (contradictions, also called divergences or D-items), with their evidence and status. status: open, closed, resolved, reconciled, superseded, withdrawn." + PAGED)
+    def contradictions(status: Optional[str] = None, offset: int = 0) -> dict:
+        out = _page(run(lambda con: record.contradictions(con, status)), offset, "contradictions")
         if "result" in out:
             log.saw_contradictions(out["result"])
         return out
 
-    @tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD).")
-    def correspondence(date_from: Optional[str] = None, date_to: Optional[str] = None) -> dict:
-        out = run(lambda con: record.correspondence(con, date_from, date_to))
+    @tool(description="The register of letters, emails and messages in and out. Optional date range (YYYY-MM-DD)." + PAGED)
+    def correspondence(date_from: Optional[str] = None, date_to: Optional[str] = None, offset: int = 0) -> dict:
+        out = _page(run(lambda con: record.correspondence(con, date_from, date_to)), offset, "correspondence")
         if "result" in out:
             log.saw_letters(out["result"])
         return out
@@ -395,17 +431,17 @@ def build_server(db_path: str) -> MCPServer:
     def report_to_file(what: str, filed_by: str) -> dict:
         return run(lambda con: _reports.write_report(con, what, who=filed_by))
 
-    @tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all.")
-    def list_open_items(status: str = "open") -> dict:
-        return run(lambda con: record.open_items(con, status))
+    @tool(description="List the open items: things in the record or its files that need a person to deal with them. status: open, closed or all." + PAGED)
+    def list_open_items(status: str = "open", offset: int = 0) -> dict:
+        return _page(run(lambda con: record.open_items(con, status)), offset, "list_open_items")
 
-    @tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out).")
-    def list_proposals(status: str = "pending", kind: Optional[str] = None) -> dict:
+    @tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out)." + PAGED)
+    def list_proposals(status: str = "pending", kind: Optional[str] = None, offset: int = 0) -> dict:
         def _l(con):
             return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
                     for r in con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
                                          (status, kind, kind))]
-        return run(_l)
+        return _page(run(_l), offset, "list_proposals")
 
     @tool(description="The progress update since last time: what entered the record, what's waiting (the tray and proposals for a tick), which fronts moved, which workbench items are new, changed or stalled, and the clocks coming up in both time zones. Call it at the start of every chat and when the person says 'progress'; it moves the bookmark to now, so the next one starts here (mark=False to look without moving it). given_to: the person it's for. Memories are counted, never listed unless include_memories=True.")
     def progress(given_to: str, mark: bool = True, clock_days: int = 21, stalled_days: int = 21, include_memories: bool = False) -> dict:
@@ -490,9 +526,9 @@ def build_server(db_path: str) -> MCPServer:
     def brief() -> dict:
         return run(jn.brief)
 
-    @tool(description="The rulings register: Andy's standing decisions about how the case is run, each in force, superseded or waiting on Andy. status: one of those, or leave it out for all. Workbench, not record.")
-    def list_rulings(status: Optional[str] = None) -> dict:
-        return run(lambda con: jn.list_rulings(con, status))
+    @tool(description="The rulings register: Andy's standing decisions about how the case is run, each in force, superseded or waiting on Andy. status: one of those, or leave it out for all. Workbench, not record." + PAGED)
+    def list_rulings(status: Optional[str] = None, offset: int = 0) -> dict:
+        return _page(run(lambda con: jn.list_rulings(con, status)), offset, "list_rulings", "items")
 
     @tool(description="File a ruling: one of Andy's standing decisions about how the case is run, as 'waiting on Andy' (proposed, not yet his word). Putting it in force records his decision, so that's refused here and done only with his yes (rule 32): the result says how. words: the ruling in its own words. ruled_on: when, as written. source: where it was made (a note, a chat, a document). fronts: the fronts it governs. filed_by: your name. File one only on Andy's word or from a ruling already written down; never invent one.")
     def add_ruling(title: str, words: str, filed_by: str, status: str = "waiting on Andy", ruled_on: Optional[str] = None,
@@ -511,9 +547,9 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: jn.update_ruling(con, ruling_id, who=filed_by, why=why, title=title, words=words, ruled_on=ruled_on,
                                                 source=source, status=status, superseded_by=superseded_by, add_fronts=add_fronts))
 
-    @tool(description="Decisions owed: each question waiting on Andy, what waits on his answer, and its front. status: open (the default), answered, dropped or all.")
-    def list_decisions(status: str = "open") -> dict:
-        return run(lambda con: jn.list_decisions(con, status))
+    @tool(description="Decisions owed: each question waiting on Andy, what waits on his answer, and its front. status: open (the default), answered, dropped or all." + PAGED)
+    def list_decisions(status: str = "open", offset: int = 0) -> dict:
+        return _page(run(lambda con: jn.list_decisions(con, status)), offset, "list_decisions", "items")
 
     @tool(description="File a decision owed: a question waiting on Andy's answer. blocks: what waits on it. fronts: the fronts it belongs to. asked_on: when it was first put to him, as written. filed_by: your name.")
     def add_decision(question: str, filed_by: str, blocks: Optional[str] = None, asked_on: Optional[str] = None,
@@ -540,9 +576,9 @@ def build_server(db_path: str) -> MCPServer:
     def end_dependency(from_id: str, kind: str, on_id: str, why: str, filed_by: str) -> dict:
         return run(lambda con: jn.end_dependency(con, from_id=from_id, kind=kind, on_id=on_id, who=filed_by, why=why))
 
-    @tool(description="The dependencies that hold now (waits on, follows), all of them or those touching one item.")
-    def list_dependencies(item_id: Optional[str] = None) -> dict:
-        return run(lambda con: jn.dependencies(con, item_id))
+    @tool(description="The dependencies that hold now (waits on, follows), all of them or those touching one item." + PAGED)
+    def list_dependencies(item_id: Optional[str] = None, offset: int = 0) -> dict:
+        return _page(run(lambda con: jn.dependencies(con, item_id)), offset, "list_dependencies", "items")
 
     @tool(description="Record that an outside channel was read in full: 'Gmail', 'court portal', 'e-filing', 'paper mail' or 'Proton'. read_by: who read it. how: the tool used, or 'Andy's word'. read_at: when (ISO, with its zone), if not now. The open register shows when each channel was last read, so the record says how fresh its view of the world is.")
     def record_channel_read(channel: str, read_by: str, how: Optional[str] = None, read_at: Optional[str] = None,
@@ -616,9 +652,9 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
 
     # -------------------------------------------------------------------------------------------- evidence wanted
-    @tool(description="The evidence-wanted list: what's still to come into the record. state: all (the default: nothing is left out), live (not held, asked for, or not sorted), held, not held, asked for or not sorted. Each item shows its label (the old record's own words, for anything moved in; show that, not the state), where it's coming from, what settles it, and the fronts it's on.")
-    def list_evidence_wanted(state: str = "all") -> dict:
-        return run(lambda con: ev.list_evidence(con, state))
+    @tool(description="The evidence-wanted list: what's still to come into the record. state: all (the default: nothing is left out), live (not held, asked for, or not sorted), held, not held, asked for or not sorted. Each item shows its label (the old record's own words, for anything moved in; show that, not the state), where it's coming from, what settles it, and the fronts it's on." + PAGED)
+    def list_evidence_wanted(state: str = "all", offset: int = 0) -> dict:
+        return _page(run(lambda con: ev.list_evidence(con, state)), offset, "list_evidence_wanted", "items")
 
     @tool(description="Read one evidence-wanted item (L22) in full, with its fronts, the notes that link to it, and its versions. history=True gives every earlier version's words.")
     def open_evidence(item_id: str, history: bool = False) -> dict:
@@ -719,9 +755,9 @@ def build_server(db_path: str) -> MCPServer:
         return run(lambda con: ik.finish(con, doc_id, who=filed_by))
 
     # ------------------------------------------------------------------------------------------ drafts and filings
-    @tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2).")
-    def list_drafts(status: Optional[str] = None, front: Optional[str] = None) -> dict:
-        return run(lambda con: dr.list_drafts(con, status, front))
+    @tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2)." + PAGED)
+    def list_drafts(status: Optional[str] = None, front: Optional[str] = None, offset: int = 0) -> dict:
+        return _page(run(lambda con: dr.list_drafts(con, status, front)), offset, "list_drafts", "drafts")
 
     @tool(description="Read one draft (DR3): its kind, status, front, every recorded file version with its fingerprint, and its history. history=True gives every earlier version.")
     def open_draft(draft_id: str, history: bool = False) -> dict:
