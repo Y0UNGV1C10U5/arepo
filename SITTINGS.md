@@ -750,3 +750,23 @@ in the main profile, under Claude's baton brief of that date)
 - The test environment had been using Hermes's own libraries instead of its own copies. They stopped being visible after
   this evening's WebUI restarts. Rebuilt with the same install command, so it has its own; 259 tests pass.
 - Next: the smoke test (R6), then the jobs on Andy's word (R7); the deploy of R45 on his word; the fix for R87.
+
+**Sitting 17: R45 and the R87 fix live; holes in the guard found and closed** (16 November 2026, night, Hermes)
+- Live at 8:55 pm by go-live v4, on Andy's word (setup log 403, 404): this code at `a3d33b0` (R45, long lists in pages; the
+  plug check passed on every page of the ten lists, the record check CLEAN), and the WebUI's fix for R87 (one profile's
+  sandbox settings leaking into another's chats; Claude reviewed it). Both were put back by themselves if health failed.
+- R94 (`ef6b1b6`): the file tools' short paths. Hermes puts `write_file('Outputs/x')` in the folder the chat's terminal last
+  went to, in the box; the guard judged it against Hermes's own folder on Sonic, so a case file could be written over. And
+  a patch can name its files inside its text (`*** Delete File: ...`), which the guard never read. Now a short path is
+  refused ("give the full path") and every file a patch names is judged. Both tests failed on the old guard. 261 pass.
+- Found tonight, being fixed test-first in clones, each going live with the guard's next deploy: R96 (a quoted `;`, `|` or
+  `&` read as real punctuation, so `rm -f ';' <case file>` went through: Claude's find, a widening of R12), R95 (`>& FILE`
+  not seen as a write), R97 (Bash's `$'...'` quoting hiding a redirect), R98 (the search for a short name giving up and
+  saying "not there").
+- Helpers' fixes checked and reviewed by Claude, to merge: R12 (the quoted `>` false alarm) after R96 widens it; R90 (the
+  cost watch counting the month by spend, not by when a chat started). R82 (taking a thing off a front only on Andy's yes)
+  stays on its own branch: the record goes to version 10, so it goes into a new record beside the old one, with the new
+  guard in the same step.
+- The build board: `Outputs/2026-11-16_register-board_v2.py` makes the register into a four-column page (Andy, card wfitvg).
+- Next: merge, Claude's review, then go-live v5 (the guard, the cost watch and this code, one restart) on Andy's word;
+  then the smoke test (R6) with the new sandbox check, and the jobs on his word (R7).
