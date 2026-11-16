@@ -483,6 +483,7 @@ class Shell:
             if len(files) > 1:
                 self._overwrite(files[-1], "mv")
         elif prog in ("cp", "install", "ln", "rsync"):
+            self._shortcut(prog, args)
             files = _operands(args)
             if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
                 self._destroy(files, "rsync")
@@ -495,6 +496,8 @@ class Shell:
                         self._overwrite(os.path.join(d, os.path.basename(src.rstrip("/"))), prog)
                 else:
                     self._overwrite(dest, prog)
+        elif prog == "link":
+            self._shortcut(prog, args)
         elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
             if self.s.names_case(self.flat):
                 if re.search(r"\b(unlink|unlinkSync|rmSync|rmdirSync|rmtree|remove|rename|renameSync|delete|truncate)\b", self.flat):
@@ -664,6 +667,24 @@ class Shell:
         if (p and self.s.in_case(p)) or (p is None and self.cwd is None):
             self.asks.append(f"This unpacks into {'the case folder' if p else 'a folder the guard can’t see, which may be the case folder'} "
                              f"({how}) and may save over files already there. Deny, and tell Hermes to unpack into a new folder.")
+
+    def _shortcut(self, prog: str, args: list[str]) -> None:
+        """ln, link, cp -s and cp -l make shortcuts. One that may lead into a case folder is refused (R99, see _SHORTCUT)."""
+        parts = _link_parts(prog, args)
+        if parts is None:
+            return
+        ops, into, symbolic, relative, no_dir = parts
+        if into is not None:
+            targets, folders = ops, [self.path(into)]
+        elif len(ops) == 1:
+            targets, folders = ops, [self.cwd]                  # the link is made in the working folder
+        else:
+            where = self.path(ops[-1]) if ops else None         # the link itself, or the folder it goes in
+            targets = ops[:-1]
+            folders = [] if where is None else [os.path.dirname(where)] if no_dir else [where, os.path.dirname(where)]
+        homes = folders if symbolic and not relative else [self.cwd]
+        if any(_shortcut_leads_into_case(self.s, t, homes) for t in targets):
+            self.blocks.append(_SHORTCUT)
 
 
 _NO_PLUG = ("The guard can't tell which record the plug reads (the profile's config.yaml: mcp_servers → arepo → "
@@ -879,6 +900,122 @@ def _subcommand(args: list[str]) -> str | None:
             return a
         i += 1 + (a in ("--db",))
     return None
+
+
+# ---------------------------------------------------------------- shortcuts (R99)
+
+# The AI's tools run in a box that shares the case folder with Sonic at the same path, and nothing else that can be
+# written: the box's /tmp and /root are its own. The guard works out where a path leads on Sonic's disk, so a shortcut
+# made in the box (ln -s "<case>" /tmp/c) isn't there for it to follow: /tmp/c/letter.pdf looks harmless to it, while the
+# box writes or deletes the case file. So no shortcut (a symlink or a hard link) may lead into a case folder, or to a
+# folder that holds one (/, the home folder), wherever it's made. One made inside the case folder is refused too: the
+# guard could follow it there, but a plain `cp -r` (or cp -a, rsync -a, tar) of that folder copies it out as a shortcut
+# that leads back in, with no ln for the guard to see, and the case's work needs no shortcuts. Found 16 November 2026.
+_SHORTCUT = ("No shortcut (a symlink or a hard link) may lead into the case folder, wherever it's made. "
+             "Use the case folder's full path; a shortcut hides it from the guard.")
+_LINK_TAKES = frozenset({"--target-directory", "--suffix", "--sparse", "--no-preserve"})   # long options given a value
+
+
+def _link_parts(prog: str, args: list[str]) -> tuple[list[str], str | None, bool, bool, bool] | None:
+    """What ln, link or cp is told when it makes shortcuts: (operands, the folder -t names, symbolic, -r, -T), or None
+    when it makes none (cp without -s or -l; install and rsync, whose -s and -l mean other things)."""
+    if prog not in ("ln", "link", "cp"):
+        return None
+    ops: list[str] = []
+    into, end, i = None, False, 0
+    symbolic = relative = no_dir = False
+    linking = prog in ("ln", "link")
+    while i < len(args):
+        a = args[i]
+        if end or not a.startswith("-") or a == "-":
+            ops.append(a)
+        elif a == "--":
+            end = True
+        elif a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in _LINK_TAKES and not eq:
+                val, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+            if name == "--target-directory":
+                into = val
+            elif name in ("--symbolic", "--symbolic-link"):
+                symbolic = linking = True
+            elif name == "--link" and prog == "cp":
+                linking = True
+            elif name == "--relative" and prog == "ln":
+                relative = True
+            elif name == "--no-target-directory":
+                no_dir = True
+        else:
+            for j, c in enumerate(a[1:], 1):
+                if c in "tS":                                   # takes a value: the rest of the word, or the next one
+                    val = a[j + 1:]
+                    if not val:
+                        val, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+                    if c == "t":
+                        into = val
+                    break
+                if c == "s":
+                    symbolic = linking = True
+                elif c == "l" and prog == "cp":
+                    linking = True
+                elif c == "r" and prog == "ln":
+                    relative = True
+                elif c == "T":
+                    no_dir = True
+        i += 1
+    return (ops, into, symbolic, relative, no_dir) if linking else None
+
+
+def _leads_into_case(s: Settings, place: str) -> bool:
+    """Does a shortcut to this place lead into a case folder: the place is in one, or holds one (/, the home folder)?"""
+    places = {os.path.normpath(place), _real(place)}
+    if _wild(place):
+        import glob
+        places.update(glob.glob(place)[:200])
+    return any(s.in_case(p) or any(_under(r, p) for r in s.case_roots) for p in places)
+
+
+def _shortcut_leads_into_case(s: Settings, target: str, homes: list) -> bool:
+    """A shortcut's target, as written, read from the folders it may be read from (the folder the link sits in for a
+    symlink; the working folder for a hard link or ln -r). With no folder known, a name found in a case folder counts."""
+    w = _flatten_home(target, s.home)
+    if "$" in w or "`" in w:                     # worked out as it runs: the guard can't tell where it leads
+        return True
+    places = [w] if w.startswith("/") else [os.path.join(h, w) for h in homes if h]
+    if not places:
+        return s.found_in_case(w) or s.names_case(w)
+    return s.names_case(w) or any(_leads_into_case(s, p) for p in places)
+
+
+def _py_shortcut(s: Settings, tree: ast.AST, cwd: str | None = None) -> bool:
+    """Does this Python make a shortcut (os.symlink, os.link, Path.symlink_to, Path.hardlink_to, Path.link_to) that may
+    lead into a case folder? A target it can't read counts as one."""
+    paths = _PyPaths(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node.func)
+        recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+        module = recv.id if isinstance(recv, ast.Name) else ""
+        if name == "symlink" and (recv is None or module == "os"):
+            target, link, symbolic = _arg(node, 0, ("src",)), _arg(node, 1, ("dst",)), True
+        elif name == "link" and module == "os":
+            target, link, symbolic = _arg(node, 0, ("src",)), _arg(node, 1, ("dst",)), False
+        elif name in ("symlink_to", "hardlink_to") and recv is not None:
+            target, link, symbolic = _arg(node, 0, ("target",)), recv, name == "symlink_to"
+        elif name == "link_to" and recv is not None:
+            target, link, symbolic = recv, _arg(node, 0, ("target",)), False
+        else:
+            continue
+        if symbolic:     # a symlink's words are read from the folder the link sits in
+            homes = [os.path.dirname(f) for k, v in paths.resolve(link) if k == "file"
+                     and (f := _flatten_home(v, s.home)).startswith("/")]
+        else:
+            homes = [cwd] if cwd else []
+        for kind, where in paths.resolve(target):
+            if kind == "?" or _shortcut_leads_into_case(s, where, homes):
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- python code
@@ -1233,6 +1370,9 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError):
         tree = None
+    if (_py_shortcut(s, tree, cwd) if tree is not None
+            else re.search(r"\b(symlink|symlink_to|hardlink_to|link_to)\s*\(|\bos\.link\s*\(", flat)):
+        blocks.append(_SHORTCUT)                  # R99: a shortcut into the case folder hides it from the guard
     if tree is not None:
         verdict = _judge_writes(s, _PyPaths(tree).targets(), bool(names_case or case_paths or s.in_case(cwd)),
                                 "chdir" in flat, cwd)

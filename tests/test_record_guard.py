@@ -330,6 +330,58 @@ def test_every_file_a_patch_names_in_its_text_is_judged(world):
         assert patch(body) == "block", body
 
 
+def test_a_shortcut_into_the_case_folder_is_refused(world):
+    """The AI's tools run in a box that shares only the case folder (at the same path) with Sonic; the box's /tmp and /root
+    are its own. The guard works out where a path leads on Sonic's disk, so a shortcut made in the box (ln -s "<case>" /tmp/c)
+    isn't there for it to follow: /tmp/c/letter.pdf looks harmless, while the box writes or deletes the case file. So no
+    shortcut (a symlink or a hard link) may lead into a case folder, or to a folder that holds one, wherever it's made.
+    One made inside the case folder is refused too: the guard could follow it there, but a plain `cp -r` (or cp -a, rsync -a,
+    tar) of that folder to /tmp copies it out as a shortcut that leads back in, with no ln the guard could see, and the
+    case's work needs no shortcuts (R99, Claude's review of 16 November 2026, problem 1)."""
+    ask, case, home = world["ask"], world["case"], world["home"]
+    matter = case.name
+    must_block = [f'ln -s "{case}" /tmp/c', f'ln -s "{case}/Outputs" x', f'cp -s "{case}/letter.pdf" /tmp/l',
+                  f'ln -s ~/CLL/"{matter}" /tmp/c', f'ln -s "$HOME/CLL/{matter}/Outputs" /tmp/o',
+                  f'ln -sf "{case}" /tmp/c', f'ln -sfn "{case}/Outputs" /tmp/o', f'ln -s -f -n "{case}" /tmp/c',
+                  f'ln -sT "{case}" /tmp/c', f'ln --symbolic "{case}/letter.pdf" /tmp/l',
+                  f'ln -s "{case}/letter.pdf" "{case}/CASE.db" /tmp/dir/',             # several, into a folder
+                  f'ln -s -t /tmp/dir "{case}/letter.pdf"', f'ln --target-directory=/tmp/dir -s "{case}/Inbox"',
+                  f'cd "{case}" && ln -sr letter.pdf /tmp/l', f'ln -s --relative "{case}/Inbox" /tmp/i',
+                  f'cp -as "{case}" /tmp/tree', f'cp --symbolic-link "{case}/letter.pdf" /tmp/l', f'cp -rs "{case}/Inbox" /tmp/i',
+                  f'ln "{case}/letter.pdf" /tmp/hard.pdf', f'cp -l "{case}/letter.pdf" /tmp/hard.pdf',
+                  f'link "{case}/letter.pdf" /tmp/hard.pdf',
+                  "ln -s / /tmp/root", f'ln -s "{home}" /tmp/h', f'ln -s "{home}/CLL" /tmp/cases',   # a folder that holds it
+                  f"ln -s ../../../../../../../../..{case} /tmp/x/y",                          # climbs back in
+                  f'cd /tmp && ln -s "../{case}" up', "cd /tmp && ln -s .. up",                # .. from /tmp is /
+                  f"bash -c 'ln -s \"{case}\" /tmp/c'",
+                  f'ln -s "{case}/letter.pdf" "{case}/Outputs/shortcut.pdf"']                # made inside: see above
+    for cmd in must_block:
+        a = ask("terminal", {"command": cmd}, session="fresh")
+        assert action(a) == "block", cmd
+        assert "a shortcut hides it from the guard" in a["message"], (cmd, a["message"])
+    for code in (f"import os\nos.symlink({str(case)!r}, '/tmp/c')",
+                 f"import os\nos.symlink(os.path.expanduser('~/CLL/{matter}'), '/tmp/c')",
+                 f"from pathlib import Path\nPath('/tmp/c').symlink_to({str(case / 'Outputs')!r}, target_is_directory=True)",
+                 f"from pathlib import Path\nPath('/tmp/l.pdf').hardlink_to({str(case / 'letter.pdf')!r})",
+                 f"import os\nos.link({str(case / 'letter.pdf')!r}, '/tmp/l.pdf')",
+                 f"import os\nbase = {str(case)!r}\nos.symlink(os.path.join(base, 'Inbox'), '/tmp/i')",
+                 "import os\nos.symlink('/', '/tmp/root')",
+                 "import os, sys\nos.symlink(sys.argv[1], '/tmp/c')"):               # a target it can't read
+        a = ask("execute_code", {"code": code})
+        assert action(a) == "block", code
+        assert "a shortcut hides it from the guard" in a["message"], (code, a["message"])
+    a = ask("terminal", {"command": f"python3 - <<'EOF'\nimport os\nos.symlink({str(case)!r}, '/tmp/c')\nEOF"})
+    assert action(a) == "block" and "shortcut" in a["message"]
+    # Shortcuts that lead anywhere else go ahead.
+    for cmd in ("ln -s /tmp/a /tmp/b", "ln -sf /tmp/a /tmp/b", "ln -s a b", "ln -s ../a /tmp/b/c", "cd /tmp/work && ln -s .. up",
+                "cp -s /tmp/a /tmp/b", "cp -r /tmp/a /tmp/b", "ln /tmp/a /tmp/b", f'cp "{case}/letter.pdf" /tmp/copy.pdf',
+                f'rsync -as "{case}/Outputs/" /tmp/out/', "install -s /tmp/a /tmp/b"):    # their -s and -l mean other things
+        assert action(ask("terminal", {"command": cmd}, session="fresh")) == "go", cmd
+    for code in ("import os\nos.symlink('/tmp/a', '/tmp/b')", "from pathlib import Path\nPath('/tmp/b').symlink_to('/tmp/a')",
+                 "import os\nos.symlink('a', '/tmp/b')"):
+        assert action(ask("execute_code", {"code": code})) == "go", code
+
+
 def test_email_goes_out_only_from_the_person(world):
     ask = world["ask"]
     for cmd in ('$GAPI gmail send --to a@example.com --subject x --body y',
