@@ -1,0 +1,195 @@
+"""Filing away (R109): once intake has read a document, it leaves the case folder's Inbox for its place under Filed/,
+under a clear name, so the Inbox only holds what's waiting.
+
+  Filed/Court/               court filings, orders, notices, minute orders, e-filing receipts, the court's own emails
+  Filed/Letters and email/   correspondence with the other side, lawyers, services and anyone else
+  Filed/Evidence/            photos, records, statements, receipts and anything kept as proof
+  Filed/Other/               anything else
+
+The name is '<YYYY-MM-DD> <plain title> (<doc id>).<ext>': the document's own date if given, else the day it was added;
+the title in letters, numbers, spaces, dashes and apostrophes, at most 80 characters; the file's own ending. The doc id
+makes the name unique and findable from the record.
+
+The file is moved, never copied, and never over anything. Its fingerprint is checked before and at the new place. The
+record's 'where it sits now' (held_at) and the log entry saying from where to where, with the fingerprint, are written in
+one go; if that fails, the file is put back. What went into the record (the file's first place, name and fingerprint)
+never changes. The log carries no words of the document.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import re
+
+from .db import ArepoError, begin_write, sha256_file
+from .drafts import case_folder, confined
+from .prints import vouch
+
+FILED = "Filed"
+INBOX = "Inbox"
+KINDS = {"court": "Court", "letters": "Letters and email", "evidence": "Evidence", "other": "Other"}
+TITLE_CHARS = 80
+
+
+# --------------------------------------------------------------------------------------------------------- names
+def plain_title(title: str) -> str:
+    """The title as it goes into the file name: letters, numbers, spaces, dashes and apostrophes, at most 80 characters,
+    cut at a word where it can be."""
+    t = (title or "").replace("\u2019", "'").replace("\u2018", "'")
+    t = "".join(c if (c.isalnum() or c in " -'") else " " for c in t)
+    t = re.sub(r"\s+", " ", t).strip(" -'")
+    if len(t) > TITLE_CHARS:
+        cut = t[:TITLE_CHARS]
+        t = (cut.rsplit(" ", 1)[0] if " " in cut[TITLE_CHARS // 2:] else cut).strip(" -'")
+    if not any(c.isalnum() for c in t):
+        raise ArepoError("Give a plain title for the file name: a few words saying what the document is "
+                         "(letters, numbers, spaces, dashes and apostrophes). Nothing was moved.")
+    return t
+
+
+def _kind(kind: str) -> str:
+    k = (kind or "").strip().lower()
+    for key, folder in KINDS.items():
+        if k in (key, folder.lower()):
+            return key
+    raise ArepoError(f"The kind is one of: {', '.join(KINDS)} (filed under {', '.join(f'{FILED}/{f}' for f in KINDS.values())}). "
+                     "Nothing was moved.")
+
+
+def _day(date, added_at: str) -> str:
+    if date is None or not str(date).strip():
+        return (added_at or "")[:10]
+    d = str(date).strip()
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            raise ValueError
+        _dt.date.fromisoformat(d)
+    except ValueError:
+        raise ArepoError(f"The document's date is a day written YYYY-MM-DD (like 2026-11-03), not '{d}'. Leave it out to use the "
+                         "day it was added. Nothing was moved.") from None
+    return d
+
+
+def _rel(root: str, path: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def _within(path: str, folder: str) -> bool:
+    """Is the file at path inside folder, at any depth, judged by where its own folder really is (a link on the way counts
+    where it leads)?"""
+    here, top = os.path.realpath(os.path.dirname(path)), os.path.realpath(folder)
+    return here == top or here.startswith(top + os.sep)
+
+
+# --------------------------------------------------------------------------------------------------------- moving
+def _move(src: str, dest: str, sha: str) -> None:
+    """Move one file, never over anything, and check it is the same file at its new place."""
+    if os.path.lexists(dest):
+        raise ArepoError(f"There's already a file at {dest}; nothing is ever written over. Nothing was moved.")
+    try:
+        os.rename(src, dest)
+    except OSError as e:
+        raise ArepoError(f"{os.path.basename(src)} couldn't be moved ({e.strerror or e}). Nothing was moved.") from None
+    if sha256_file(dest) != sha:
+        os.rename(dest, src)
+        raise ArepoError(f"{os.path.basename(src)} didn't arrive whole at its new place (its fingerprint differs), so it was "
+                         "put back. Check the disk. Nothing was moved.")
+
+
+def _put_back(moved: list) -> None:
+    stuck = []
+    for src, dest in reversed(moved):
+        try:
+            if os.path.lexists(src):
+                raise OSError("something is in its old place")
+            os.rename(dest, src)
+        except OSError:
+            stuck.append(f"{dest} (was {src})")
+    if stuck:
+        raise ArepoError("The record couldn't be written, and these files couldn't be put back where they were: "
+                         + "; ".join(stuck) + ". The record still says their old places: move them back by hand.")
+
+
+def moves(con) -> dict:
+    """{(where a file was, its fingerprint): where it is now}, from the log's file-away entries, each followed to its end.
+    The fingerprint keeps a later file that arrives under an old name apart from the one filed away."""
+    step = {}
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'file-away' ORDER BY seq"):
+        d = json.loads(detail)
+        for m in [d] + list(d.get("companions") or []):
+            if m.get("from") and m.get("to") and m.get("sha256"):
+                step[(m["from"], m["sha256"])] = m["to"]
+    out = {}
+    for (start, sha) in step:
+        place, seen = start, set()
+        while (place, sha) in step and place not in seen:
+            seen.add(place)
+            place = step[(place, sha)]
+        out[(start, sha)] = place
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- filing away
+def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -> dict:
+    """File one document intake has finished out of the Inbox into Filed/<kind>/ under a clear name, in one go with its
+    log entry. Refuses, moving nothing, unless intake is complete, its file is in the Inbox where the record says and is
+    the same file by fingerprint, and nothing is at the new name already."""
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is filing it: a person's name, or the AI's.")
+    k, t = _kind(kind), plain_title(title)
+    root = case_folder(con)
+    begin_write(con)
+    try:
+        d = con.execute("SELECT * FROM documents WHERE doc_id = ?", ((doc_id or "").strip(),)).fetchone()
+        if not d:
+            raise ArepoError(f"There's no document {doc_id}. Documents look like DOC0412. Nothing was moved.")
+        doc_id = d["doc_id"]
+        it = con.execute("SELECT status FROM intakes WHERE doc_id = ?", (doc_id,)).fetchone()
+        if not it or it["status"] != "complete":
+            raise ArepoError(f"{doc_id} isn't taken in yet: only a document whose intake is complete leaves the Inbox. "
+                             "Nothing was moved.")
+        day = _day(date, d["added_at"])
+        held = d["held_at"]
+        if not held or " → " in held:
+            raise ArepoError(f"{doc_id}'s file isn't a file of its own in the Inbox ({held or 'the record has no place for it'}), "
+                             "so it can't be filed away. Nothing was moved.")
+        src = held if os.path.isabs(held) else os.path.join(root, held)
+        if not _within(src, os.path.join(root, INBOX)):
+            raise ArepoError(f"{doc_id}'s file isn't in the Inbox (it's at {_rel(root, src)}). Only a document in the Inbox is "
+                             "filed away. Nothing was moved.")
+        if os.path.islink(src) or not os.path.isfile(src):
+            raise ArepoError(f"{doc_id}'s file isn't there ({_rel(root, src)}): the record says it sits there. Nothing was moved.")
+        sha = sha256_file(src)
+        want = d["held_sha256"] or d["sha256"]
+        if want and sha != want:
+            raise ArepoError(f"{doc_id}'s file at {_rel(root, src)} isn't the one taken in: its fingerprint differs. Nothing was "
+                             "moved; put the original back, or take the new file in as its own document.")
+        folder = os.path.join(root, FILED, KINDS[k])
+        confined(con, os.path.join(folder, "x"))
+        dest = os.path.join(folder, f"{day} {t} ({doc_id}){os.path.splitext(src)[1]}")
+        if os.path.lexists(dest):
+            raise ArepoError(f"There's already a file at {_rel(root, dest)}; nothing is ever written over. Nothing was moved.")
+        os.makedirs(folder, exist_ok=True)
+        confined(con, os.path.join(folder, "x"))
+        moved = []
+        try:
+            _move(src, dest, sha)
+            moved.append((src, dest))
+            con.execute("UPDATE documents SET held_at = ?, held_sha256 = ? WHERE doc_id = ?", (dest, sha, doc_id))
+            detail = {"from": _rel(root, src), "to": _rel(root, dest), "sha256": sha, "kind": k, "companions": []}
+            vouch(con, [("document", doc_id)], who, "file-away", doc_id, detail)
+            con.commit()
+        except BaseException:
+            con.rollback()
+            _put_back(moved)
+            raise
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    out = {"doc_id": doc_id, "from": detail["from"], "to": detail["to"], "sha256": sha, "companions": []}
+    out["message"] = f"{doc_id} is filed: {out['from']} → {out['to']} (the same file, by fingerprint)."
+    return out
+

@@ -12,6 +12,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from . import clocks as _clocks
 from . import drafts as dr
 from . import evidence as ev
+from . import filing as fl
 from . import fronts as fr
 from . import intake as ik
 from . import joins as jn
@@ -753,6 +754,10 @@ def build_server(db_path: str) -> MCPServer:
     @tool(description="Finish taking in a document once every page is done: it checks the order, the marks, every page's comparison and that every page is banked, prints INTAKE COMPLETE, puts the document in the record, and lists the open leads, theories, fronts and evidence wanted it may bear on. Only then say anything about what it means, and propose facts from its pages. filed_by: your name.")
     def intake_done(doc_id: str, filed_by: str) -> dict:
         return run(lambda con: ik.finish(con, doc_id, who=filed_by))
+
+    @tool(description="File a document that intake has finished out of the case folder's Inbox, into its place under Filed: kind is court (court filings, orders, notices, minute orders, e-filing receipts, the court's own emails), letters (correspondence with the other side, lawyers, services and anyone else), evidence (photos, records, statements, receipts, anything kept as proof) or other. title: a plain title for the file name, a few words saying what it is. date: the document's own date, YYYY-MM-DD, if it has one (otherwise the day it was added is used). It is named '<date> <title> (<doc id>)', moved never copied, never over anything, its fingerprint checked, and the record and its log say where it went. filed_by: your name.")
+    def file_away(doc_id: str, kind: str, title: str, filed_by: str, date: Optional[str] = None) -> dict:
+        return run(lambda con: fl.file_away(con, doc_id, kind=kind, title=title, date=date, who=filed_by))
 
     # ------------------------------------------------------------------------------------------ drafts and filings
     @tool(description="Drafts and filings: every motion, letter, stipulation, pleading and discovery set, with its kind, status (draft, sent, served, filed, not sorted), front and number of file versions. Optional filters: status, front (FR2)." + PAGED)

@@ -398,10 +398,11 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         pics = con.execute("SELECT render_id, file_path, sha256 FROM renders ORDER BY render_id").fetchall()
         bad_pics = [f"{r['render_id']} ({'missing' if s is None else 'changed'} at {r['file_path']})"
                     for r in pics for s in [held_file_sha(_on_disk(con, r["file_path"]))] if s != r["sha256"]]
-        root, made = case_folder(con), []
+        from .filing import moves
+        root, made, now_at = case_folder(con), [], moves(con)       # a file filed away is checked where the log put it
         for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' ORDER BY seq"):
             d = json.loads(detail)
-            made += [(rel, sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
+            made += [(now_at.get((rel, sha), rel), sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
                      + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []] if rel and sha]
         bad_orig = [f"{rel} ({'missing' if s is None else 'changed'})" for rel, sha in made
                     for s in [held_file_sha(os.path.join(root, *rel.split("/")))] if s != sha]
