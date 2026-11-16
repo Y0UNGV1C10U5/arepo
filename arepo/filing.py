@@ -18,6 +18,10 @@ PDF made from an email's text or web-page attachment: the attachment as it was s
 documents of their own and are filed on their own. Each is named after the document's file with its own ending: the
 original '<name>.eml', a transcript '<name> transcript.txt', an attachment '<name> attachment letter.docx'.
 
+A document already under Filed/ is filed again the same way when its kind, title or date is corrected: moved or renamed
+within Filed/, with the same checks and a log entry of its own, and the files filed with it (the last file-away entry
+names them) go with it under the new name.
+
 The file is moved, never copied, and never over anything. Its fingerprint is checked before and at the new place. The
 record's 'where it sits now' (held_at) and the log entry saying from where to where, with the fingerprint, are written in
 one go; if that fails, the file is put back. What went into the record (the file's first place, name and fingerprint)
@@ -181,6 +185,16 @@ def _companions(con, root: str, d) -> list:
     return [c for c in out if c[0].startswith(INBOX + "/")]
 
 
+def _filed_with(con, root: str, doc_id: str, rel: str) -> list:
+    """[(where it is now, its fingerprint)] for the files the last file-away of this document put beside it."""
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'file-away' AND object_id = ? ORDER BY seq DESC LIMIT 1",
+                                 (doc_id,)):
+        d = json.loads(detail)
+        if d.get("to") == rel:
+            return [(c["to"], c["sha256"]) for c in d.get("companions") or []]
+    return []
+
+
 def _companion_name(stem: str, rel: str, role: str, a_original: str, used: set) -> str:
     own = posixpath.basename(rel)
     if role == "original":
@@ -227,9 +241,10 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             raise ArepoError(f"{doc_id}'s file isn't a file of its own in the Inbox ({held or 'the record has no place for it'}), "
                              "so it can't be filed away. Nothing was moved.")
         src = held if os.path.isabs(held) else os.path.join(root, held)
-        if not _within(src, os.path.join(root, INBOX)):
-            raise ArepoError(f"{doc_id}'s file isn't in the Inbox (it's at {_rel(root, src)}). Only a document in the Inbox is "
-                             "filed away. Nothing was moved.")
+        again = _within(src, os.path.join(root, FILED))
+        if not again and not _within(src, os.path.join(root, INBOX)):
+            raise ArepoError(f"{doc_id}'s file isn't in the Inbox or under {FILED} (it's at {_rel(root, src)}). Only a document in the "
+                             "Inbox is filed away, and only one already filed is filed again. Nothing was moved.")
         if os.path.islink(src) or not os.path.isfile(src):
             raise ArepoError(f"{doc_id}'s file isn't there ({_rel(root, src)}): the record says it sits there. Nothing was moved.")
         sha = sha256_file(src)
@@ -240,23 +255,34 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         folder = os.path.join(root, FILED, KINDS[k])
         confined(con, os.path.join(folder, "x"))
         dest = os.path.join(folder, f"{day} {t} ({doc_id}){os.path.splitext(src)[1]}")
+        if again and os.path.realpath(dest) == os.path.realpath(src):
+            raise ArepoError(f"{doc_id} is already filed as {_rel(root, dest)}. Nothing was moved.")
         if os.path.lexists(dest):
             raise ArepoError(f"There's already a file at {_rel(root, dest)}; nothing is ever written over. Nothing was moved.")
         stem = os.path.splitext(os.path.basename(dest))[0]
         filed_already, used, plan, missing = moves(con), {os.path.basename(dest)}, [], []
         a_original = (_arrival(con, doc_id) or {}).get("original")
-        for rel, want_c, role in _companions(con, root, d):
+        old_stem = os.path.splitext(os.path.basename(src))[0]
+        goes_with = ([(rel, sha_c, "filed") for rel, sha_c in _filed_with(con, root, doc_id, _rel(root, src))] if again
+                     else _companions(con, root, d))
+        for rel, want_c, role in goes_with:
             p = os.path.join(root, *rel.split("/"))
-            if (rel, want_c) in filed_already or not os.path.lexists(p):
+            if role == "filed" and not os.path.lexists(p):
+                raise ArepoError(f"{rel}, filed with {doc_id}, isn't where the log put it. Nothing was moved; put it back first.")
+            if role != "filed" and ((rel, want_c) in filed_already or not os.path.lexists(p)):
                 missing.append(rel)
                 continue
             if os.path.islink(p) or not os.path.isfile(p):
                 raise ArepoError(f"{rel}, which goes with {doc_id}, isn't a plain file. Nothing was moved.")
             got = sha256_file(p)
             if want_c and got != want_c:
-                raise ArepoError(f"{rel}, which goes with {doc_id}, has changed since it arrived (its fingerprint differs). "
-                                 "Nothing was moved; put the original back first.")
-            to = os.path.join(folder, _companion_name(stem, rel, role, a_original, used))
+                raise ArepoError(f"{rel}, which goes with {doc_id}, has changed since it {'was filed' if again else 'arrived'} (its "
+                                 "fingerprint differs). Nothing was moved; put the original back first.")
+            own = posixpath.basename(rel)
+            name = (stem + own[len(old_stem):] if role == "filed" and own.startswith(old_stem) and own[len(old_stem):] else
+                    _companion_name(stem, rel, "beside" if role == "filed" else role, a_original, used))
+            used.add(name)
+            to = os.path.join(folder, name)
             if os.path.lexists(to):
                 raise ArepoError(f"There's already a file at {_rel(root, to)}; nothing is ever written over. Nothing was moved.")
             plan.append((p, to, got))

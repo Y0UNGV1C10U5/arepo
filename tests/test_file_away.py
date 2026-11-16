@@ -405,3 +405,61 @@ def test_the_plug_and_the_command_line_file_at_intake(case, capsys):
     out = capsys.readouterr().out
     assert f"FILED: Inbox/scan0004.pdf → Filed/Evidence/2026-10-02 Receipt ({doc2}).pdf" in out
     assert run_check(connect(db))[1] == 0
+
+
+# ------------------------------------------------------------------------- filed again when it's corrected
+def _recording(lanes_db, monkeypatch):
+    """A made-up recording and its transcript, put in the tray as one document; returns (con, folder, doc)."""
+    from arepo import arrivals
+    folder = os.path.dirname(lanes_db)
+    os.makedirs(os.path.join(folder, "Inbox"), exist_ok=True)
+    with open(os.path.join(folder, "Inbox", "call.m4a"), "wb") as f:
+        f.write(b"\x00\x00\x00\x20ftypM4A made up")
+    with open(os.path.join(folder, "Inbox", "call.txt"), "w", encoding="utf-8") as f:
+        f.write("Speaker 1: Nothing here is real.\n")
+    page = _pdf(os.path.join(str(folder), "..", "made.pdf"), lines=("TRANSCRIPT OF A MADE-UP CALL", "Speaker 1: Nothing here is real."))
+    monkeypatch.setattr(arrivals, "page_to_pdf", lambda *a: (open(page, "rb").read(), "test converter"))
+    con = connect(lanes_db)
+    res = arrivals.arrive(con, "Inbox/call.m4a", who="Hermes", transcript="Inbox/call.txt", transcribed_by="a made-up program")
+    return con, folder, res["in_tray"][0]["doc_id"]
+
+
+def test_a_filed_document_is_filed_again_when_its_kind_title_or_date_is_corrected(lanes_db, monkeypatch):
+    from arepo.filing import file_away
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc, kind="evidence", title="Call with the office", date="2026-11-01")
+    one = f"Filed/Evidence/2026-11-01 Call with the office ({doc})"
+    two = f"Filed/Letters and email/2026-11-02 Call with the landlord's office ({doc})"
+    r = file_away(con, doc, kind="letters", title="Call with the landlord’s office", date="2026-11-02", who="Hermes")
+    assert (r["from"], r["to"]) == (one + ".pdf", two + ".pdf")
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [(one + ".m4a", two + ".m4a"), (one + " transcript.txt", two + " transcript.txt")]
+    assert _files_in(os.path.join(folder, "Filed", "Evidence")) == []
+    held = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0]
+    assert held == os.path.join(folder, *(two + ".pdf").split("/"))
+    seq, action, obj, detail = _log(con)
+    assert action == "file-away" and json.loads(detail)["from"] == one + ".pdf"
+    assert run_check(con)[1] == 0
+    three = f"Filed/Letters and email/2026-11-03 Call with the landlord's office ({doc})"
+    r = file_away(con, doc, kind="letters", title="Call with the landlord's office", date="2026-11-03", who="Hermes")   # renamed in place
+    assert r["to"] == three + ".pdf" and [c["to"] for c in r["companions"]] == [three + ".m4a", three + " transcript.txt"]
+    n = con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    with pytest.raises(ArepoError, match="already filed as"):
+        file_away(con, doc, kind="letters", title="Call with the landlord's office", date="2026-11-03", who="Hermes")
+    t = os.path.join(folder, *(three + " transcript.txt").split("/"))
+    with open(t, "a", encoding="utf-8") as f:
+        f.write("added later\n")
+    with pytest.raises(ArepoError, match="transcript.txt.*changed"):        # the same checks for what goes with it
+        file_away(con, doc, kind="other", title="Call", who="Hermes")
+    assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n and os.path.exists(os.path.join(folder, *(three + ".pdf").split("/")))
+    with open(t, "rb+") as f:
+        f.truncate(os.path.getsize(t) - len("added later\n"))
+    main = os.path.join(folder, *(three + ".pdf").split("/"))
+    with open(main, "ab") as f:
+        f.write(b"\n% changed")
+    with pytest.raises(ArepoError, match="fingerprint"):
+        file_away(con, doc, kind="other", title="Call", who="Hermes")
+    with open(main, "rb+") as f:
+        f.truncate(os.path.getsize(main) - len(b"\n% changed"))
+    assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text
