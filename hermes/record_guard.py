@@ -306,6 +306,27 @@ def _strip_prefixes(words: list[str]) -> list[str]:
     return words[i:]
 
 
+# What can follow '>&' and name a file descriptor, not a file: '>&2' and '2>&1' copy one, '>&-' closes one, '>&2-' moves one.
+FD_WORD = re.compile(r"\d+-?|-")
+
+
+def _dup_redirects(words: list[str]) -> list[str]:
+    """The words with each '>&' read as the shell reads it. '>& FILE' (or '1>& FILE') sends output and errors into FILE,
+    as '&> FILE' does, so it's written that way. '>&' with a file descriptor writes no file, so it goes, with its
+    descriptor: neither is the command's own word. Bash refuses '2>&FILE', but the guard can't tell it from
+    'echo 2 >&FILE', which does write FILE, so it counts both."""
+    out, i = [], 0
+    while i < len(words):
+        if words[i] == ">&" and i + 1 < len(words):
+            if not FD_WORD.fullmatch(words[i + 1]):
+                out += ["&>", words[i + 1]]
+            i += 2
+        else:
+            out.append(words[i])
+            i += 1
+    return out
+
+
 class Shell:
     """Reads shell text the way the guard needs: who's being run, on what, from which folder."""
 
@@ -348,7 +369,7 @@ class Shell:
             self._coarse(flat)
             return
         for words in segs:
-            self._one(words, flat, depth)
+            self._one(_dup_redirects(words), flat, depth)
 
     def _coarse(self, flat: str) -> None:
         if re.search(r"\barepo\b", flat) and any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS):

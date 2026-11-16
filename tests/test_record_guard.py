@@ -191,6 +191,49 @@ def test_nothing_in_the_case_folder_is_deleted_moved_or_overwritten(world):
     assert action(ask("execute_code", {"code": f"t = open({str(case / 'letter.pdf')!r}, 'rb').read().replace(b'a', b'b')"})) == "go"
 
 
+def test_a_redirect_written_as_greater_than_ampersand_is_a_write(world):
+    """'>& FILE', '>&FILE' and '1>&FILE' send a command's output and errors into FILE, as '&> FILE' and '&>> FILE' do, so
+    each is judged as a write: over a case file or the rules it's refused, under a name the guard can't read it asks, and a
+    new file goes ahead. '>&2', '2>&1', '1>&2', '>&-' and '>&2-' only copy, close or move an output and write no file: they
+    change nothing about how a command is judged, even beside files named 1, 2 and - (made-up folders only)."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    letter, out = case / "letter.pdf", case / "Outputs"
+    answers = []
+    # A command with one of them added is judged as it is without it.
+    for cmd in (f'cp /tmp/x.pdf "{letter}"', f'mv "{letter}" /tmp/', f'rm "{letter}"', f'cp /tmp/x.pdf "{out}/fresh.pdf"',
+                f'mv /tmp/x.pdf "{out}/fresh.pdf"'):
+        want = action(ask("terminal", {"command": cmd}, session="plain"))
+        answers += [(f"{cmd} {fd}", want, action(ask("terminal", {"command": f"{cmd} {fd}"}, session="plain")))
+                    for fd in (">&2", ">&-", ">&2-")]
+    for name in ("1", "2", "-", "2-"):            # files named like the descriptors: reading one as a file would show
+        (out / name).write_text("made up", encoding="utf-8")
+    here = {"workdir": str(out)}
+    writes = [({"command": f'echo x >& "{letter}"'}, "block"),
+              ({"command": f'echo x >&"{letter}"'}, "block"),
+              ({"command": f'echo x>&"{letter}"'}, "block"),
+              ({"command": f'echo x 1>&"{letter}"'}, "block"),
+              ({"command": f'echo x 1>& "{letter}"'}, "block"),
+              ({"command": f'echo x &>> "{letter}"'}, "block"),
+              ({"command": f'echo 2 >& "{letter}"'}, "block"),        # the 2 is echo's word here, and the file is written
+              ({"command": f"cd '{case}' && echo x >& letter.pdf"}, "block"),
+              ({"command": "echo x >&../letter.pdf", **here}, "block"),
+              ({"command": f"bash -c \"echo x >& '{letter}'\""}, "block"),
+              ({"command": f"eval 'echo x >&\"{letter}\"'"}, "block"),
+              ({"command": f'ls >& "{profile}/SOUL.md"'}, "block"),      # the rules
+              ({"command": f'echo x >& "{out}/$name.txt"'}, "approve"),  # a name the guard can't read, as with '>'
+              ({"command": f'echo x > "{out}/$name.txt"'}, "approve"),
+              ({"command": f'echo x >& "{out}/new log.txt"'}, "go")]    # a new file
+    harmless = []
+    for fd in (">&2", "2>&1", "1>&2", ">&-", ">&2-", ">& 2", '>&"2"'):
+        harmless += [({"command": f'ls "{case}" {fd}'}, "go"),           # the folder the guard can't see may be Outputs
+                     ({"command": f"ls {fd}", **here}, "go"),
+                     ({"command": f"echo x {fd}", **here}, "go")]
+    answers += [(args["command"] + (" (in Outputs)" if "workdir" in args else ""), want,
+                 action(ask("terminal", args, session=f"s{n}"))) for n, (args, want) in enumerate(writes + harmless)]
+    wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
+    assert not wrong, f"{len(wrong)} of {len(answers)} judged wrong:\n" + "\n".join(wrong)
+
+
 def test_the_working_folder_is_remembered_between_commands(world):
     ask, case = world["ask"], world["case"]
     assert action(ask("terminal", {"command": f'cd "{case}" && ls'}, session="s9")) == "go"
