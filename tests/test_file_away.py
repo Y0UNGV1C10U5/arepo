@@ -339,3 +339,69 @@ def test_a_recording_goes_with_its_transcript(lanes_db, monkeypatch):
     stem = f"Filed/Evidence/2026-11-01 Call with the office ({doc})"
     assert [(c["from"], c["to"]) for c in r["companions"]] == [("Inbox/call.m4a", stem + ".m4a"), ("Inbox/call.txt", stem + " transcript.txt")]
     assert _files_in(os.path.join(folder, "Inbox")) == [] and run_check(con)[1] == 0
+
+
+# ------------------------------------------------------------------------------- filed at intake (Andy's steer)
+def test_intake_done_files_the_document_in_the_same_step(case):
+    con, folder, doc = case
+    done = _take_in(con, doc, kind="court", title="Order after hearing", date="2026-11-04")
+    to = f"Filed/Court/2026-11-04 Order after hearing ({doc}).pdf"
+    assert any(line.startswith("INTAKE COMPLETE: unnamed.pdf") for line in done["lines"])
+    assert done["filed"]["to"] == to and done["filing"] == f"FILED: Inbox/unnamed.pdf → {to}"
+    assert done["lines"][-1].startswith("INTAKE COMPLETE")                 # the module's last check line, as before
+    assert not os.path.exists(os.path.join(folder, "Inbox", "unnamed.pdf")) and os.path.exists(os.path.join(folder, *to.split("/")))
+    actions = [r[0] for r in con.execute("SELECT action FROM audit ORDER BY seq DESC LIMIT 2")]
+    assert actions == ["file-away", "intake-complete"]
+    assert con.execute("SELECT status FROM intakes WHERE doc_id = ?", (doc,)).fetchone()[0] == "complete"
+    assert run_check(con)[1] == 0
+
+
+def test_if_it_cant_be_filed_intake_still_completes_and_says_why(case, lanes_db):
+    con, folder, doc = case
+    blocker = os.path.join(folder, "Filed", "Court", f"2026-11-04 Order after hearing ({doc}).pdf")
+    os.makedirs(os.path.dirname(blocker))
+    with open(blocker, "wb") as f:
+        f.write(b"in the way")
+    done = _take_in(con, doc, kind="court", title="Order after hearing", date="2026-11-04")
+    assert done["filed"] is None and "already a file" in done["not_filed"] and "stays in the Inbox" in done["not_filed"]
+    assert done["filing"].startswith("NOT FILED: ") and done["lines"][-1].startswith("INTAKE COMPLETE")
+    assert con.execute("SELECT status FROM intakes WHERE doc_id = ?", (doc,)).fetchone()[0] == "complete"
+    assert con.execute("SELECT status FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == "in record"
+    assert os.path.exists(os.path.join(folder, "Inbox", "unnamed.pdf")) and open(blocker, "rb").read() == b"in the way"
+    assert run_check(con)[1] == 0
+    other = _pdf(os.path.join(folder, "Inbox", "scan0002.pdf"), lines=("A SECOND MADE-UP PAGE",))
+    doc2 = ik.add_document(con, other, who="Hermes")["doc_id"]
+    done = _take_in(con, doc2)                                             # no kind or title: taken in, left in the Inbox
+    assert done["filed"] is None and "file_away" in done["not_filed"] and os.path.exists(other)
+    doc3 = ik.add_document(con, _pdf(os.path.join(folder, "Inbox", "scan0003.pdf"), lines=("A THIRD MADE-UP PAGE",)), who="Hermes")["doc_id"]
+    done = _take_in(con, doc3, kind="letter to the editor", title="x")
+    assert done["filed"] is None and "kind is one of" in done["not_filed"]
+    assert run_check(con)[1] == 0
+
+
+def test_the_plug_and_the_command_line_file_at_intake(case, capsys):
+    import asyncio as _asyncio
+    from arepo.cli import main
+    from arepo.plug import build_server
+    con, folder, doc = case
+    db = con.execute("PRAGMA database_list").fetchone()[2]
+    other = _pdf(os.path.join(folder, "Inbox", "scan0004.pdf"), lines=("ANOTHER MADE-UP PAGE",))
+    doc2 = ik.add_document(con, other, who="Hermes")["doc_id"]
+    for d in (doc, doc2):
+        stamps = ik.start(con, d, who="Hermes")["stamps"]
+        for s in stamps:
+            ik.render(con, s, who="Hermes")
+            ik.look(con, s, who="Hermes", page_type="native_text", marks=["none"], contested=False, note="A typed page.")
+            ik.extract(con, s, who="Hermes")
+            ik.page_done(con, s, who="Hermes", disagreement="none", flags=[])
+    con.close()
+    srv = build_server(db)
+    assert "file_away" in srv.instructions and "kind" in srv.instructions
+    schema = {t.name: t.input_schema for t in _asyncio.run(srv.list_tools())}["intake_done"]
+    assert {"doc_id", "filed_by", "kind", "title"} <= set(schema["required"]) and "date" in schema["properties"]
+    res = _call(srv, "intake_done", doc_id=doc, kind="court", title="Minute order", date="2026-11-05", filed_by="Hermes")
+    assert res["result"]["filed"]["to"] == f"Filed/Court/2026-11-05 Minute order ({doc}).pdf"
+    assert main(["intake-done", doc2, "--kind", "evidence", "--title", "Receipt", "--date", "2026-10-02", "--who", "Hermes", "--db", db]) == 0
+    out = capsys.readouterr().out
+    assert f"FILED: Inbox/scan0004.pdf → Filed/Evidence/2026-10-02 Receipt ({doc2}).pdf" in out
+    assert run_check(connect(db))[1] == 0

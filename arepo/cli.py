@@ -662,8 +662,8 @@ def cmd_mark_compare(a):
 
 def cmd_intake_done(a):
     from .intake import finish
-    res = finish(connect(a.db), a.doc_id, who=a.who)
-    for line in res["lines"]:
+    res = finish(connect(a.db), a.doc_id, who=a.who, kind=a.kind, title=a.title, date=a.date)
+    for line in res["lines"] + [res["filing"]]:
         print(line)
     for m in res["bears_on"]["matches"]:
         print(f"  may bear on {m['open_item']} ({m['is']}): {m['why']}")
@@ -1152,9 +1152,13 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_mark_compare)
 
-    s = sub.add_parser("intake-done", help="Finish taking in a document once every page is done: it joins the record, and what it may bear on is listed.")
+    s = sub.add_parser("intake-done", help="Finish taking in a document once every page is done: it joins the record, and what it may bear on is listed. "
+                                           "With --kind and --title it is filed out of the Inbox in the same step (see file-away).")
     _db_arg(s)
     s.add_argument("doc_id")
+    s.add_argument("--kind", default=None, help="court, letters, evidence or other: where it is filed.")
+    s.add_argument("--title", default=None, help="A plain title for the file name.")
+    s.add_argument("--date", default=None, help="The document's own date, YYYY-MM-DD (leave out to use the day it was added).")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_intake_done)
 

@@ -764,9 +764,12 @@ def checks(con, doc_id: str) -> dict:
             "counts": {"order": order, "marks_unresolved": marks, "flags": flags, "unbanked": unbanked}}
 
 
-def finish(con, doc_id: str, *, who: str) -> dict:
+def finish(con, doc_id: str, *, who: str, kind: str = None, title: str = None, date: str = None) -> dict:
     """Completion: every page looked at before its text was read, every contested mark resolved, every page's comparison
-    written, every page banked. Then the document joins the record, and what it may bear on is listed."""
+    written, every page banked. Then the document joins the record, and what it may bear on is listed. With a kind and a
+    title (and its own date, if it has one) it is also filed out of the Inbox in the same step (Andy, 17 November 2026:
+    a document out of the Inbox has been processed). If it can't be filed, intake still completes and says why the file
+    stayed in the Inbox."""
     who = _who(who, "finishing the intake")
     d = _doc(con, doc_id)
     it = _intake(con, d["doc_id"])
@@ -813,7 +816,22 @@ def finish(con, doc_id: str, *, who: str) -> dict:
     from .review import bears_on_document
     bears = bears_on_document(con, d["doc_id"])
     stamps = [p["stamp"] for p in pages]
-    return {"doc_id": d["doc_id"], "lines": [c["mark"], c["flags"], c["bank"], line], "stamps": stamps, "bears_on": bears,
+    lines = [c["mark"], c["flags"], c["bank"], line]
+    filed, not_filed = None, None
+    if not (kind or title):
+        not_filed = "No kind and title were given, so it stays in the Inbox: file it with file_away."
+    else:
+        from .filing import file_away
+        try:
+            filed = file_away(con, d["doc_id"], kind=kind, title=title, date=date, who=who)
+        except Exception as e:          # intake is complete whatever happens here; the filing waits
+            if con.in_transaction:
+                con.rollback()
+            why = str(e) if isinstance(e, ArepoError) else f"Filing it failed ({type(e).__name__}: {e})."
+            not_filed = f"{why} It stays in the Inbox: file it with file_away once that's sorted."
+    filing = f"FILED: {filed['from']} → {filed['to']}" if filed else f"NOT FILED: {not_filed}"
+    return {"doc_id": d["doc_id"], "lines": lines, "filing": filing, "stamps": stamps, "bears_on": bears, "filed": filed,
+            "not_filed": not_filed,
             "next": ("The document is in the record. Now, as analysis: open its pages, tell the person in a few lines what it is and what it "
                      "may bear on (the list here), and propose any facts it supports (propose_fact, citing its stamps) for their tick. "
                      "An evidence-wanted item it settles: mark it held, settled by its stamp.")}
