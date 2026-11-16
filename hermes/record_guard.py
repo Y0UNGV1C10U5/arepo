@@ -61,7 +61,7 @@ HERE = Path(__file__).resolve().parent
 TICKS = frozenset({
     "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
-    "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
+    "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
@@ -800,8 +800,10 @@ _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 
 # Andy's rules, 11 November 2026: nothing leaves his sight without his yes, and nothing is recorded as his without it.
 # These commands are the only way something is taken out of play, or recorded as his (Arepo's plug refuses both), so
-# their card says so.
-OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "answer"})
+# their card says so. Taking a thing off a front is his too (take-off; and draft-edit or draft-file moving a draft to
+# another front).
+OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
+                         "draft-edit", "draft-file", "answer"})
 AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-file",
                       "draft-edit", "drafts-seed", "answer"})
 

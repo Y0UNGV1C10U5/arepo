@@ -431,6 +431,13 @@ def cmd_hang(a):
     return 0
 
 
+def cmd_take_off(a):
+    from .fronts import take_off_front
+    con = connect(a.db)
+    print(take_off_front(con, a.front_id, a.ids, who=a.who, why=a.why, ticked=True)["message"])
+    return 0
+
+
 def cmd_evidence(a):
     from .evidence import list_evidence
     con = connect(a.db)
@@ -1057,6 +1064,15 @@ def main(argv=None):
     s.add_argument("ids", nargs="+")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_hang)
+
+    s = sub.add_parser("take-off", help="Take things off a front, on Andy's yes only: each is recorded as its own change, with who and why, "
+                                        "and the link it hung by is kept. Hanging one back on ('arepo hang') needs no yes.")
+    _db_arg(s)
+    s.add_argument("front_id")
+    s.add_argument("ids", nargs="+", help="Notes, evidence-wanted items, drafts, rulings or decisions owed on it, or things it rests on.")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True, help="A few words on why it comes off; kept with the change.")
+    s.set_defaults(fn=cmd_take_off)
 
     from .evidence import STATES as EV_STATES
     s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")

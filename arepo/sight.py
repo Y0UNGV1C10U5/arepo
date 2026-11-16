@@ -4,8 +4,9 @@ In his words: "unfilled means gone ... anything that is never mentioned again th
 gone". So nothing done through the plug can take an item out of play: marking a note parked, a dead end, done, in the record or
 merged; marking evidence held; changing a front's aim or state; superseding a ruling; dropping a decision. Each of those runs
 only from the command line (arepo note-edit, note-merge, evidence-edit, front-edit, ruling-edit, decision-edit), which the record
-guard puts to Andy before it runs, and only after the AI has shown him the item in full. Bringing something back into play is
-never held up.
+guard puts to Andy before it runs, and only after the AI has shown him the item in full. Taking anything off a front is the same
+(arepo take-off, or draft-edit to move a draft to another front): recorded as its own change, the link kept. Bringing something
+back into play is never held up.
 
 The second rule, his yes the same day: nothing is recorded as his without his yes. His reading of a contested mark, his
 decision between two readings, a ruling in force (its words, when and where he made it), his answer to a decision owed, and a

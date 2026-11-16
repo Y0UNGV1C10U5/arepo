@@ -86,6 +86,14 @@ def _his_yes(draft_id: str, old_status: str, status, new_file, command: str) -> 
     sight.not_his_yet(clause, draft_id, command)
 
 
+def _off_its_front(draft_id: str, old_front, new_front, command: str) -> None:
+    """Refuse moving a draft to another front unless Andy said yes (the caller checks ticked): a draft has one front, so the
+    move takes it off the one it's on, and nothing leaves his sight without his yes (sight.RULE). A draft on no front goes on
+    one freely."""
+    if old_front and new_front and new_front != old_front:
+        sight.refuse(f"Moving it to {new_front}", draft_id, command, f"takes {draft_id} off {old_front}")
+
+
 def _front(con, front_id):
     if not front_id:
         return None
@@ -286,7 +294,7 @@ def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, wh
                    _copies: list = None, ticked: bool = False) -> dict:
     """Record a new version of a draft as a new file and make it the one the draft's status is about, with any change of
     status, kind, front or title in the same new version of the draft. On a paper marked sent, served or filed, or one
-    being marked so, that records what Andy did, so it needs his yes (ticked)."""
+    being marked so, that records what Andy did, so it needs his yes (ticked); so does moving the draft to another front."""
     who, why = lanes.who_why(who, why, "recording the file")
     status = status.strip().lower() if status else None
     kind = kind.strip().lower() if kind else None
@@ -295,11 +303,13 @@ def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, wh
     begin_write(con)
     try:
         d = lanes.must_get(con, DRAFT, draft_id, LOOKS_LIKE)
-        if not ticked:
-            _his_yes(draft_id, d["status"], status, "new", f"arepo draft-file {draft_id}" + _flags(
-                con, file_path=file_path, label=label, status=status, kind=kind, front_id=front_id, title=title, note=note)
-                     + f" --who \"Andy\" --why {sight.quoted(why)}")
         fid = _front(con, clean(front_id))
+        if not ticked:
+            command = (f"arepo draft-file {draft_id}" + _flags(con, file_path=file_path, label=label, status=status, kind=kind,
+                                                               front_id=front_id, title=title, note=note)
+                       + f" --who \"Andy\" --why {sight.quoted(why)}")
+            _his_yes(draft_id, d["status"], status, "new", command)
+            _off_its_front(draft_id, d["front_id"], fid, command)
         file_no, path = _record_file(con, draft_id, d["title"], file_path, who, label, note, allow_outside, copies)
         lanes.update(con, DRAFT, draft_id, {"current_file": file_no, "status": status, "kind": kind, "front_id": fid,
                                             "title": clean(title)}, who=who, why=why)
@@ -322,7 +332,7 @@ def update_draft(con: sqlite3.Connection, draft_id: str, *, who: str, why: str, 
                  current_file=None, commit: bool = True, ticked: bool = False) -> dict:
     """Change a draft by adding a version: its status (with the date in the reason), kind, front, title, or which file it's about.
     Marking it sent, served or filed, taking that off, or changing which file such a paper is about records what Andy did, so
-    those need his yes (ticked)."""
+    those need his yes (ticked); so does moving it to another front, which takes it off the one it's on."""
     who, why = lanes.who_why(who, why, "changing the draft")
     kind = kind.strip().lower() if kind else None
     status = status.strip().lower() if status else None
@@ -333,12 +343,14 @@ def update_draft(con: sqlite3.Connection, draft_id: str, *, who: str, why: str, 
         if current_file is not None and not con.execute("SELECT 1 FROM draft_files WHERE draft_id = ? AND file_no = ?",
                                                         (draft_id, int(current_file))).fetchone():
             raise ArepoError(f"{draft_id} has no file {current_file}.")
+        fid = _front(con, clean(front_id))
         if not ticked:
             moved = int(current_file) if current_file is not None and int(current_file) != d["current_file"] else None
-            _his_yes(draft_id, d["status"], status, moved, f"arepo draft-edit {draft_id}" + _flags(
-                con, status=status, file_no=current_file, kind=kind, front_id=front_id, title=title)
-                     + f" --who \"Andy\" --why {sight.quoted(why)}")
-        changes = {"title": clean(title), "kind": kind, "status": status, "front_id": _front(con, clean(front_id)),
+            command = (f"arepo draft-edit {draft_id}" + _flags(con, status=status, file_no=current_file, kind=kind, front_id=front_id, title=title)
+                       + f" --who \"Andy\" --why {sight.quoted(why)}")
+            _his_yes(draft_id, d["status"], status, moved, command)
+            _off_its_front(draft_id, d["front_id"], fid, command)
+        changes = {"title": clean(title), "kind": kind, "status": status, "front_id": fid,
                    "current_file": int(current_file) if current_file is not None else None}
         version = lanes.update(con, DRAFT, draft_id, changes, who=who, why=why)
         if not version:

@@ -30,6 +30,7 @@ If Andy falls off, the whole thing falls off. Everything Arepo shows a person, a
 - **Live**: a note that's open or being worked on. Parked, dead-end, done and merged notes are kept and searchable, but out of the live view.
 - **Merged**: a duplicate note folded into the note it repeats. It's kept, never deleted.
 - **Front**: one line of strategy, like FR2: its aim, where it stands now, what would win or lose it, and whether it's active, paused, won, lost or dropped. Theories, leads, next steps, evidence and drafts hang off it.
+- **Taking off**: taking something off a front, only on your yes. It's kept, and the front's page says when it came off, on whose word and why. Hanging it back on needs no yes.
 - **Top of the lane**: what applies to every front: the ground rules, the orientation, carried lists.
 - **Evidence wanted**: the list of evidence still to come into the record, like L22. Each item is held, not held or asked for, and names the document that settles it once it arrives.
 - **Not sorted**: carried over from the old record, where its own words didn't say plainly what it is. It waits for a person, rather than being guessed.
