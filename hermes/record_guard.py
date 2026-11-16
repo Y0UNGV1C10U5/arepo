@@ -237,10 +237,11 @@ def _flatten_home(text: str, home: str) -> str:
 # ---------------------------------------------------------------- shell commands
 
 def _segments(text: str) -> list[list[str]] | None:
-    """Split shell text into simple commands (lists of words). None if it can't be split."""
+    """Split shell text into simple commands (lists of words). None if it can't be split. A '>' the shell reads as
+    plain text is still PLAIN_GT in the words (see _hide_plain_gt); Shell._one puts it back once it has found the redirects."""
     out: list[list[str]] = []
     for line in text.splitlines() or [text]:
-        lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+        lex = shlex.shlex(_hide_plain_gt(line), posix=True, punctuation_chars=";&|()<>")
         lex.whitespace_split = True
         lex.commenters = ""
         try:
@@ -258,6 +259,34 @@ def _segments(text: str) -> list[list[str]] | None:
         if cur:
             out.append(cur)
     return out
+
+
+# Stands in for a '>' the shell reads as plain text while a line is split into words: the splitting drops the quotes, and
+# a bare '>' left behind would read as a redirect (R12: grep '>' FILE was refused as a write to FILE).
+PLAIN_GT = "\ue000"
+
+
+def _hide_plain_gt(line: str) -> str:
+    """The line with each '>' in quotes, or after a backslash, swapped for PLAIN_GT. Read as shlex reads it: nothing is
+    escaped inside single quotes; a backslash keeps the next character plain everywhere else."""
+    out, quote, i = [], None, 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and quote != "'" and i + 1 < len(line):
+            out += [c, PLAIN_GT if line[i + 1] == ">" else line[i + 1]]
+            i += 2
+            continue
+        if quote is None and c in "'\"":
+            quote = c
+        elif c == quote:
+            quote = None
+        out.append(PLAIN_GT if c == ">" and quote else c)
+        i += 1
+    return "".join(out)
+
+
+def _plain(word: str) -> str:
+    return word.replace(PLAIN_GT, ">")
 
 
 def _strip_prefixes(words: list[str]) -> list[str]:
@@ -330,11 +359,12 @@ class Shell:
             self.blocks.append(_KEEP)
 
     def _one(self, words: list[str], flat: str, depth: int) -> None:
-        # Redirections write to the word after them, whatever the command is.
+        # Redirections write to the word after them, whatever the command is. A '>' in quotes is still PLAIN_GT here,
+        # so it isn't one; then every word is put back as the shell reads it.
         for i, w in enumerate(words[:-1]):
             if w in REDIRECTS or w.endswith(">") and set(w) <= set("&>|0123456789"):
-                self._overwrite(words[i + 1], "a redirect")
-        words = [w for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
+                self._overwrite(_plain(words[i + 1]), "a redirect")
+        words = [_plain(w) for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
         words = _strip_prefixes(words)
         if not words:
             return

@@ -723,3 +723,42 @@ def test_a_listing_of_the_rules_folder_is_not_a_change_to_the_rules(world):
                 f"sed -i s/x/y/ '{ref}/notes.md'", f"touch '{ref}/new.md'", f"mkdir '{profile}/skills/new-skill'",
                 f"cd '{ref}' && echo x >> notes.md", f"echo x | tee '{profile}/SOUL.md'"):
         assert action(ask("terminal", {"command": cmd})) == "block", cmd
+
+
+def test_a_greater_than_sign_in_quotes_is_not_a_write(world):
+    """R12: a '>' with a protected file named after it was read as a write, even where the shell takes the '>' as plain
+    text: in quotes, or after a backslash. grep '>' FILE only reads FILE. A redirect the shell acts on is still refused,
+    in the same command or inside another shell's words."""
+    ask, case, profile = world["ask"], world["case"], world["profile"]
+    (profile / "reference").mkdir(exist_ok=True)
+    notes = profile / "reference" / "notes.md"
+    notes.write_text("a > b", encoding="utf-8")
+    letter = case / "letter.pdf"
+    odd = case / "a>b.txt"                       # a file whose own name has a '>' in it
+    odd.write_text("made up", encoding="utf-8")
+    here = {"workdir": str(case)}
+    reads = [({"command": f"grep -c '>' '{notes}'"}, "go"),
+             ({"command": f'grep -n ">" "{letter}"'}, "go"),
+             ({"command": f"grep -c \\> '{letter}'"}, "go"),
+             ({"command": f"grep -c '>>' '{notes}'"}, "go"),
+             ({"command": "grep -c '>' letter.pdf", **here}, "go"),
+             ({"command": f"cd '{case}' && grep -c '>' letter.pdf"}, "go"),
+             ({"command": "awk -F '>' '{print $1}' letter.pdf", **here}, "go"),
+             ({"command": f"grep -c '>' '{notes}' > /tmp/count.txt"}, "go")]
+    writes = [({"command": f"grep '>' /tmp/a > '{notes}'"}, "block"),
+              ({"command": f"echo '>' >> '{notes}'"}, "block"),
+              ({"command": f"echo x 2>'{letter}'"}, "block"),
+              ({"command": f"echo x &> '{notes}'"}, "block"),
+              ({"command": f"echo x >| '{letter}'"}, "block"),
+              ({"command": f"echo x>'{letter}'"}, "block"),
+              ({"command": f"bash -c \"grep '>' /tmp/a > '{notes}'\""}, "block"),
+              ({"command": f"eval \"echo x > '{letter}'\""}, "block"),
+              ({"command": "echo '>' > letter.pdf", **here}, "block"),
+              ({"command": f"echo x > '{odd}'"}, "block"),
+              ({"command": f"cp /tmp/x '{odd}'"}, "block"),
+              ({"command": f"rm '>' '{letter}'"}, "block"),
+              ({"command": f"rm -r '>' '{case}/Outputs'"}, "block"),
+              ({"command": f"mv '>' '{case}/Outputs' /tmp/"}, "block")]
+    answers = [(args["command"], want, action(ask("terminal", args))) for args, want in reads + writes]
+    wrong = [f"{got} (wanted {want}): {cmd}" for cmd, want, got in answers if got != want]
+    assert not wrong, f"{len(wrong)} of {len(answers)} judged wrong:\n" + "\n".join(wrong)
