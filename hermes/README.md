@@ -128,6 +128,7 @@ Any backup can be proved again at any time, without changing anything: `arepo ve
 `AREPO_DB` or `--db`). Each proves out when its bytes match its fingerprint file, it opens whole, the record check finds
 nothing to fix in it, and its log is the live record's own beginning (its last entry is in the live log with the same
 fingerprint, so it wasn't rebuilt and didn't come from another record).
-- `cost_watch.py`: one line when the month passes each $50, or one chat passes each $15.
+- `cost_watch.py`: one line when the month passes each $50, or one chat passes each $15. The month counts what was spent
+  in it, so a chat that runs on past the 1st counts what it spent after the watch's last look before the 1st.
 
 The guard treats the profile's `scripts/`, `cron/` and `hooks/` folders as rules: the AI can't change what a job runs.

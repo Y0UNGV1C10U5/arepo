@@ -168,6 +168,56 @@ def test_the_cost_watch_says_each_mark_once(tmp_path):
     assert not any("so far" in line for line in second)                                 # still under $100
 
 
+def _costs(profile, rows):
+    """Made-up chats and running totals in a made-up profile's state.db (a chat already there gets its new total)."""
+    con = sqlite3.connect(profile / "state.db")
+    con.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, started_at REAL, estimated_cost_usd REAL, actual_cost_usd REAL, title TEXT)")
+    con.executemany("INSERT OR REPLACE INTO sessions VALUES (?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_a_chat_that_runs_on_past_the_1st_counts_what_it_spent_in_the_new_month(tmp_path):
+    """R90: the month counted only chats started in it, so a chat that ran on past the 1st dropped out of the new month's
+    total and its $15 alarms. Spend counts in the month it happened."""
+    t = lambda *a: dt.datetime(*a, tzinfo=BNE).timestamp()
+    _costs(tmp_path, [("october1", t(2026, 10, 5, 10, 0), 70.0, None, "Early October"),
+                      ("runs-on1", t(2026, 10, 31, 18, 0), 16.0, None, "Runs on")])
+    october = cost_mod.watch(tmp_path, dt.datetime(2026, 10, 31, 21, 11, tzinfo=BNE))      # the last look before the 1st
+    assert october[0] == "COST: October so far $86.00, past $50 (Hermes's estimate)."
+    assert any("runs-on1" in line and "past $15" in line for line in october)
+    _costs(tmp_path, [("runs-on1", t(2026, 10, 31, 18, 0), 58.0, None, "Runs on"),         # $42 of it spent in November
+                      ("november", t(2026, 11, 2, 9, 0), 10.0, None, None)])
+    november = cost_mod.watch(tmp_path, dt.datetime(2026, 11, 3, 21, 11, tzinfo=BNE))
+    assert november == ["COST: November so far $52.00, past $50 (Hermes's estimate).",
+                        'COST: one chat "Runs on" is at $58.00, past $45 '
+                        "(started Saturday 31 October, 6:00 pm Brisbane; session runs-on1)."]   # no mark said twice
+    assert cost_mod.watch(tmp_path, dt.datetime(2026, 11, 3, 22, 0, tzinfo=BNE)) == []
+
+
+def test_with_no_look_before_the_1st_an_older_chat_counts_from_the_watch_s_first_look(tmp_path):
+    """What an older chat spent before the watch first looked can't be split by month, so none of it is this month's."""
+    t = lambda *a: dt.datetime(*a, tzinfo=BNE).timestamp()
+    _costs(tmp_path, [("october1", t(2026, 10, 31, 22, 0), 80.0, None, "October"),
+                      ("november", t(2026, 11, 2, 9, 0), 48.0, None, None)])
+    first = cost_mod.watch(tmp_path, dt.datetime(2026, 11, 10, 21, 11, tzinfo=BNE))
+    assert first == ["COST: one chat is at $48.00, past $45 (started Monday 2 November, 9:00 am Brisbane; session november)."]
+    _costs(tmp_path, [("october1", t(2026, 10, 31, 22, 0), 85.0, None, "October")])      # $5 more, in November
+    assert cost_mod.watch(tmp_path, dt.datetime(2026, 11, 11, 21, 11, tzinfo=BNE)) == [
+        "COST: November so far $53.00, past $50 (Hermes's estimate).",
+        'COST: one chat "October" is at $85.00, past $75 (started Saturday 31 October, 10:00 pm Brisbane; session october1).']
+
+
+def test_a_look_from_before_last_month_is_not_a_look_before_the_1st(tmp_path):
+    """The watch was off all October: what a September chat spent since September's look may be October's, so it isn't
+    put on November."""
+    t = lambda *a: dt.datetime(*a, tzinfo=BNE).timestamp()
+    _costs(tmp_path, [("long-one", t(2026, 9, 20, 10, 0), 10.0, None, "Long one")])
+    assert cost_mod.watch(tmp_path, dt.datetime(2026, 9, 30, 21, 11, tzinfo=BNE)) == []
+    _costs(tmp_path, [("long-one", t(2026, 9, 20, 10, 0), 70.0, None, "Long one")])
+    assert cost_mod.watch(tmp_path, dt.datetime(2026, 11, 10, 21, 11, tzinfo=BNE)) == []
+
+
 def test_a_missed_clock_stays_in_sight_as_overdue(case):
     """The outside review's C21: a live clock whose day passed with no tick dropped off the list, the alarms and the footer."""
     from arepo.clocks import upcoming
