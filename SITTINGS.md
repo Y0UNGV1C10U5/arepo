@@ -692,3 +692,47 @@ asked about real tick commands from Hermes's own Python; Hermes's own config loa
 - Contradictions: a third side, "the court's papers" (the court's own papers disagreeing: a point to raise with the
   court); the footer counts defects (our own record) and, apart, the contradictions still to sort; the register lists
   those, theirs and the court's apart. 254 pass on Sonic; live at 20:34 (setup log 281).
+
+**Sitting 15: Hermes takes over; the stray box's cause, the job scripts, the shared memory** (16 November 2026, Hermes
+in the main profile, under Claude's baton brief of that date)
+- The hand-over checks:
+  - the kit is whole (108 files);
+  - this working copy is at b448f22, clean;
+  - 254 pass in a test environment in the project's Temp folder;
+  - the record check is clean, with the same fingerprint as log entry 350;
+  - the live install was the same before and after the check.
+
+  The register is now REGISTER.md in the project folder (rows to R92).
+- A third stray box was stopped and kept on Andy's yes (setup log 369). It was labelled for the default profile and had
+  the case folder open read-write.
+  - The cause, proved on made-up folders with Hermes's own code: the WebUI writes each chat's terminal settings into one
+    environment its whole program shares. So when two profiles' chats overlap, the chat started last decides both
+    chats' box.
+  - Hermes's per-profile fence (tools/terminal_scope.py) would stop it, but the WebUI doesn't call it.
+  - Hermes's own clean-up most likely removed the earlier stopped boxes.
+  - Until it's fixed, no Hillside chat runs while another profile's chat is replying (R87).
+- The three no-AI job scripts were reviewed, reading only (R50).
+  - None uses AI, network or mail. They run outside the box.
+  - Hillside's clock-alarms file is behind hermes/jobs/clock_alarms.py: it has no overdue alarms and the older record
+    lookup. The job tests fail 1 of 7 on it (R89).
+  - The cost report differs only in its description.
+  - Nothing was switched on.
+- The main profile's memory.
+  - mem0 replaced Hindsight on purpose (Andy).
+  - Every main-profile chat, this build's included, sends its turns to mem0 and pulls memories back in.
+  - 61 memories touch Hillside. Andy chose to remove them all and to test a rule that keeps new ones out; both are
+    handed to a CAP EX chat (R91).
+  - A builder profile with no mem0 is proposed to Claude (R92).
+- No code changed in this sitting.
+- What Andy must decide or do:
+  - the smoke test (R6);
+  - start the CAP EX chat;
+  - carry the questions to Claude (Outputs/2026-11-16_questions-for-claude_v4.md);
+  - then yes or no on the clock-alarms copy and on switching the jobs on.
+- Design choices:
+  - the memory was counted by IDs and numbers only, never its text;
+  - every pack and hand-over is a new version, never written over;
+  - backups of records go into sonic-setup/backups.
+
+  Reads outside the brief's list are set out in the pack.
+- Next: Claude's answers; then R89 and R7 on Andy's word; then the fix for R87.
