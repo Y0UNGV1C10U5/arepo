@@ -589,8 +589,9 @@ _KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your
 # loosely than Hermes reads them (any case, spaces before the stars), so nothing it would act on goes unjudged.
 _V4A_ONE = re.compile(r"(?im)^[ \t]*\*\*\*\s*(Update|Add|Delete)\s+File:\s*(.+)$")
 _V4A_MOVE = re.compile(r"(?im)^[ \t]*\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$")
-_SHORT = ("Give the file tools a full path, starting with /. A short path lands in whatever folder the chat's terminal "
-          "last went to, and the guard can't be sure which folder that is.")
+_SHORT = ("Give the file tools the full path, starting with / (a path starting with ~ means the box's own home, and $HOME "
+          "isn't expanded). A short path lands in whatever folder the chat's terminal last went to, and the guard can't "
+          "be sure which folder that is.")
 
 # The cards. Andy answers them on his own, so each says in whole sentences what the call does and which
 # button fits. A card for anything that changes the record carries one of RECORD_WORDS: with nobody there
@@ -1207,24 +1208,29 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             for m in _V4A_MOVE.finditer(text):
                 reach += [(m.group(1).strip(), "gone"), (m.group(2).strip(), "new")]
         for raw, how in reach:
-            flat = _flatten_home(raw, s.home)
-            if not os.path.isabs(flat):
+            if not raw.startswith("/") or "$" in raw:
                 # A short path lands in the folder the chat's terminal last finished in, in the box, never in Hermes's own
                 # folder on Sonic, and the guard can't be sure which folder that is (a cd in a batch, a subshell, a failed
-                # cd). So it is refused: the full path makes plain where the file goes. Found 16 November 2026 (R94).
-                if s.profile_dir and s.is_control(_real(os.path.join(s.profile_dir, flat))):
-                    blocks.append(_RULES)
-                elif s.found_in_case(flat):
-                    blocks.append(_KEEP)
-                else:
-                    blocks.append(_SHORT)
+                # cd). A path starting with ~ means the box's home, not Sonic's, and the file tools don't expand $HOME at
+                # all. So each is refused: the full path makes plain where the file goes. Found 16 November 2026 (R94).
+                extra = ""
+                if s.found_in_case(raw):
+                    extra = " That name is already a case file; a new file needs a new name."
+                elif s.profile_dir and s.is_control(_real(os.path.join(s.profile_dir, raw))):
+                    extra = " If you meant the profile's own rules, those are Andy's."
+                blocks.append(_SHORT + extra)
                 continue
-            p = _real(flat)
-            if s.is_control(p):
-                blocks.append(_RULES)
-            elif s.in_case(p) and (how != "new" or os.path.lexists(p)):
-                blocks.append(_KEEP)
-        p = _real(_flatten_home(reach[0][0], s.home)) if reach else ""
+            # Deleting or moving acts on the entry itself, never on what a shortcut points to: so its own folder is resolved
+            # and its name kept. What it points to is judged too, which can only add a refusal.
+            seen = [_real(raw)]
+            if how == "gone":
+                seen.append(os.path.join(_real(os.path.dirname(raw.rstrip("/")) or "/"), os.path.basename(raw.rstrip("/"))))
+            for p in seen:
+                if s.is_control(p):
+                    blocks.append(_RULES)
+                elif s.in_case(p) and (how != "new" or os.path.lexists(p)):
+                    blocks.append(_KEEP)
+        p = _real(reach[0][0]) if reach and reach[0][0].startswith("/") else ""
         word = next((w for raw, _ in reach if (w := s.locked_word(os.path.basename(raw.rstrip("/"))))), None)
         if word and not blocks:
             asks.append(_locked(word, "writes"))
@@ -1235,7 +1241,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             asks += found
             if not blocks and not found and state is not None:
                 _remember_scripts(state, session, scripts | {p})           # judged: running it later needs no card
-        elif tool == "patch" and state is not None and (gone := scripts & {_real(_flatten_home(r, s.home)) for r, _ in reach}):
+        elif tool == "patch" and state is not None and (gone := scripts & {_real(r) for r, _ in reach if r.startswith("/")}):
             _remember_scripts(state, session, scripts - gone)              # patched: judged again when it runs
     elif tool in ("read_file", "search_files"):
         target = str(args.get("path") or "")

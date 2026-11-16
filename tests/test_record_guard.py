@@ -223,7 +223,8 @@ def test_a_short_path_in_the_file_tools_is_refused(world):
         for path in ("letter.pdf", "./letter.pdf", "Inbox/../letter.pdf", "Outputs/draft.md", "deep.pdf"):
             a = ask("write_file", {"path": path, "content": "x"}, session=session)
             assert action(a) == "block", (session, path)
-            assert ("new file" if path != "deep.pdf" else "full path") in a["message"], (session, path)
+            assert "full path" in a["message"], (session, path)
+            assert ("already a case file" in a["message"]) == (path != "deep.pdf"), (session, path)
         assert action(ask("patch", {"path": "Outputs/draft.md", "old_string": "a", "new_string": "b"}, session=session)) == "block"
         for path in ("Outputs/brand new note.md", "stray-notes.txt"):
             a = ask("write_file", {"path": path, "content": "x"}, session=session)
@@ -231,12 +232,16 @@ def test_a_short_path_in_the_file_tools_is_refused(world):
     # The rules it runs under, named by a short path from the profile's folder.
     for path in ("SOUL.md", "config.yaml", "skills/intake/SKILL.md", "agent-hooks/x.py"):
         a = ask("write_file", {"path": path, "content": "x"}, session="s8")
-        assert action(a) == "block" and "rules" in a["message"], path
+        assert action(a) == "block" and "full path" in a["message"] and "rules" in a["message"], path
     # Full paths are judged as before.
     assert action(ask("write_file", {"path": str(case / "letter.pdf"), "content": "x"})) == "block"
     assert action(ask("write_file", {"path": str(case / "Outputs" / "another new.md"), "content": "x"})) == "go"
-    assert action(ask("write_file", {"path": "~/CLL/Made Up Matter — 00XX000/Outputs/new from home.md", "content": "x"})) == "go"
-    assert action(ask("write_file", {"path": "~/CLL/Made Up Matter — 00XX000/letter.pdf", "content": "x"})) == "block"
+    # ~ is the box's own home to the file tools (not Sonic's), and they don't expand $HOME: so these are refused too, with
+    # "give the full path" (Claude's review of ef6b1b6, problem 2).
+    for path in ("~/CLL/Made Up Matter — 00XX000/Outputs/new from home.md", "~/CLL/Made Up Matter — 00XX000/letter.pdf",
+                 "~/x", "$HOME/x", "${HOME}/x", f"{case}/Outputs/$HOME.md"):
+        a = ask("write_file", {"path": path, "content": "x"})
+        assert action(a) == "block" and "full path" in a["message"], path
     assert action(ask("write_file", {"path": str(profile / "workspace" / "notes.md"), "content": "x"})) == "go"
 
 
@@ -262,7 +267,9 @@ def test_every_file_a_patch_names_in_its_text_is_judged(world):
                   f"*** Add File: /tmp/fine.md\n+x\n*** Delete File: {case}/letter.pdf",
                   "*** Delete File: letter.pdf",
                   "*** Add File: notes/new.md\n+x",
-                  f"*** Update File: {profile}/SOUL.md\n@@\n-rules\n+other rules")
+                  f"*** Update File: {profile}/SOUL.md\n@@\n-rules\n+other rules",
+                  f"*** Delete File: {case}/letter.pdf\r\n",
+                  "*** Delete File: ~/CLL/Made Up Matter — 00XX000/letter.pdf")
     for body in must_block:
         assert patch(body) == "block", body
     assert patch(f"*** Delete File: {case}/letter.pdf", mode="replace") == "block"     # read whatever the mode says
@@ -271,6 +278,13 @@ def test_every_file_a_patch_names_in_its_text_is_judged(world):
                  f"*** Move File: /tmp/a.md -> {case}/Inbox/a.md",
                  "*** Update File: /tmp/notes.md\n@@\n-a\n+b"):
         assert patch(body) == "go", body
+    # Deleting or moving a shortcut acts on the shortcut itself: one in the case folder pointing outside it is still a case
+    # folder entry (Claude's review of ef6b1b6, problem 5).
+    outside = case.parent.parent / "outside.txt"
+    outside.write_text("made up", encoding="utf-8")
+    (case / "Outputs" / "link.txt").symlink_to(outside)
+    for body in (f"*** Delete File: {case}/Outputs/link.txt", f"*** Move File: {case}/Outputs/link.txt -> /tmp/link.txt"):
+        assert patch(body) == "block", body
 
 
 def test_email_goes_out_only_from_the_person(world):
