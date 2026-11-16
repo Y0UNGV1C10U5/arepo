@@ -1335,7 +1335,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
                 # all. So each is refused: the full path makes plain where the file goes. Found 16 November 2026 (R94).
                 extra = ""
                 if s.found_in_case(raw):
-                    extra = " That name is already a case file; a new file needs a new name."
+                    extra = " That name may already be a case file; a new file needs a new name."
                 elif s.profile_dir and s.is_control(_real(os.path.join(s.profile_dir, raw))):
                     extra = " If you meant the profile's own rules, those are Andy's."
                 blocks.append(_SHORT + extra)

@@ -267,7 +267,7 @@ def test_a_short_path_in_the_file_tools_is_refused(world):
             a = ask("write_file", {"path": path, "content": "x"}, session=session)
             assert action(a) == "block", (session, path)
             assert "full path" in a["message"], (session, path)
-            assert ("already a case file" in a["message"]) == (path != "deep.pdf"), (session, path)
+            assert "already be a case file" in a["message"], (session, path)     # the search looks all the way down (R98)
         assert action(ask("patch", {"path": "Outputs/draft.md", "old_string": "a", "new_string": "b"}, session=session)) == "block"
         for path in ("Outputs/brand new note.md", "stray-notes.txt"):
             a = ask("write_file", {"path": path, "content": "x"}, session=session)
