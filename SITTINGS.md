@@ -863,3 +863,24 @@ in the main profile, under Claude's baton brief of that date)
   his notes never arrived); unattended intake (R113, R108) is not built.
 - Next: the tray step on the real Inbox, on Andy's word each time: dry run, then 5, then runs of 100.
 
+## Sitting 21 (Hermes, Wednesday 18 November 2026, overnight): go-live v7, and the backlog loaded by machine
+
+- LIVE since 4:25 am (SETUP-LOG 449): Arepo's live code is 1d2933e. New: a picture inside an email stays on file beside
+  it and is not made a document (88cefd3, Andy's blanket rule); `arepo intake-by-machine` (R120: no AI, text by machine,
+  the readings compared, filed away; fa287d0, a066dde, 1d2933e). 491 passed. Rules text unchanged (still v1.19).
+- Hermes started the go-live and the load itself (Andy's card 1rvw5fp), as one background unit:
+  `Outputs/2026-11-18_load-emails_v3.sh` with `Outputs/2026-11-18_go-v7_v1.sh`. A whole copy of the record before each stage.
+- THE LOAD: emails all in by 5:12 am (5 runs, record 456 to 962 documents); the tray read in by 6:03 am (12 runs, 520
+  documents, 1,642 pages, 0 failed, every check clean). Left: 1 document intake refuses, 2 pictures from emails, the 36
+  held-back emails. 138 pages listed with a low match.
+- Built since, NOT on main and NOT live (R101, taking things out): branch r101-go (d1d72c0, 647 passed) = take out of view
+  and bring back, R82, a hostile test's five fixes, the plug's rules, and two R120 fixes (a stop never saves an empty
+  reading; a look can replace a machine look). Branch r101-erase (adc40c6, 650 passed, not reviewed) = erase for good, its
+  own format step 10 to 11. The format step 9 to 10 goes live as a new record beside the old one and a switch:
+  `Outputs/2026-11-18_s10-migrate_v2.sh`, `Outputs/2026-11-18_go-live-v8_v1.sh` (tests in `Temp/2026-11-18_switch-test/`).
+- Open before that switch: the guard lets a gated command through inside some shell wrappers (a helper is fixing it,
+  scratch `guard-wrappers`); the wrapper for both stages with the rules edits (v1.20) is not written or tested.
+- After the switch the loader and the tray script must not be run until they name the new record
+  (`Outputs/2026-11-18_after-the-switch_v1.md`).
+- Lesson: the read-only record view was down all night because its start script read a folded settings value as one line
+  (SETUP-LOG 450). Anything that reads the record's name from the settings joins folded lines.
