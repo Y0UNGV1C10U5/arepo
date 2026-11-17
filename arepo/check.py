@@ -424,6 +424,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         root, made, now_at = case_folder(con), [], moves(con)       # a file filed away is checked where the log put it
         for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' ORDER BY seq"):
             d = json.loads(detail)
+            if not d.get("in_tray") and not d.get("made"):      # a copy of something already in the record put nothing in the tray: its file
+                continue                                        # may be moved or removed by the owner without the check going red (R116)
             made += [(now_at.get((rel, sha), rel), sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
                      + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []] if rel and sha]
         bad_orig = [f"{rel} ({'missing' if s is None else 'changed'})" for rel, sha in made

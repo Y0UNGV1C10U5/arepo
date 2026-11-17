@@ -329,3 +329,19 @@ def test_the_watch_reads_no_case_file_even_when_a_recorded_document_is_missing(m
     out = _look(mod, db, seen, T0)
     assert calls == []                                                          # nothing fingerprinted, nothing opened under the case folder
     assert "  Inbox/new one.eml" in out and not any("DOC9002" in l for l in out)
+
+
+def test_a_copy_of_a_file_already_in_the_record_is_not_waiting_work(mod, case):
+    """R116: a byte-identical copy is written down as a copy once; the watch doesn't announce it or count it as unknown."""
+    from arepo.arrivals import arrive
+    db, folder, seen = case
+    _put(folder, "Inbox/served.pdf", b"%PDF-1.4 made up, one")
+    _put(folder, "Inbox/served again.pdf", b"%PDF-1.4 made up, one")
+    con = connect(db)
+    arrive(con, "Inbox/served.pdf", who="Hermes")
+    arrive(con, "Inbox/served again.pdf", who="Hermes")
+    con.close()
+    assert _look(mod, db, seen, dt.datetime(2026, 11, 17, 9, 5, tzinfo=BNE)) == []
+    _put(folder, "Inbox/new one.eml")
+    out = _look(mod, db, seen, dt.datetime(2026, 11, 17, 10, 5, tzinfo=BNE))
+    assert [l for l in out if l.startswith("  ")] == ["  Inbox/new one.eml"] and "1 file the record doesn't know" in out[2]
