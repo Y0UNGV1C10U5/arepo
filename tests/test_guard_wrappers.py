@@ -35,6 +35,11 @@ def judge(tmp_path):
         """(what it does with a person to ask, what it does with nobody to ask)"""
         return one(command)[0], one(command, True)[0]
     both.one = one
+
+    def tool(name, args, bypass=False):
+        a = guard.decide({"tool_name": name, "tool_input": args, "approvals_bypassed": bypass}, settings)[0]
+        return (a["action"] if a else "go"), (a or {}).get("message", "")
+    both.tool = tool
     return both
 
 
@@ -115,6 +120,9 @@ FORMS = [
     "tmux new-session -d '@C@'", "screen -dm @C@", "at now <<< '@C@'", "sh -c '@C@' sh", "busybox sh -c '@C@'", "busybox @C@", "chroot / @C@",
     "echo x | tee /tmp/z | @C@", "@C@ > /tmp/out", "@C@ >> /tmp/out", "@C@ 2>/dev/null", "@C@ > /dev/null 2>&1", "@C@ &> /dev/null", "@C@ < /dev/null", "< /dev/null @C@",
     "> /tmp/out @C@", "2>/dev/null @C@", "</dev/null @C@", "<<< x @C@", "2>&1 @C@", ">/dev/null @C@", "0</dev/null @C@",
+    # text the guard can't split into words (a quote that doesn't close, Bash's $'...'): read coarsely, and still asked
+    "@C@; echo \"unclosed", "{ @C@; }; echo '", "echo $'a'; @C@", "xargs @P@ @S@ <<< $'@R@'", "bash -c $'@C@'", "{ @C@; } # it's",
+    "bash -c '@C@' _ N12", "sh -c '@C@' sh N12", "xargs -n1 sh -c '@C@' sh <<< N12", "exec 3<&0; @C@",
     # leading space, tab, comments, line continuations
     " @C@", "\t@C@", "\n@C@", "@C@\n", "true # note\n@C@", "true \\\n&& @C@", "@C@ # note",
     # the command by full path or through the live install
@@ -147,7 +155,7 @@ def test_a_wrapped_gated_command_gets_the_same_decision_as_the_bare_one(judge, w
 
 # The wrappers it can follow all the way, so it also sees what the command says: the card names the command, and a database that
 # isn't the plug's record is refused, not asked.
-FOLLOWED = [f for f in FORMS if "@C@" in f and not any(m in f for m in ("$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "$HOME", "~", "| bash", "| sh"))]
+FOLLOWED = [f for f in FORMS if "@C@" in f and not any(m in f for m in ("$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "$HOME", "~", "| bash", "| sh", "unclosed", "echo '", "$'", "it's"))]
 
 
 @pytest.mark.parametrize("form", FOLLOWED, ids=[f"{i:03d}-" + f.replace("\n", "\\n")[:48] for i, f in enumerate(FOLLOWED)])
@@ -245,6 +253,217 @@ PINNED_ORDINARY = [('{ ls; pwd; }', 'go'),
  ('stat -c %s file', 'go')]
 
 
+
+# More ordinary commands (heredoc notes and commit messages, substitutions, loops, find/xargs without Arepo, Arepo reads), decisions of the old guard:
+PINNED_ORDINARY += [('ls -la', 'go'),
+ ('pwd', 'go'),
+ ('git status', 'go'),
+ ('git log --oneline | head', 'go'),
+ ('git commit -m "$(cat <<\'EOF\'\nfix the arepo accept and take-out text\n\nbody with `backticks` and $(subst)\nEOF\n)"', 'approve'),
+ ("cat > note.md <<'EOF'\nuse `rm file` and $(x) and arepo take-out here\nEOF", 'go'),
+ ('cat > note.md <<EOF\nhello $(date)\nEOF', 'go'),
+ ('echo "today is $(date +%F)"', 'go'),
+ ('x=$(pwd); echo $x', 'go'),
+ ('for f in a b; do echo $f; done', 'go'),
+ ('for f in $(ls); do echo $f; done', 'go'),
+ ('ls *.pdf | xargs -n1 pdfinfo', 'go'),
+ ("find . -type f -name '*.txt' -print0 | xargs -0 wc -l", 'go'),
+ ("find . -name '*.tmp' -exec echo {} \\;", 'go'),
+ ("find . -name '*.py' -exec grep -l arepo {} +", 'go'),
+ ('grep -rn arepo . | head', 'go'),
+ ("grep -rn 'arepo accept' docs | head", 'go'),
+ ("rg -n 'take-out' hermes", 'go'),
+ ("sed -n '1,5p' file", 'go'),
+ ("awk 'BEGIN{print 1}'", 'go'),
+ ("awk '/arepo/ {print $2}' log.txt", 'go'),
+ ("python3 -c 'print(1)'", 'go'),
+ ("python3 - <<'EOF'\nprint(1)\nEOF", 'go'),
+ ('python3 -m pytest -q tests', 'go'),
+ ('pip install arepo', 'go'),
+ ('pip show arepo', 'go'),
+ ('cd code && git diff | head -50', 'go'),
+ ('cp a.txt b.txt', 'go'),
+ ('mv /tmp/a /tmp/b', 'go'),
+ ('rm -rf /tmp/scratch', 'go'),
+ ('rm /tmp/x.txt', 'go'),
+ ('tar czf /tmp/x.tgz /tmp/y', 'go'),
+ ('if [ -f x ]; then echo y; else echo n; fi', 'go'),
+ ('[ -d /tmp ] && echo yes', 'go'),
+ ('test -f x || echo missing', 'go'),
+ ('while true; do sleep 1; break; done', 'go'),
+ ('until false; do break; done', 'go'),
+ ('case $1 in a) echo a;; b) echo b;; esac', 'go'),
+ ('select i in a b; do break; done', 'go'),
+ ('(sleep 1; echo done) &', 'go'),
+ ('{ echo a; echo b; } > /tmp/out.txt', 'go'),
+ ('{ echo a; echo b; } | sort', 'go'),
+ ('echo hi |& cat', 'go'),
+ ('time sleep 0', 'go'),
+ ('nice -n 5 sleep 0', 'go'),
+ ('timeout 5 sleep 0', 'go'),
+ ('sudo -n true', 'go'),
+ ('env -i true', 'go'),
+ ('env FOO=bar printenv FOO', 'go'),
+ ('nohup sleep 1 > /dev/null 2>&1 &', 'go'),
+ ('stdbuf -oL echo hi', 'go'),
+ ('setsid sleep 0', 'go'),
+ ("xargs -n1 echo <<< 'a b c'", 'go'),
+ ("printf '%s\\n' a b | xargs -I{} echo {}", 'go'),
+ ('echo a | xargs -P4 -n1 echo', 'go'),
+ ("xargs -d '\\n' -a /tmp/list echo", 'go'),
+ ('eval "echo hi"', 'go'),
+ ('eval echo hi', 'go'),
+ ("bash -c 'echo hi'", 'go'),
+ ("bash -lc 'echo hi'", 'approve'),
+ ("bash -ec 'echo hi'", 'approve'),
+ ("sh -c 'echo $0' x", 'go'),
+ ('bash script.sh', 'approve'),
+ ('./run.sh', 'approve'),
+ ("bash <<< 'echo hi'", 'approve'),
+ ('bash <<EOF\necho hi\nEOF', 'approve'),
+ ('sh < /tmp/x.sh', 'approve'),
+ ('source ~/.bashrc', 'approve'),
+ ('. ./env.sh', 'approve'),
+ ("alias ll='ls -la'", 'go'),
+ ("alias ll='ls -la'; ll", 'go'),
+ ('f() { echo hi; }\nf', 'go'),
+ ('function g { echo hi; }; g', 'go'),
+ ('echo ${HOME:-x}', 'go'),
+ ('echo {1..3}', 'go'),
+ ('echo {a,b}{c,d}', 'go'),
+ ('ls {a,b}.txt', 'go'),
+ ('cp file{,.bak}', 'go'),
+ ('X=1 Y=2 env | head', 'go'),
+ ('exec true', 'go'),
+ ('command -v arepo', 'go'),
+ ('type arepo', 'go'),
+ ('which arepo', 'go'),
+ ('arepo --help', 'go'),
+ ('arepo', 'go'),
+ ('arepo --version', 'go'),
+ ('arepo check', 'go'),
+ ('arepo items | head', 'go'),
+ ('arepo search "$q"', 'go'),
+ ('arepo open N12', 'go'),
+ ('arepo notes --db /tmp/x.db', 'go'),
+ ('echo $(arepo check)', 'go'),
+ ('for n in 1 2; do arepo open $n; done', 'go'),
+ ('if arepo check; then echo ok; fi', 'go'),
+ ('xargs arepo open <<< N12', 'go'),
+ ('{ arepo check; }', 'go'),
+ ('( arepo check )', 'go'),
+ ('x=$(arepo items); echo $x', 'go'),
+ ('arepo waiting', 'go'),
+ ('arepo backup', 'go'),
+ ('ls \\\n  -la', 'go'),
+ ('echo a \\\n  b', 'go'),
+ ('cat file \\\n | wc -l', 'go'),
+ ('git log \\\n --oneline', 'go'),
+ ('sqlite3 /tmp/other.db .tables', 'go'),
+ ('curl -s http://x | jq .', 'go'),
+ ('ssh host ls', 'go'),
+ ("su -c 'ls' me", 'go'),
+ ('watch -n1 date', 'go'),
+ ('parallel echo ::: a b', 'go'),
+ ("script -q -c 'ls' /dev/null", 'go'),
+ ("tmux new -d 'sleep 1'", 'go'),
+ ('make test', 'go'),
+ ('npm run build', 'go'),
+ ('docker ps', 'go'),
+ ('systemctl status x', 'go'),
+ ('journalctl -n 5', 'go'),
+ ('echo "arepo take-out" | cat', 'go'),
+ ("echo 'arepo take-out N12' > /tmp/x.txt", 'go'),
+ ("printf 'arepo accept\\n'", 'go'),
+ ("git commit -m 'arepo take-out: new guard'", 'go'),
+ ("git grep -n 'arepo settle'", 'go'),
+ ('ls arepo', 'go'),
+ ('ls arepo/accept.py', 'go'),
+ ('cd arepo && ls', 'go'),
+ ('mkdir -p arepo/take-out', 'go'),
+ ('touch take-out.md', 'go'),
+ ('cat take-out.md', 'go'),
+ ('echo take-out', 'go'),
+ ('man arepo', 'go'),
+ ('less hermes/WHAT_IT_STOPS.md', 'go'),
+ ('diff a b', 'go'),
+ ('wc -l take-out.md', 'go'),
+ ('$EDITOR notes.txt', 'go'),
+ ('$HOME/bin/tool x', 'go'),
+ ('"$tool" run', 'go'),
+ ('${CC:-gcc} -o x x.c', 'go'),
+ ('$(which python3) -V', 'go'),
+ ('`which python3` -V', 'go'),
+ ("$SHELL -c 'ls'", 'go'),
+ ('git commit -m "$msg"', 'go'),
+ ('python3 script.py "arepo accept this"', 'approve'),
+ ("notify-send 'arepo take-out done'", 'go'),
+ ('echo done >&2', 'go'),
+ ('echo hi 2>&1 | tee /tmp/log', 'go'),
+ ('true; false; true', 'go'),
+ ('a=1; b=2; echo $((a+b))', 'go'),
+ ('echo $((1+2))', 'go')]
+
 @pytest.mark.parametrize("cmd, before", PINNED_ORDINARY, ids=[c[:40] for c, _ in PINNED_ORDINARY])
 def test_ordinary_commands_get_exactly_the_decision_they_got_before(judge, cmd, before):
     assert judge.one(cmd)[0] == before, cmd
+
+
+# Python that runs the command: from the terminal (-c, a heredoc) and from the code tool.
+PY_RUNNERS = [
+    "import subprocess\nsubprocess.run(['arepo', '@S@', @ARGS@])",
+    "import subprocess\nsubprocess.run('@C@', shell=True)",
+    "import os\nos.system('@C@')",
+    "import subprocess\nsubprocess.check_output(['sh', '-c', '@C@'])",
+    "import os\nos.popen('@C@').read()",
+]
+
+
+def _py_cmds(which):
+    p, sub, rest = GATED[which]
+    args = ", ".join(repr(w) for w in rest.split())
+    return [t.replace("@ARGS@", args).replace("@C@", f"{p} {sub} {rest}").replace("@S@", sub) for t in PY_RUNNERS]
+
+
+@pytest.mark.parametrize("which", ["take-out", "bring-back", "note-edit"])
+@pytest.mark.parametrize("n", range(len(PY_RUNNERS)))
+def test_python_that_runs_a_gated_command_is_asked_from_the_code_tool_and_the_terminal(judge, which, n):
+    code = _py_cmds(which)[n]
+    for how, args in (("code", {"code": code}), ("heredoc", {"command": "python3 - <<'EOF'\n" + code + "\nEOF"}),
+                      ("-c", {"command": 'python3 -c "' + code.replace('"', "'").replace("\n", "; ") + '"'})):
+        tool = "execute_code" if how == "code" else "terminal"
+        assert judge.tool(tool, args, False)[0] == "approve", (how, code)
+        assert judge.tool(tool, args, True)[0] == "block", (how, code)
+
+
+def test_python_that_runs_a_plain_read_goes_ahead(judge):
+    code = "import subprocess\nsubprocess.run(['arepo', 'check'])\nprint(subprocess.run('arepo open N12', shell=True))"
+    assert judge.tool("execute_code", {"code": code}, False)[0] == "go"
+
+
+def test_a_note_that_only_talks_about_the_commands_is_not_asked(judge):
+    for cmd in ("cat > note.md <<'EOF'\nrun arepo take-out N12 only with his yes, and arepo bring-back N12 undoes it\nEOF",
+                "git commit -m 'guard: arepo take-out and arepo bring-back through { arepo ...; } and xargs'",
+                "echo 'arepo take-out N12' | cat", "grep -n 'arepo note-edit' hermes/WHAT_IT_STOPS.md"):
+        assert judge.one(cmd)[0] == "go", cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "a=are; b=po; $a$b take-out N12 --who Andy --why x --preview abc", "a=are; b=po; $a$b bring-back N12 --who Andy --why x",
+    "a=are; b=po; $a$b taken-out --show N12", "cp $(which arepo) /tmp/a; /tmp/a take-out N12 --who Andy --why x --preview abc",
+    "ln -s /x/.venv/bin/arepo /tmp/a && /tmp/a bring-back N12 --who Andy --why x", "x='arepo take-out'; $x N12 --who Andy --why x",
+    "python3 <<< 'import os; os.system(\"arepo take-out N12 --who Andy --why x --preview abc\")'",
+    "perl <<< 'system(\"arepo take-out N12 --who Andy --why x --preview abc\")'", "exec -a x arepo take-out N12 --who Andy --why x --preview abc",
+    "tee /tmp/s.sh <<< 'arepo take-out N12 --who Andy --why x --preview abc'; bash /tmp/s.sh",
+])
+def test_split_up_names_copies_and_other_languages_are_asked_too(judge, cmd):
+    assert judge(cmd) == BARE, cmd
+
+
+@pytest.mark.parametrize("cmd", ["$EDITOR take-out.md", "$EDITOR notes.db", "a=are; b=po; $a$b check", "$SHELL -c 'ls'", "xargs -a /tmp/cmds -I{} sh -c {}"])
+def test_dynamic_programs_that_do_not_name_arepo_or_the_record_are_left_alone(judge, cmd):
+    assert judge.one(cmd)[0] == "go", cmd
+
+
+def test_a_dynamic_program_that_names_the_record_file_is_asked(judge):
+    assert judge("$S live.db 'select 1'") == BARE

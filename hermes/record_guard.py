@@ -23,6 +23,7 @@ What it holds, in plain English:
   7. A new or changed scheduled job, or a change to a skill, asks first.
 
 It reads the words of a call, and Python's syntax tree, following each write back to where it lands.
+It looks inside the wrappers it understands (brace groups, subshells, $( ), loops, xargs, eval, bash -c, env, sudo, find -exec ...); shell it cannot follow, in a call that names arepo, it asks about.
 That makes it a fence against slips, not a lock: a call written to hide what it does can get past it.
 If it fails while deciding, it refuses, except for plain reads.
 
@@ -93,7 +94,8 @@ INPUT_REDIRECTS = frozenset({"<", "<<", "<<<", "<<-", "<>", "<&"})
 # Programs whose words are text for a person to read or for a pattern to match: a command line quoted in their arguments is not run.
 TEXT_ONLY = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "cat", "tac", "head", "tail", "less", "more", "wc", "diff",
                        "cmp", "ls", "stat", "file", "man", "info", "which", "type", "whereis", "tee", "true", "false", "test", "[", "[[", "read",
-                       "sort", "uniq", "cut", "tr", "basename", "dirname", "realpath", "date", "pytest", "ruff", "mypy", "pip", "pip3"})
+                       "sort", "uniq", "cut", "tr", "basename", "dirname", "realpath", "date", "pytest", "ruff", "mypy", "pip", "pip3",
+                       "notify-send", "logger", "wall", "write"})
 MAX_DEPTH = 6          # how many wrappers deep it follows (bash -c inside eval inside $( ) ...); deeper, and it asks if Arepo is named
 DESTROY = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "srm", "wipe", "trash", "trash-put", "gio"})
 SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "(", ")", "\n"})
@@ -533,6 +535,7 @@ class Shell:
         self.wrote: set[str] = set()                                 # files this command writes (a judged script is no longer)
         self.removed: set[str] = set()                               # files it deletes, moves away or empties
         self.aliases: dict[str, str] = {}                            # alias NAME=VALUE seen so far in this command
+        self.prose: set[tuple] = set()                               # lines of a note being written (cat/tee heredoc bodies): words, not commands
         self.unfollowed = False                                      # it met shell it can't read through (a variable as the program, a pipe into a shell ...)
 
     def path(self, word: str) -> str | None:
@@ -552,7 +555,8 @@ class Shell:
             self._run(text, flat, 0)
             # Shell the guard couldn't read through, in a call that names Arepo or a case database: it can't tell what runs, so it asks
             # (and with nobody to ask, refuses), never lets it by.
-            if self.unfollowed and (re.search(r"\barepo\b", flat) or re.search(r"\bsqlite3?\b|\.(db|sqlite3?)\b", flat)):
+            if self.unfollowed and (re.search(r"\barepo\b|(?<![\w.-])(take-out|bring-back|taken-out)(?![\w.-])", flat)
+                                    or re.search(r"\bsqlite3?\b", flat) or any(os.path.basename(r) in flat for r in self.s.records() if r)):
                 self.asks.append(_UNFOLLOWED)
         else:
             self._run(text, flat, depth)
@@ -578,6 +582,15 @@ class Shell:
                     self.run(inner, depth + 1)
                 else:
                     self.unfollowed = True
+        if depth == 0:
+            for m in HEREDOC.finditer(text):      # the body of a heredoc that only feeds a file's words to cat or tee is not commands
+                start = text.rfind("\n", 0, m.start()) + 1
+                opener = (text[start:m.start()] + m.group(0).partition("\n")[0]).strip().replace("<<-", " ").replace("<<", " ")
+                if (_NOTE_OPENER.fullmatch(opener.replace("'", "").replace('"', ""))
+                        and (m.group(1) or not ("$(" in m.group(3) or "`" in m.group(3)))):
+                    for line in m.group(3).splitlines():
+                        for words in _segments(line) or []:
+                            self.prose.add(tuple(words))
         segs = None if _dollar_quoted(text) else _segments(text)
         if segs is None and not _dollar_quoted(text):     # a note's own words can't be split: judge the command without them
             plain = _data_heredocs_out(text)
@@ -615,6 +628,7 @@ class Shell:
             if w in REDIRECTS or w.endswith(">") and set(w) <= set("&>|0123456789"):
                 self._overwrite(_plain(words[i + 1]), "a redirect")
         words = [_plain(w) for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
+        prose = tuple(words) in self.prose          # a line of a note's own words: judged as before, but not read for wrappers
         words, wrap = _strip_wrappers(words)
         if not words:
             return
@@ -629,7 +643,7 @@ class Shell:
             if depth < MAX_DEPTH:
                 return self._one(_split_words(self.aliases[prog]) + args, flat, depth + 1)
             self.unfollowed = True
-        if re.search(r"[$`]", words[0]) or re.search(r"\{[^{}]*,[^{}]*\}", words[0]):
+        if not prose and (re.search(r"[$`]", words[0]) or re.search(r"\{[^{}]*,[^{}]*\}", words[0])):
             self.unfollowed = True                  # the program is worked out as it runs: a variable, a substitution, a brace expansion
         if prog in ("cd", "pushd"):
             target = next((a for a in args if not a.startswith("-")), None)
@@ -666,7 +680,7 @@ class Shell:
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
             self._arepo(args if prog == "arepo" else args[args.index("-m") + 2:], wrap)
             return
-        if prog not in TEXT_ONLY:
+        if prog not in TEXT_ONLY and not prose:
             self._unknown_wrapper(words, wrap, depth)
         if prog.startswith("python") and "-c" in args and depth < MAX_DEPTH:
             i = args.index("-c")
@@ -843,8 +857,9 @@ class Shell:
         if at is not None:
             rest = words[at + 1:]
             sub = _subcommand(rest)
-            if (sub in TICKS or sub == "taken-out" or any(re.search(r"[$`{]", w) for w in rest)
-                    or any(w == "--show" or w.startswith("--show=") for w in rest)):
+            runs_it = os.path.basename(words[0]) == "parallel" or words[at - 1] in ("-exec", "-execdir", "-ok", "-okdir")
+            if (sub in TICKS or sub == "taken-out" or any(w == "--show" or w.startswith("--show=") for w in rest)
+                    or (runs_it and (sub is None or re.search(r"[$`{]", sub)))):
                 self._arepo(rest, {"xargs": True, "repl": None})       # what it is run with may be changed by the wrapper, so read as fed
         elif len(words) > 1 and words[1] in ("take-out", "bring-back"):
             self.unfollowed = True
@@ -1773,6 +1788,14 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
                 asks += inner.asks
             if not any(PY_SHELL.search(l) for l in lits):
                 asks.append(_PY_COMMANDS)
+    if PY_SHELL.search(flat) and re.search(r"\barepo\b", flat):
+        # Python that runs a command line and names arepo: its words, read in order, are the command (["arepo", "take-out", "N12"]
+        # or "arepo take-out N12"), judged as the shell would judge it.
+        for text in [" ".join(lits)] + [l for l in lits if re.search(r"\barepo\b", l)]:
+            inner = Shell(s, None)
+            inner.run(text)
+            blocks += inner.blocks
+            asks += inner.asks
     word = s.locked_word(flat)
     if word:
         asks.append(_locked(word))
