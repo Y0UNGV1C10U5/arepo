@@ -53,6 +53,10 @@ FILED = "Filed"
 INBOX = "Inbox"
 KINDS = {"court": "Court", "letters": "Letters and email", "evidence": "Evidence", "other": "Other"}
 TITLE_CHARS = 80
+# The off-Sonic copy can't take a file name much over 140 bytes (seen 17 November 2026: the longest name it copied is 136
+# bytes; 149 and 154 fail). A filed document's own name stays within MAIN_BYTES, leaving room for a file that goes with it.
+NAME_BYTES = 140
+MAIN_BYTES = 110
 
 
 # --------------------------------------------------------------------------------------------------------- names
@@ -485,22 +489,33 @@ def _left_with(con, doc_id: str) -> list:
     return []
 
 
+def _cut(text: str, room: int) -> str:
+    """The text cut to fit in that many bytes, never through the middle of a letter."""
+    return text.encode("utf-8")[:max(room, 0)].decode("utf-8", "ignore").rstrip(" -'")
+
+
 def _companion_name(stem: str, rel: str, role: str, a_original: str, used: set) -> str:
+    """The name a file that goes with a document is filed under: the document's own name, then what this file is. Never
+    longer than NAME_BYTES; its own part is cut first, and the ending is never cut."""
     own = posixpath.basename(rel)
     if role == "original":
-        name = stem + os.path.splitext(own)[1]
+        tail, ext = "", os.path.splitext(own)[1]
     elif role == "transcript":
-        name = f"{stem} transcript{os.path.splitext(own)[1]}"
+        tail, ext = " transcript", os.path.splitext(own)[1]
     else:
         prefix = os.path.splitext(posixpath.basename(a_original or ""))[0] + " "    # '<email name> attachment x.docx'
         if a_original and own.startswith(prefix) and len(own) > len(prefix):
             own = own[len(prefix):]
         base, ext = os.path.splitext(own)
-        name = f"{stem} {base[:60].rstrip()}{ext}"
-    base, ext = os.path.splitext(name)
-    k = 2
+        tail = " " + base[:60].rstrip()
+    room = NAME_BYTES - len(ext.encode("utf-8"))
+    base = stem + tail
+    if len(base.encode("utf-8")) > room:
+        base = _cut(stem, room) if len(stem.encode("utf-8")) >= room else stem + _cut(tail, room - len(stem.encode("utf-8")))
+    name, k = base + ext, 2
     while name in used:
-        name, k = f"{base} ({k}){ext}", k + 1
+        mark = f" ({k})"
+        name, k = _cut(base, room - len(mark)) + mark + ext, k + 1
     used.add(name)
     return name
 
@@ -550,7 +565,10 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
                              "moved; put the original back, or take the new file in as its own document.")
         folder = os.path.join(root, FILED, KINDS[k])
         confined(con, os.path.join(folder, "x"))
-        dest = os.path.join(folder, f"{day} {t} ({doc_id}){os.path.splitext(src)[1]}")
+        ext = os.path.splitext(src)[1]
+        fits = _cut(t, MAIN_BYTES - len(f"{day}  ({doc_id}){ext}".encode("utf-8")))      # the title gives way, never the date or the id
+        t = fits if any(c.isalnum() for c in fits) else t
+        dest = os.path.join(folder, f"{day} {t} ({doc_id}){ext}")
         if again and os.path.realpath(dest) == os.path.realpath(src):
             raise ArepoError(f"{doc_id} is already filed as {_rel(root, dest)}. Nothing was moved.")
         if os.path.lexists(dest):

@@ -1372,3 +1372,36 @@ def test_a_filing_with_nothing_left_behind_has_no_left_list(case):
     _take_in(con, doc)
     file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
     assert "left" not in json.loads(_log(con)[3])
+
+
+# --------------------------------------------------- filed names fit the off-Sonic copy (Claude's read of the second go, P2)
+def test_every_name_filing_away_makes_fits_in_140_bytes():
+    """The off-Sonic copy can't take a name much over 140 bytes (17 November 2026: the longest name it ever copied is 136
+    bytes, and the names that fail are 149 and 154). A file that goes with a document could reach about 165."""
+    from arepo.filing import NAME_BYTES, _companion_name
+    assert NAME_BYTES == 140
+    stem = "2026-11-10 " + "T" * 80 + " (DOC0412)"
+    used = set()
+    names = [_companion_name(stem, "Inbox/2026-11-10 arrivals/" + "a" * 100 + ".docx", "beside", None, used) for _ in range(3)]
+    names.append(_companion_name(stem, "Inbox/call.txt", "transcript", None, used))
+    names.append(_companion_name(stem, "Inbox/" + "b" * 120 + ".eml", "original", None, used))
+    # a filed document's own name is never over MAIN_BYTES (110), so that is the longest stem there is (the next test)
+    names.append(_companion_name("2026-11-10 " + "é" * 40 + " (DOC0412)", "Inbox/x/" + "ü" * 90 + ".docx", "beside", None, used))
+    assert len(set(names)) == len(names)                                    # still never the same name twice
+    for n in names:
+        assert len(n.encode("utf-8")) <= 140, (len(n.encode("utf-8")), n)
+        assert n.startswith("2026-11-10 ") and "(DOC0412)" in n and os.path.splitext(n)[1] in (".docx", ".txt", ".eml")
+    assert names[0].startswith(stem + " aaaa") and names[1].endswith(" (2).docx") and names[3] == stem + " transcript.txt"
+    # a short one is named exactly as before
+    assert _companion_name("2026-11-10 A notice (DOC0001)", "Inbox/x/boiler attachment letter.docx", "beside", "Inbox/boiler.eml", set()) \
+        == "2026-11-10 A notice (DOC0001) attachment letter.docx"
+
+
+def test_a_title_in_letters_that_take_two_bytes_still_makes_a_name_that_fits(case):
+    from arepo.filing import file_away
+    con, folder, doc = case
+    _take_in(con, doc)
+    r = file_away(con, doc, kind="court", title="é" * 80, date="2026-11-03", who="Hermes")
+    name = os.path.basename(r["to"])
+    assert len(name.encode("utf-8")) <= 110 and name.startswith("2026-11-03 ééé") and name.endswith(f"({doc}).pdf")
+    assert os.path.isfile(os.path.join(folder, *r["to"].split("/"))) and run_check(con)[1] == 0
