@@ -58,6 +58,15 @@ class _Locked(Exception):
     """The record stayed locked by another program through every try."""
 
 
+class _ReadingNotKept(ArepoError):
+    """A page's reading came back after a stop was asked for, or from a program that failed or was killed: it is thrown away, never
+    saved (a page saved with 'no words' because its reader was killed can't be read again). Raised before intake writes anything."""
+
+    def __init__(self, why: str, stopped: bool):
+        super().__init__(why)
+        self.stopped = stopped
+
+
 # -------------------------------------------------------------------------------------------------------------- the lock
 def _take_lock(lock: str) -> str:
     """Make the lock file (never over another). Returns a note when it took over one whose run is no longer there."""
@@ -241,13 +250,46 @@ def _share(a: str, b: str):
     return 100 * sum((Counter(wa) & Counter(wb)).values()) // max(len(wa), len(wb))
 
 
+class _Spy:
+    """Stands in for the subprocess module, inside intake only and only while one page is read. Every program intake runs for the
+    reading (pdftotext, Tesseract) is checked the moment it comes back: if a stop has been asked for, or the program exited with an
+    error or was ended by a signal, nothing it returned is kept. (intake._run itself is untouched: the AI's own page-by-page intake
+    goes on reading exit statuses exactly as before.)"""
+
+    def __init__(self, real, stop):
+        self._real, self._stop = real, stop
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def run(self, args, *a, **k):
+        done = self._real.run(args, *a, **k)
+        program = os.path.basename(str(args[0])) if args else "a reading program"
+        if done.returncode < 0:
+            try:
+                what = f"was ended by a signal ({signal.Signals(-done.returncode).name})"
+            except ValueError:
+                what = f"was ended by signal {-done.returncode}"
+            raise _ReadingNotKept(f"{program} {what} before it finished its reading, so the reading was thrown away, not saved", bool(self._stop))
+        if done.returncode != 0:
+            raise _ReadingNotKept(f"{program} stopped with an error (exit code {done.returncode}) instead of finishing its reading, so the reading "
+                                  "was thrown away, not saved", bool(self._stop))
+        if self._stop:
+            raise _ReadingNotKept(f"a stop ({self._stop[0]}) was asked for while {program} was reading, so the reading was thrown away, not saved", True)
+        return done
+
+
 class _Readings:
     """Notes the readings intake's own extract makes (the page's text layer, and Tesseract in each mode) as it makes them, so the
-    match is made from the very words that were banked and nothing is read twice."""
+    match is made from the very words that were banked and nothing is read twice. While it is open, a reading that comes back after
+    a stop was asked for, or from a program that failed or was killed, raises _ReadingNotKept before anything is saved."""
+
+    def __init__(self, stop=None):
+        self.stop = stop if stop is not None else []
 
     def __enter__(self):
         self.layout, self.ocr = None, []
-        self._run, self._ocr = intake._run, intake._ocr
+        self._run, self._ocr, self._subprocess = intake._run, intake._ocr, intake.subprocess
 
         def run(args, *a, **k):
             out = self._run(args, *a, **k)
@@ -259,11 +301,11 @@ class _Readings:
             out = self._ocr(path, psm)
             self.ocr.append(out)
             return out
-        intake._run, intake._ocr = run, ocr
+        intake._run, intake._ocr, intake.subprocess = run, ocr, _Spy(self._subprocess, self.stop)
         return self
 
     def __exit__(self, *exc):
-        intake._run, intake._ocr = self._run, self._ocr
+        intake._run, intake._ocr, intake.subprocess = self._run, self._ocr, self._subprocess
 
 
 def _compare(layout, ocr: list):
@@ -292,13 +334,15 @@ def _page_type(con, doc, it, page_num: int, role: str) -> str:
     return "native_text" if len([l for l in out.splitlines() if l.strip()]) > 2 else "scan"
 
 
-def _read_again(con, doc, it, page_id: str, page_num: int):
-    """The readings of a page an earlier run read but did not finish (they were not kept apart), made again from the page itself."""
-    layout = None
-    if it["container"] == "pdf":
-        layout = intake._run(["pdftotext", "-layout", "-f", str(page_num), "-l", str(page_num), intake.source_path(con, doc), "-"])
-    pic = intake._on_disk(con, intake._renders(con, page_id)[-1]["file_path"])
-    return layout, [intake._ocr(pic, m) for m in ("6", "4")]
+def _read_again(con, doc, it, page_id: str, page_num: int, stop=None):
+    """The readings of a page an earlier run read but did not finish (they were not kept apart), made again from the page itself.
+    A reading cut short (a stop, a failed or killed program) raises _ReadingNotKept: the comparison is never made from it."""
+    with _Readings(stop):
+        layout = None
+        if it["container"] == "pdf":
+            layout = intake._run(["pdftotext", "-layout", "-f", str(page_num), "-l", str(page_num), intake.source_path(con, doc), "-"])
+        pic = intake._on_disk(con, intake._renders(con, page_id)[-1]["file_path"])
+        return layout, [intake._ocr(pic, m) for m in ("6", "4")]
 
 
 def _match_of(con, doc_id: str):
@@ -340,12 +384,18 @@ def _take_in(con, doc_id: str, who: str, step, stop: list, root: str) -> dict:
             state = "looked at, machine text not read"
         if state == "looked at, machine text not read":
             def read():
-                with _Readings() as rd:
+                with _Readings(stop) as rd:
                     intake.extract(con, stamp, who=who)
                 return rd.layout, rd.ocr
-            layout, ocr = step(read)
+            try:
+                layout, ocr = step(read)
+            except _ReadingNotKept as e:            # raised before extract wrote anything: the page stays 'looked at, machine text not read'
+                raise _ReadingNotKept(f"page {num}: {e}", e.stopped) from None
         else:                                       # read, not finished: an earlier run stopped here
-            layout, ocr = step(_read_again, con, doc, it, page_id, num)
+            try:
+                layout, ocr = step(_read_again, con, doc, it, page_id, num, stop)
+            except _ReadingNotKept as e:
+                raise _ReadingNotKept(f"page {num}: {e}", e.stopped) from None
         step(intake.page_done, con, stamp, who=who, disagreement=_compare(layout, ocr)[1], flags=[])
         out["pages"] += 1
         left = [x for x in intake.status(con, doc_id)["pages"] if x["step"] != "done"]
@@ -467,6 +517,13 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
                             row(doc_id, "left part-way", pages_of(doc_id), reason="stopped (Ctrl-C); it carries on from where it stopped on the next run")
                         else:
                             not_tried(doc_id)
+                    except _ReadingNotKept as e:                      # nothing was saved: the page waits as it was; not a failure, not remembered
+                        if con.in_transaction:
+                            con.rollback()
+                        if e.stopped or stop:
+                            counts["stopped_early"] = True
+                        counts["left_part_way"] += 1
+                        row(doc_id, "left part-way", pages_of(doc_id), reason=(f"{e}; it carries on from that page on the next run")[:300])
                     except ArepoError as e:                           # intake's own refusal, in plain words: not a failure of the step
                         if con.in_transaction:
                             con.rollback()
