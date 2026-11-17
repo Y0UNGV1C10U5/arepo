@@ -198,3 +198,26 @@ def test_ideal_a_red_record_check_would_name_a_hidden_document_by_number_only(ca
     open(pdf, "ab").write(b"changed after it arrived")
     text, blocking, summ = run_check(connect(db))
     assert blocking > 0 and NAME not in text.lower()
+
+
+def test_a1_the_same_message_id_with_other_content_is_flagged_without_naming_the_hidden_twin(case):
+    con, db, folder = case
+
+    def mail(name, body):
+        m = email.message.EmailMessage()
+        m["From"], m["To"], m["Date"], m["Subject"], m["Message-ID"] = ("A <a@example.com>", "B <b@example.com>", "Tue, 10 Nov 2026 09:15:00 -0800",
+                                                                         "Zqflag subject", "<zqflag@example.com>")
+        m.set_content(body)
+        p = os.path.join(folder, "Inbox", name)
+        open(p, "wb").write(bytes(m))
+        _old(p)
+        return p
+    first = mail(f"{NAME} flag.eml", "A made-up email body.")
+    for d in [d["doc_id"] for d in arrive(con, "Inbox/" + os.path.basename(first), who="Hermes")["in_tray"]]:
+        _hide(con, d)
+    mail("second.eml", "A different made-up body under the same Message-ID.")
+    dry = arrive_inbox(con, who="Hermes", dry_run=True)
+    assert NAME not in json.dumps(dry, default=str).lower(), dry
+    res = arrive(con, "Inbox/second.eml", who="Hermes")
+    assert NAME not in json.dumps(res).lower(), res
+    assert not [f for f in _everywhere(db, NAME) if f.startswith("log")], _everywhere(db, NAME)
