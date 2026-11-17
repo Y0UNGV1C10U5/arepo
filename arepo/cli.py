@@ -602,9 +602,9 @@ def cmd_arrive_inbox(a):
                      f"Copies by Message-ID and content: {c['copies_by_message_id']}.",
                      f"Same Message-ID, different content (would be flagged): {c['flagged']}.",
                      f"Emails with no Message-ID: {c['no_message_id']}.",
-                     f"Attachments by kind: PDF or picture {att['document']}, text or web page made into a PDF {att['made_into_pdf']}, "
+                     f"Attachments by kind: PDF or picture {att['document']}, small picture {att['small_picture']}, text or web page made into a PDF {att['made_into_pdf']}, "
                      f"office file {att['office_file']}, forwarded email {att['forwarded_email']}, other {att['other_kind']}.",
-                     f"Small pictures (under {SMALL_PICTURE:,} bytes, usually signature logos): {c['small_pictures']}.",
+                     f"Small pictures (under {SMALL_PICTURE:,} bytes, usually signature logos), kept beside their email and not made documents: {c['small_pictures']}.",
                      f"Expected new documents: {c['documents']}.", f"Longest file name it would make: {c['longest_name_bytes']} bytes.",
                      f"Would refuse: office files {c['office_file']}, recordings {c['recording']}, unknown kinds {c['unreadable_kind']}.",
                      f"Left alone (Arepo's working folders): {c['left_alone']}. In folders inside the Inbox, left alone: {c['in_a_folder']} files "

@@ -512,9 +512,9 @@ def test_a_dry_run_reads_the_emails_and_changes_nothing(lanes_db, stand_in, tmp_
     assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == audit_before and res["report"] is None
     assert (c["emails"], c["other_files"], c["would_try"]) == (9, 1, 10)
     assert (c["copies"], c["copies_by_fingerprint"], c["copies_by_message_id"], c["flagged"], c["no_message_id"]) == (2, 1, 1, 1, 5)
-    assert c["attachments"] == {"document": 2, "made_into_pdf": 1, "office_file": 1, "forwarded_email": 1, "other_kind": 0}
-    assert (c["small_pictures"], c["taken"], c["documents"], c["office_file"]) == (1, 8, 11, 1)
-    assert c["kept_beside"] == {"forwarded_email": 1, "office_file": 1, "other_kind": 0, "no_pdf": 0, "not_added": 0}
+    assert c["attachments"] == {"document": 1, "small_picture": 1, "made_into_pdf": 1, "office_file": 1, "forwarded_email": 1, "other_kind": 0}
+    assert (c["small_pictures"], c["taken"], c["documents"], c["office_file"]) == (1, 8, 10, 1)      # the small picture is no document
+    assert c["kept_beside"] == {"forwarded_email": 1, "office_file": 1, "small_picture": 1, "other_kind": 0, "no_pdf": 0, "not_added": 0}
     assert 20 < c["longest_name_bytes"] <= 140
     rows = {r["file"]: r for r in res["rows"]}
     assert set(res["rows"][0]) == {"file", "outcome", "reason"} and len(rows) == c["looked_at"]
@@ -549,7 +549,8 @@ def test_the_dry_run_command_prints_the_counts_one_per_line(lanes_db, stand_in, 
     out = capsys.readouterr().out.splitlines()
     for line in ("Emails: 9.", "Other files it would try: 1.", "Copies by fingerprint: 1.", "Copies by Message-ID and content: 1.",
                  "Same Message-ID, different content (would be flagged): 1.", "Emails with no Message-ID: 5.",
-                 "Expected new documents: 11.", "Small pictures (under 20,000 bytes, usually signature logos): 1."):
+                 "Expected new documents: 10.",
+                 "Small pictures (under 20,000 bytes, usually signature logos), kept beside their email and not made documents: 1."):
         assert line in out, line
     assert any(l.startswith("Longest file name it would make: ") and l.endswith(" bytes.") for l in out)
     assert any(l.startswith("Attachments by kind:") and "forwarded email 1" in l and "office file 1" in l for l in out)
@@ -772,3 +773,39 @@ def test_the_match_report_feeds_the_hold_list_end_to_end(lanes_db, stand_in):
     assert os.path.isfile(os.path.join(folder, "Inbox", "seen before.eml"))
     assert con.execute("SELECT count(*) FROM documents").fetchone()[0] == had + 1      # the one new email, and nothing else
     assert run_check(con)[1] == red_made_up    # the run itself added nothing wrong
+
+
+# ------------------------------------------- small pictures stay beside their email (Andy, 18 November 2026: "i dont really want
+# the small pictures in")
+def test_a_small_picture_in_an_email_is_kept_beside_it_and_is_not_made_a_document(lanes_db, stand_in):
+    from arepo.arrivals import arrive, arrive_inbox
+    from arepo.check import run_check
+    from arepo.filing import inbox_left
+    folder = os.path.dirname(lanes_db)
+    _mail(folder, name="pics.eml", subject="Two pictures", mid="<pics@example.com>",
+          attachments=[_png_att("logo.png", "red"), _noisy_png_att("big.png")])
+    con = connect(lanes_db)
+    had = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    res = arrive(con, "Inbox/pics.eml", who="Hermes")
+    assert len(res["in_tray"]) == 2 and con.execute("SELECT count(*) FROM documents").fetchone()[0] == had + 2      # the email and the big picture
+    assert not any("logo" in d["file"] for d in res["in_tray"]) and any("big" in d["file"] for d in res["in_tray"])
+    (n,) = res["not_taken"]
+    assert n["file"] == "pics attachment logo.png" and "small picture" in n["why"] and "kept beside the email" in n["why"]
+    assert res["kept_beside"] == [{"file": "pics attachment logo.png", "group": "small_picture"}]
+    (kept,) = [l for l in _logs(con) if l.get("kept_beside")][-1]["kept_beside"]
+    assert kept["at"].endswith("pics attachment logo.png") and os.path.isfile(os.path.join(folder, *kept["at"].split("/")))   # still on disk, logged
+    assert run_check(con)[1] == 0
+    assert not [r for r in inbox_left(con)["items"] if "logo" in r["file"] and r["what"] == "not in the record"]     # known, not nagged about
+    # a small picture that arrives on its own (not inside an email) is still taken: Andy put it there himself
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "blue").save(buf, "PNG")
+    p = Path(folder) / "Inbox" / "on its own.png"
+    p.write_bytes(buf.getvalue())
+    assert len(arrive(con, "Inbox/on its own.png", who="Hermes")["in_tray"]) == 1
+    # and the whole-Inbox run counts it
+    _mail(folder, name="pics2.eml", subject="Another small picture", mid="<pics2@example.com>", attachments=[_png_att("badge.png", "green")])
+    os.utime(Path(folder) / "Inbox" / "pics2.eml", (time.time() - 3600,) * 2)
+    c = arrive_inbox(con, who="Hermes")["counts"]
+    assert c["kept_beside"]["small_picture"] == 1 and c["documents"] == 1 and c["failed"] == 0
