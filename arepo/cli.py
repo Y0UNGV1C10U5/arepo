@@ -590,20 +590,28 @@ def cmd_arrive(a):
 
 def cmd_arrive_inbox(a):
     from .arrivals import arrive_inbox
-    res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run)
+    res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry,
+                       progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
     if a.dry_run:
         print(res["message"])
         return 0
     print(f"Looked at {c['looked_at']} files in the Inbox that the record doesn't know.")
     print(f"Taken: {c['taken']} arrivals, {c['documents']} documents now in the tray from this run.")
-    print(f"Refused: same file again {c['same_file']}, office files {c['office_file']}, recordings without a transcript {c['recording']}, "
-          f"unknown kinds {c['unreadable_kind']}, name used before {c['name_used']}, no PDF maker {c['no_maker']}, other {c['other']}.")
-    print(f"Left alone (Arepo's working folders): {c['left_alone']}. Still arriving: {c['still_arriving']}. Failed: {c['failed']}. Not tried: {c['not_tried']}.")
+    print(f"Copies of files already in the record: {c['copies']}.")
+    print(f"Refused: office files {c['office_file']}, recordings without a transcript {c['recording']}, unknown kinds {c['unreadable_kind']}, "
+          f"name used before {c['name_used']}, no PDF maker {c['no_maker']}, other {c['other']}.")
+    print(f"Left alone (Arepo's working folders): {c['left_alone']}. Still arriving: {c['still_arriving']}. Failed: {c['failed']}. "
+          f"Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.")
+    print(f"Documents in the record: {c['documents_before']} before, {c['documents_after']} after; {c['documents']} put in the tray.")
+    if res["note"]:
+        print(res["note"])
     if res["stopped_early"]:
-        print(f"Stopped early after {c['failed']} unexpected failures; the rest were not tried.")
+        print("Stopped early; the rest were not tried. Run it again to carry on.")
+    if not res["adds_up"]:
+        print("!! THE COUNTS DO NOT ADD UP: the record's documents changed by a different number than were put in the tray. Check the record before going on.")
     print(f"Report, one row per file: {res['report']}")
-    return 1 if res["stopped_early"] else 0
+    return 1 if res["stopped_early"] or not res["adds_up"] else 0
 
 
 def cmd_intake_start(a):
@@ -1215,6 +1223,7 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.add_argument("--source", default=None, help="Where they came from (default: found in the Inbox and put in the tray by this command).")
     s.add_argument("--limit", type=int, default=None, help="Try only this many files; run it again for the rest.")
+    s.add_argument("--retry", action="store_true", help="Try again the files that failed on an earlier run (they are otherwise left until they change).")
     s.add_argument("--dry-run", action="store_true", help="Say what would be tried and what would be refused; change nothing.")
     s.set_defaults(fn=cmd_arrive_inbox)
 

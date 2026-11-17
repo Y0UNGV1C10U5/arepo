@@ -443,14 +443,15 @@ def _ext_for(content_type: str) -> str:
 WORKING = re.compile(r"^\d{4}-\d{2}-\d{2} (arrivals|intake)$")      # Arepo's own working folders in the Inbox
 STILL_ARRIVING = 120                                                # seconds: a file changed this recently may still be being written
 MAX_FAILURES = 3
-GROUPS = ("same_file", "office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
+BATCH = 50
+GROUPS = ("office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
+COLUMNS = ["file", "outcome", "document ids", "reason"]
 
 
 def _group(why: str) -> str:
     """Which kind of refusal a plain-English ArepoError message is."""
     for key, words in (("office_file", ("office file",)), ("recording", ("is a recording",)), ("unreadable_kind", ("intake can't read",)),
-                       ("name_used", ("same name",)), ("same_file", ("same file",)),
-                       ("no_maker", ("make PDFs", "pdftotext", "lost the lines"))):
+                       ("name_used", ("same name",)), ("no_maker", ("make PDFs", "pdftotext", "lost the lines"))):
         if any(w in why for w in words):
             return key
     return "other"
@@ -460,101 +461,235 @@ def _in_working_folder(rel: str) -> bool:
     return any(WORKING.match(part) for part in rel.split("/")[:-1])
 
 
-def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True) -> dict:
+def _db_file(con) -> str:
+    for r in con.execute("PRAGMA database_list"):
+        if r[1] == "main" and r[2]:
+            return os.path.realpath(r[2])
+    raise ArepoError("This database has no file on disk, so there is nowhere to keep the lock for a run.")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _take_lock(lock: str) -> str:
+    """Make the lock file (never over another). Returns a note when it took over one whose run is no longer there."""
+    note = ""
+    for _ in range(2):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                with open(lock, encoding="utf-8") as f:
+                    held = f.read().split()
+                pid = int(held[0])
+            except (OSError, ValueError, IndexError):
+                pid = 0
+            if pid and _alive(pid):
+                raise ArepoError(f"Another 'arepo arrive-inbox' is already running (process {pid}, started {' '.join(held[1:]) or 'at a time not noted'}). "
+                                 "Wait for it to finish, then run this again. Nothing was done.") from None
+            note = f"A lock left by a run that is no longer there (process {pid or 'unknown'}) was taken over."
+            try:
+                os.remove(lock)
+            except FileNotFoundError:
+                pass
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"{os.getpid()} {now()}\n")
+        return note
+    raise ArepoError("Couldn't take the lock for a run (another run is starting at the same moment). Try again. Nothing was done.")
+
+
+def _failed_before(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {r["file"]: (r["size"], r["mtime_ns"]) for r in json.load(f)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True,
+                 retry: bool = False, progress=None) -> dict:
     """Put every file waiting in the case folder's Inbox (the ones the record doesn't know) in the tray, one arrival at a time,
     with no AI. Each is its own arrival, exactly as 'arrive' does it. One that can't go in is noted with why and the rest go on;
-    an unexpected failure is rolled back and noted, and after 3 the run stops. Files in Arepo's own working folders
-    ('<date> arrivals', '<date> intake') are never taken in again, and a file changed in the last 2 minutes is left to finish
-    arriving. The counts hold no file names; the full detail, one row per file, is a new csv in Outputs/ (not in a dry run, which
-    changes nothing). Run it again and it takes only what is still waiting."""
+    a copy of a file already in the record is counted as a copy, not a refusal. An unexpected failure (or no PDF maker working)
+    is rolled back, noted, remembered beside the record and not tried again unless retry=True; after 3 unexpected failures the
+    run stops. Files in Arepo's own working folders ('<date> arrivals', '<date> intake') are never taken in again, and a file
+    changed in the last 2 minutes is left to finish arriving. Only one run at a time (a lock file beside the record). Works in
+    batches of 50, calling progress(line) after each. A stop (Ctrl-C or SIGTERM) finishes the report and lets go of the lock.
+    The counts hold no file names; the full detail, one row per file, is a new csv in Outputs/ (not in a dry run, which changes
+    nothing). Run it again and it takes only what is still waiting."""
     import csv
     import datetime
+    import signal
+    import threading
     from .drafts import case_folder, confined
     from .filing import inbox_left
     who = (who or "").strip()
     if not who:
         raise ArepoError("Say who is putting it in the tray: a person's name, or the AI's.")
-    root = case_folder(con)
+    root, dbf = case_folder(con), _db_file(con)
+    lock, memory = dbf + ".arrive-inbox.lock", dbf + ".arrive-inbox-failed.json"
     stamp = datetime.datetime.now()
     source = (source or "").strip() or (f"found in the case folder's Inbox and put in the tray by 'arepo arrive-inbox' on "
                                         f"{stamp.strftime('%Y-%m-%d %H:%M')}")
-    files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
-    counts = {"looked_at": len(files), "taken": 0, "documents": 0, **{g: 0 for g in GROUPS}, "left_alone": 0, "still_arriving": 0,
-              "failed": 0, "not_tried": 0, "stopped_early": False}
-    rows, failures, tried, clock = [], 0, 0, time.time()
-
-    def row(rel, outcome, ids="", reason=""):
-        rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason})
-
-    for rel in files:
-        if _in_working_folder(rel):
-            counts["left_alone"] += 1
-            row(rel, "left alone", reason="in one of Arepo's own working folders; never taken in again by this step")
-            continue
-        try:
-            age = clock - os.stat(os.path.join(root, *rel.split("/"))).st_mtime
-        except OSError:
-            age = None
-        if age is not None and 0 <= age <= STILL_ARRIVING:
-            counts["still_arriving"] += 1
-            row(rel, "still arriving", reason="changed in the last 2 minutes; run it again later")
-            continue
-        ext = os.path.splitext(rel)[1].lower()
+    note = "" if dry_run else _take_lock(lock)
+    stop = []                                           # set by SIGTERM: the run finishes the file it is on, then stops
+    old_term = None
+    if not dry_run and threading.current_thread() is threading.main_thread():
+        old_term = signal.signal(signal.SIGTERM, lambda *_: stop.append("SIGTERM"))
+    try:
+        files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
+        counts = {"looked_at": len(files), "taken": 0, "documents": 0, "copies": 0, **{g: 0 for g in GROUPS}, "left_alone": 0,
+                  "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False}
         if dry_run:
-            if ext in OFFICE_EXT or (ext in SOUND_EXT) or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
-                counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
-            else:
-                counts["would_try"] = counts.get("would_try", 0) + 1
-            continue
-        if counts["stopped_early"] or (limit is not None and tried >= limit):
-            counts["not_tried"] += 1
-            row(rel, "not tried", reason="the run stopped before this one" if counts["stopped_early"] else "over the limit; run it again for the rest")
-            continue
-        tried += 1
-        try:
-            res = arrive(con, rel, who=who, source=source)
-        except ArepoError as e:
-            if con.in_transaction:
-                con.rollback()
-            counts[_group(str(e))] += 1
-            row(rel, "refused", reason=str(e))
-            continue
-        except Exception as e:                      # not something Arepo expected: undo any half-written arrival and carry on
-            if con.in_transaction:
-                con.rollback()
-            counts["failed"] += 1
-            failures += 1
-            row(rel, "failed", reason=f"{type(e).__name__}: {e}"[:300])
-            if failures >= MAX_FAILURES:
-                counts["stopped_early"] = True
-            continue
-        ids = [d["doc_id"] for d in res["in_tray"]]
-        if ids:
-            counts["taken"] += 1
-            counts["documents"] += len(ids)
-            row(rel, "taken", " ".join(ids), "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"]))
+            counts["would_try"] = 0
         else:
-            why = (res["not_taken"] or [{"why": "nothing went in the tray"}])[0]["why"]
+            counts["documents_before"] = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+        rows, remembered, state = [], _failed_before(memory), {"unexpected": 0, "tried": 0, "clock": time.time()}
+        remember = dict(remembered)
+
+        def row(rel, outcome, ids="", reason=""):
+            rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason})
+
+        def fail(rel, why):
+            try:
+                st = os.stat(os.path.join(root, *rel.split("/")))
+                remember[rel] = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                pass
+
+        def not_tried(rel):
+            counts["not_tried"] += 1
+            row(rel, "not tried", reason="the run was stopped before this one" if counts["stopped_early"] else "over the limit; run it again for the rest")
+
+        def handle(rel):
+            try:
+                st = os.stat(os.path.join(root, *rel.split("/")))
+            except OSError:
+                st = None
+            if _in_working_folder(rel):
+                counts["left_alone"] += 1
+                return row(rel, "left alone", reason="in one of Arepo's own working folders; never taken in again by this step")
+            if st and 0 <= state["clock"] - st.st_mtime <= STILL_ARRIVING:
+                counts["still_arriving"] += 1
+                return row(rel, "still arriving", reason="changed in the last 2 minutes; run it again later")
+            if st and not retry and remembered.get(rel) == (st.st_size, st.st_mtime_ns):
+                counts["failed_before"] += 1
+                return row(rel, "failed before", reason="failed on an earlier run and hasn't changed; not tried again (use --retry to try it)")
+            ext = os.path.splitext(rel)[1].lower()
+            if dry_run:
+                if ext in OFFICE_EXT or ext in SOUND_EXT or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
+                    counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
+                else:
+                    counts["would_try"] += 1
+                return
+            if counts["stopped_early"] or stop or (limit is not None and state["tried"] >= limit):
+                if stop:
+                    counts["stopped_early"] = True
+                return not_tried(rel)
+            state["tried"] += 1
+            try:
+                res = arrive(con, rel, who=who, source=source)
+            except KeyboardInterrupt:
+                if con.in_transaction:
+                    con.rollback()
+                stop.append("Ctrl-C")
+                counts["stopped_early"] = True
+                state["tried"] -= 1
+                return not_tried(rel)
+            except ArepoError as e:
+                if con.in_transaction:
+                    con.rollback()
+                if "same file" in str(e):
+                    counts["copies"] += 1
+                    return row(rel, "copy", reason=str(e))
+                counts[_group(str(e))] += 1
+                if _group(str(e)) == "no_maker":
+                    fail(rel, str(e))
+                return row(rel, "refused", reason=str(e))
+            except Exception as e:                  # not something Arepo expected: undo any half-written arrival and carry on
+                if con.in_transaction:
+                    con.rollback()
+                counts["failed"] += 1
+                state["unexpected"] += 1
+                fail(rel, str(e))
+                row(rel, "failed", reason=f"{type(e).__name__}: {e}"[:300])
+                if state["unexpected"] >= MAX_FAILURES:
+                    counts["stopped_early"] = True
+                return
+            remember.pop(rel, None)
+            ids = [d["doc_id"] for d in res["in_tray"]]
+            if ids:
+                counts["taken"] += 1
+                counts["documents"] += len(ids)
+                return row(rel, "taken", " ".join(ids), "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"]))
+            if res.get("copy_of") or any("same file" in n["why"] for n in res["not_taken"]):
+                counts["copies"] += 1
+                return row(rel, "copy", reason=f"the same file as one already in the record ({res['copy_of']})" if res.get("copy_of")
+                           else "; ".join(n["why"] for n in res["not_taken"]))
+            why = "; ".join(n["why"] for n in res["not_taken"]) or "nothing could go in the tray"
             counts[_group(why)] += 1
-            row(rel, "refused", reason=why)
-    path = None
-    if report and not dry_run:
-        out = os.path.join(root, "Outputs")
-        confined(con, os.path.join(out, "x"))
-        os.makedirs(out, exist_ok=True)
-        buf = io.StringIO()
-        w = csv.DictWriter(buf, fieldnames=["file", "outcome", "document ids", "reason"], lineterminator="\n")
-        w.writeheader()
-        w.writerows(rows)
-        path = os.path.relpath(_new_file(os.path.join(out, f"arrive-inbox {stamp.strftime('%Y-%m-%d %H%M')}.csv"),
-                                         buf.getvalue().encode("utf-8"), con), root).replace(os.sep, "/")
+            row(rel, "refused", reason=f"nothing could go in: {why}")
+
+        try:
+            for n, rel in enumerate(files, 1):
+                handle(rel)
+                if progress and (n % BATCH == 0 or n == len(files)):
+                    progress(f"Batch {-(-n // BATCH)}: {n} of {len(files)} files done; {counts['taken']} taken ({counts['documents']} documents), "
+                             f"{counts['copies']} copies, {sum(counts[g] for g in GROUPS)} refused, {counts['failed']} failed, "
+                             f"{counts['not_tried']} not tried.")
+        except KeyboardInterrupt:                   # stopped outside an arrival
+            counts["stopped_early"] = True
+        if stop:
+            counts["stopped_early"] = True
+            for rel in files[len(rows):]:
+                not_tried(rel)
+        if not dry_run:
+            if remember != remembered:
+                with open(memory, "w", encoding="utf-8") as f:
+                    json.dump([{"file": k, "size": v[0], "mtime_ns": v[1]} for k, v in sorted(remember.items())], f, indent=1)
+            counts["documents_after"] = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+            counts["adds_up"] = counts["documents_after"] - counts["documents_before"] == counts["documents"]
+            if note:
+                row("(this run)", "note", reason=note)
+        path = None
+        if report and not dry_run:
+            out = os.path.join(root, "Outputs")
+            confined(con, os.path.join(out, "x"))
+            os.makedirs(out, exist_ok=True)
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+            path = os.path.relpath(_new_file(os.path.join(out, f"arrive-inbox {stamp.strftime('%Y-%m-%d %H%M')}.csv"),
+                                             buf.getvalue().encode("utf-8"), con), root).replace(os.sep, "/")
+    finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
+        if not dry_run:
+            try:
+                os.remove(lock)
+            except FileNotFoundError:
+                pass
     refused = sum(counts[g] for g in GROUPS)
     if dry_run:
-        msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts.get('would_try', 0)}; "
+        msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts['would_try']}; "
                f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
-               f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['still_arriving']} still arriving.")
+               f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['still_arriving']} still arriving; "
+               f"{counts['failed_before']} failed before and would not be retried.")
     else:
         msg = (f"Looked at {counts['looked_at']} files. {counts['taken']} arrivals put {counts['documents']} documents in the tray; "
-               f"{refused} refused, {counts['failed']} failed, {counts['left_alone']} left alone, {counts['still_arriving']} still arriving, "
-               f"{counts['not_tried']} not tried." + (f" Stopped early after {MAX_FAILURES} unexpected failures." if counts["stopped_early"] else ""))
-    return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg}
+               f"{counts['copies']} copies of files already in the record, {refused} refused, {counts['failed']} failed, {counts['failed_before']} failed "
+               f"before and not retried, {counts['left_alone']} left alone, {counts['still_arriving']} still arriving, {counts['not_tried']} not tried."
+               + (" Stopped early." if counts["stopped_early"] else "") + (f" {note}" if note else "")
+               + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
+                  f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
+    return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg,
+            "adds_up": counts.get("adds_up", True), "note": note}
