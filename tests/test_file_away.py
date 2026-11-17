@@ -761,3 +761,215 @@ def test_intake_says_it_stays_in_the_inbox_only_when_it_does(case, monkeypatch):
     assert done["filed"] is None and "stays in the Inbox" not in done["not_filed"] and "move them back by hand" in done["not_filed"]
     assert dest2 in done["not_filed"] and other in done["not_filed"] and os.path.exists(dest2)
     assert con.execute("SELECT status FROM intakes WHERE doc_id = ?", (doc2,)).fetchone()[0] == "complete"
+
+
+# ------------------------------------------------ R114 finding 2: a kill in the middle leaves a plan to finish or undo from
+KILLER = r'''
+import os, sys
+from arepo import filing
+from arepo.db import connect
+mode, db, doc = sys.argv[1:4]
+if mode == "between":                     # dead after the second file has moved (the document and its first companion)
+    real, n = filing._rename_noreplace, [0]
+    def mover(s, d):
+        real(s, d)
+        n[0] += 1
+        if n[0] == 2:
+            os._exit(9)
+    filing._rename_noreplace = mover
+elif mode == "before-commit":             # dead with every file moved and the record written but not committed
+    real_vouch = filing.vouch
+    def vouch(*a, **k):
+        real_vouch(*a, **k)
+        os._exit(9)
+    filing.vouch = vouch
+elif mode == "after-commit":              # dead after the commit, before the plan is removed
+    filing._drop_plan = lambda p: os._exit(9)
+filing.file_away(connect(db), doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+os._exit(0)
+'''
+
+
+def _killed(db, doc, mode):
+    import subprocess
+    import sys
+    code_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, "-c", KILLER, mode, db, doc], cwd=code_dir, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 9, (r.returncode, r.stderr[-2000:])
+
+
+def _plan_file(db):
+    return db + ".filing-plan.json"
+
+
+def _db_of(con):
+    return con.execute("PRAGMA database_list").fetchone()[2]
+
+
+STEM = "Filed/Evidence/2026-11-01 Call with the office ({doc})"
+
+
+def _all_filed(con, folder, doc):
+    stem = STEM.format(doc=doc)
+    assert _files_in(os.path.join(folder, "Inbox")) == []
+    assert _files_in(os.path.join(folder, "Filed")) == sorted(f[len("Filed/"):] for f in (stem + ".m4a", stem + ".pdf", stem + " transcript.txt"))
+    assert con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == os.path.join(folder, *(stem + ".pdf").split("/"))
+    assert not os.path.exists(_plan_file(_db_of(con)))
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text
+
+
+@pytest.mark.parametrize("mode", ["between", "before-commit"])
+def test_after_a_kill_mid_filing_the_check_is_red_and_the_next_filing_puts_the_files_back_and_finishes(lanes_db, monkeypatch, mode):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    before = _record(con)
+    inbox_before = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder) if f.startswith("Inbox/")}
+    con.close()
+    _killed(db, doc, mode)
+    assert os.path.exists(_plan_file(db))
+    con = connect(db)
+    assert _files_in(os.path.join(folder, "Filed"))                          # files really are moved
+    assert _record(con) == before                                            # and the record isn't
+    plan = filing.pending_plan(con)
+    assert plan["doc_id"] == doc and len(plan["moves"]) >= 2 and all(m["from"].startswith("Inbox/") for m in plan["moves"])
+    assert filing.inbox_left(con)["interrupted_filing"]["doc_id"] == doc
+    text, blocking, summ = run_check(con)
+    assert blocking >= 1 and "filing was interrupted" in text and doc in text and summ["filing_interrupted"] == 1
+    r = filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    assert r["to"] == STEM.format(doc=doc) + ".pdf"
+    assert {f: _bytes(os.path.join(folder, "Filed", *f.split("/")[1:])) for f in []} == {}
+    _all_filed(con, folder, doc)
+    assert "interrupted_filing" not in filing.inbox_left(con) and filing.pending_plan(con) is None
+    for f, content in inbox_before.items():                                  # every file is the very same one as before
+        stem = STEM.format(doc=doc)
+        suffix = {".m4a": ".m4a", ".txt": " transcript.txt", ".pdf": ".pdf"}[os.path.splitext(f)[1]]
+        assert _bytes(os.path.join(folder, *(stem + suffix).split("/"))) == content
+
+
+def test_a_kill_after_the_commit_leaves_only_a_plan_and_the_next_filing_just_clears_it(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    con.close()
+    _killed(db, doc, "after-commit")
+    con = connect(db)
+    assert os.path.exists(_plan_file(db)) and _files_in(os.path.join(folder, "Inbox")) == []
+    n = con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    with pytest.raises(ArepoError, match="already filed as"):               # nothing to put back: it is filed; the plan is just cleared
+        filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
+    _all_filed(con, folder, doc)
+
+
+def test_a_file_in_the_way_after_a_kill_stops_the_recovery_and_changes_nothing(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    before = _record(con)
+    con.close()
+    _killed(db, doc, "between")
+    other = os.path.join(folder, "Inbox", "call.m4a")                        # the companion's old place, taken by a different file
+    with open(other, "wb") as f:
+        f.write(b"a newcomer")
+    con = connect(db)
+    state = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)}
+    plan_text = _bytes(_plan_file(db))
+    with pytest.raises(ArepoError) as err:
+        filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    msg = str(err.value)
+    assert other in msg and "Nothing was changed in the record" in msg
+    assert {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)} == state       # no file moved at all
+    assert _bytes(_plan_file(db)) == plan_text and _record(con) == before                 # the plan is kept
+    assert filing.pending_plan(con)["doc_id"] == doc and run_check(con)[1] >= 1
+    os.remove(other)                                                         # put right by hand: the next filing finishes
+    filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    _all_filed(con, folder, doc)
+
+
+def test_a_half_made_link_after_a_kill_is_tidied_and_an_unreadable_plan_is_refused(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    con.execute("PRAGMA wal_checkpoint")
+    before = _record(con)
+    plan_path = _plan_file(db)
+    with open(plan_path, "w") as f:
+        f.write("{ this is not a plan")
+    state = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)}
+    with pytest.raises(ArepoError, match="plan.*(read|understand)"):
+        filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    assert {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)} == state and _record(con) == before
+    assert _bytes(plan_path) == b"{ this is not a plan"
+    assert run_check(con)[1] >= 1 and filing.pending_plan(con)["unreadable"]
+    os.remove(plan_path)
+    # a kill in the middle of the link-then-unlink fallback leaves both names for the one file: recovery removes the new name
+    src = os.path.join(folder, "Inbox", "call.m4a")
+    dest = os.path.join(folder, "Filed", "Evidence", "x.m4a")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.link(src, dest)
+    sha = sha256_file(src)
+    held = os.path.join(folder, "Filed", "Evidence", f"2026-11-01 Call with the office ({doc}).pdf")
+    with open(plan_path, "w") as f:
+        json.dump({"doc_id": doc, "main": held, "moves": [[src, dest, sha]]}, f)
+    filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    assert not os.path.exists(os.path.join(folder, "Filed", "Evidence", "x.m4a"))
+    _all_filed(con, folder, doc)
+
+
+def test_the_plan_is_beside_the_database_while_files_move_and_gone_after_every_ending(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    db = _db_of(con)
+    seen = {}
+    real = filing._rename_noreplace
+
+    def peek(s, d):
+        if os.path.exists(_plan_file(db)) and "plan" not in seen:
+            seen["plan"] = json.load(open(_plan_file(db)))
+        real(s, d)
+
+    monkeypatch.setattr(filing, "_rename_noreplace", peek)
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+    filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    src = os.path.join(folder, "Inbox", "unnamed.pdf")
+    assert seen["plan"] == {"doc_id": doc, "main": dest, "moves": [[src, dest, sha256_file(dest)]]}
+    assert not os.path.exists(_plan_file(db)) and not os.path.exists(_plan_file(db) + ".tmp")
+
+
+def test_when_the_record_cant_be_written_the_file_goes_back_and_no_plan_is_left(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    db = _db_of(con)
+    monkeypatch.setattr(filing, "vouch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the disk filled up")))
+    with pytest.raises(RuntimeError):
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert os.path.exists(os.path.join(folder, "Inbox", "unnamed.pdf")) and not os.path.exists(_plan_file(db))
+    assert run_check(con)[1] == 0
+
+
+def test_a_file_that_cant_be_put_back_keeps_the_plan(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    db = _db_of(con)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+
+    def broken(*a, **k):
+        with open(old, "wb") as f:
+            f.write(b"a newcomer")
+        raise RuntimeError("the disk filled up")
+
+    monkeypatch.setattr(filing, "vouch", broken)
+    with pytest.raises(ArepoError, match="put back"):
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert os.path.exists(_plan_file(db)) and filing.pending_plan(con)["doc_id"] == doc
+    assert run_check(con)[1] >= 1

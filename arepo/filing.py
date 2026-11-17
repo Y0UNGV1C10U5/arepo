@@ -186,6 +186,123 @@ def _put_back(moved: list, also: list = ()) -> None:
                           + "; ".join(stuck) + ". The record still says their old places: move them back by hand.", stuck)
 
 
+# ------------------------------------------------------------------------------- the plan: what a kill leaves to go on from
+def _plan_path(con) -> str | None:
+    """Where the filing plan is kept: beside the database file, '<database file name>.filing-plan.json'. None for a database
+    that isn't a file."""
+    db = con.execute("PRAGMA database_list").fetchone()[2]
+    return (db + ".filing-plan.json") if db else None
+
+
+def _write_plan(path: str | None, doc_id: str, main: str, steps: list) -> None:
+    """Write the plan (the document, its main new place, and each move as [from, to, fingerprint], whole paths) before the
+    first move: to a temporary name, flushed to the disk, then put in place in one step. Only while holding the write lock."""
+    if not path:
+        return
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"doc_id": doc_id, "main": main, "moves": [list(m) for m in steps]}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    try:
+        fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _drop_plan(path: str | None) -> None:
+    """Remove the plan (it is fine if it's already gone)."""
+    if path:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def _read_plan(path: str | None):
+    """The plan as written, None if there isn't one; ArepoError if it can't be read."""
+    if not path or not os.path.lexists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            plan = json.load(f)
+        if not (isinstance(plan, dict) and isinstance(plan["doc_id"], str) and isinstance(plan["main"], str)
+                and all(isinstance(m, list) and len(m) == 3 and all(isinstance(x, str) for x in m) for m in plan["moves"])):
+            raise ValueError("not a plan")
+        return plan
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ArepoError(f"A filing was interrupted, but its plan ({path}) can't be read or understood ({type(e).__name__}). "
+                         "Nothing was changed, in the record or among the files. Look at the files named in it by hand, then remove "
+                         "the plan file.") from None
+
+
+def pending_plan(con):
+    """Read-only: the filing an interrupted run left behind, as {'doc_id', 'to' (the main file's new place), 'moves': [{'from',
+    'to'}]} with places relative to the case folder; None if there is none. A plan that can't be read comes back as
+    {'unreadable': <why>}. (A filing running right now in another program has a plan too, for as long as its moves take.)"""
+    path = _plan_path(con)
+    try:
+        plan = _read_plan(path)
+    except ArepoError as e:
+        return {"unreadable": str(e)}
+    if plan is None:
+        return None
+    root = case_folder(con)
+    rel = lambda p: _rel(root, p) if os.path.isabs(p) else p
+    return {"doc_id": plan["doc_id"], "to": rel(plan["main"]), "moves": [{"from": rel(a), "to": rel(b)} for a, b, _ in plan["moves"]]}
+
+
+def recover(con) -> None:
+    """Deal with a plan an interrupted filing left, before anything else is filed. Call it holding the write lock.
+    If the record already says the plan's document is held at its new place, the filing was finished and only the plan is
+    removed. Otherwise the planned moves are looked at in reverse: a file at its new place with the planned fingerprint and
+    nothing at its old place is moved back (never over anything); a file still at its old place with nothing at the new one
+    needs nothing; the old and new names being one and the same file (a link made, the old name not yet removed) is tidied by
+    removing the new name. Anything else is left and named, and then nothing is moved at all: the plan stays and this refuses.
+    The record is never changed."""
+    path = _plan_path(con)
+    plan = _read_plan(path)
+    if plan is None:
+        return
+    held = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (plan["doc_id"],)).fetchone()
+    if held and held[0] == plan["main"]:
+        _drop_plan(path)
+        return
+    todo, stuck = [], []
+    for src, dest, sha in reversed(plan["moves"]):
+        try:
+            at_new = os.path.isfile(dest) and not os.path.islink(dest) and sha256_file(dest) == sha
+            at_old = os.path.lexists(src)
+            if at_new and not at_old:
+                todo.append(("back", src, dest))
+            elif at_new and at_old and not os.path.islink(src) and os.path.samefile(src, dest):
+                todo.append(("unlink", src, dest))
+            elif at_old and not os.path.lexists(dest):
+                pass
+            else:
+                stuck.append(f"{dest} (was {src})")
+        except OSError:
+            stuck.append(f"{dest} (was {src})")
+    for what, src, dest in ([] if stuck else todo):
+        try:
+            if what == "back":
+                _rename_noreplace(dest, src)
+            else:
+                os.unlink(dest)
+        except OSError:
+            stuck.append(f"{dest} (was {src})")
+    if stuck:
+        raise ArepoError(f"A filing of {plan['doc_id']} was interrupted, and these files couldn't be put back where they were: "
+                         + "; ".join(stuck) + ". Nothing was changed in the record, and the plan is kept: sort those files out by "
+                         "hand (the old place should hold the file, the new place nothing), then file again.")
+    _drop_plan(path)
+
+
 def moves(con) -> dict:
     """{(where a file was, its fingerprint): where it is now}, from the log's file-away entries, each followed to its end.
     The fingerprint keeps a later file that arrives under an old name apart from the one filed away."""
@@ -335,6 +452,7 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
     root = case_folder(con)
     begin_write(con)
     try:
+        recover(con)
         d = con.execute("SELECT * FROM documents WHERE doc_id = ?", ((doc_id or "").strip(),)).fetchone()
         if not d:
             raise ArepoError(f"There's no document {doc_id}. Documents look like DOC0412. Nothing was moved.")
@@ -401,8 +519,9 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             plan.append((p, to, got))
         os.makedirs(folder, exist_ok=True)
         confined(con, os.path.join(folder, "x"))
-        moved = []
+        moved, plan_file = [], _plan_path(con)
         try:
+            _write_plan(plan_file, doc_id, dest, [(src, dest, sha)] + plan)
             _move(src, dest, sha)
             moved.append((src, dest))
             for p, to, got in plan:
@@ -415,8 +534,11 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             con.commit()
         except BaseException as e:
             con.rollback()
-            _put_back(moved, e.stuck if isinstance(e, FilingStuck) else [])
+            _put_back(moved, e.stuck if isinstance(e, FilingStuck) else [])      # raises, keeping the plan, if any file is stuck
+            if not isinstance(e, FilingStuck):
+                _drop_plan(plan_file)
             raise
+        _drop_plan(plan_file)
     except Exception:
         if con.in_transaction:
             con.rollback()
@@ -496,7 +618,8 @@ def inbox_left(con) -> dict:
                     row["same_file_as"] = same_as[rel]
                 unknown.append(row)
     items = docs + sorted(unknown, key=lambda r: r["file"]) + folders
-    return {"items": items,
+    interrupted = pending_plan(con)
+    return {**({"interrupted_filing": interrupted} if interrupted else {}), "items": items,
             "counts": {"documents": len(docs), "taken_in_not_filed": sum(1 for r in docs if r["intake"] == "done"),
                        "not_in_the_record": len(unknown), "delivery_folders": len(folders)},
             "note": ("Names only: nothing in these files was opened or read. A document leaves the Inbox when it's filed "
