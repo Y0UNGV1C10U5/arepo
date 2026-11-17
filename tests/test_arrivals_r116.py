@@ -142,3 +142,26 @@ def test_a_file_that_was_there_before_the_failed_arrival_is_never_removed(lanes_
     assert _tree(folder) == before and mine.read_bytes() == b"%PDF made up, here before"
 
 
+
+# --------------------------------------------------------------------------------------------------------- P2
+def test_an_email_attached_to_an_email_is_kept_whole_beside_it(lanes_db, stand_in):
+    folder = os.path.dirname(lanes_db)
+    inner = _mail(folder, name="inner.eml", subject="The forwarded inner subject", body="Inner words.", folder="elsewhere")
+
+    def fwd(m):
+        m.add_attachment(email.message_from_bytes(inner.read_bytes(), policy=email.policy.default))
+
+    _mail(folder, name="fwd.eml", subject="Fwd: something", attachments=[fwd])
+    con = connect(lanes_db)
+    res = arrive(con, "Inbox/fwd.eml", who="Hermes")
+    assert len(res["in_tray"]) == 1
+    n, = res["not_taken"]
+    assert n["file"].endswith(".eml") and "a forwarded email, kept beside the email; take it in as an arrival of its own if it matters" in n["why"]
+    kept = Path(folder) / "Inbox" / f"{arrivals.now()[:10]} arrivals" / n["file"]
+    assert kept.stat().st_size > 0
+    parsed = email.message_from_bytes(kept.read_bytes(), policy=email.policy.default)
+    assert parsed["Subject"] == "The forwarded inner subject" and "Inner words." in parsed.get_content()
+    log = _logs(con)[0]
+    assert sha256_file(str(kept)) in json.dumps(log) and sha256_file(str(kept)) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
