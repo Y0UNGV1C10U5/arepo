@@ -866,3 +866,92 @@ def test_the_kernels_no_replace_move_refuses_an_existing_place(tmp_path):
     with pytest.raises(FileExistsError):
         filing._rename_noreplace(str(a), str(b))
     assert a.read_bytes() == b"A" and b.read_bytes() == b"B"
+
+
+# ------------------------------------------- R114 finding 3: a move whose new place can't be read is put back
+def _unreadable_at(monkeypatch, filing, where, also=None):
+    """Reading the fingerprint of 'where' fails (the disk, a permission), after the file moved there; also() runs just then."""
+    real = filing.sha256_file
+
+    def read(p):
+        if p == where:
+            if also:
+                also()
+            raise OSError(5, "Input/output error")
+        return real(p)
+
+    monkeypatch.setattr(filing, "sha256_file", read)
+
+
+def test_a_move_whose_new_place_cant_be_read_is_put_back_and_the_record_stays(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+    before, mine = _record(con), _bytes(old)
+    _unreadable_at(monkeypatch, filing, dest)
+    with pytest.raises(ArepoError, match="put back") as err:
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert "couldn't be put back" not in str(err.value) and "Nothing was moved" in str(err.value)
+    assert _bytes(old) == mine and not os.path.lexists(dest)
+    assert _record(con) == before and run_check(con)[1] == 0
+
+
+def test_a_companion_that_cant_be_read_at_its_new_place_puts_every_file_back(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    m4a = os.path.join(folder, "Filed", "Evidence", f"2026-11-01 Call ({doc}).m4a")
+    inbox_before = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder) if f.startswith("Inbox/")}
+    before = _record(con)
+    _unreadable_at(monkeypatch, filing, m4a)
+    with pytest.raises(ArepoError, match="put back"):
+        filing.file_away(con, doc, kind="evidence", title="Call", date="2026-11-01", who="Hermes")
+    assert {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder) if f.startswith("Inbox/")} == inbox_before
+    assert _files_in(os.path.join(folder, "Filed")) == [] and _record(con) == before and run_check(con)[1] == 0
+
+
+def test_a_file_that_cant_be_read_or_put_back_is_named_with_both_places(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+
+    def old_place_taken():
+        with open(old, "wb") as f:
+            f.write(b"a newcomer at the old place")
+
+    _unreadable_at(monkeypatch, filing, dest, also=old_place_taken)
+    with pytest.raises(ArepoError) as err:
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert old in str(err.value) and dest in str(err.value) and _bytes(old) == b"a newcomer at the old place" and os.path.exists(dest)
+    # intake's own report must not say it stays in the Inbox when it doesn't
+    from arepo.db import ArepoError as AE
+    assert isinstance(err.value, AE) and getattr(err.value, "stuck", None)
+
+
+def test_intake_says_it_stays_in_the_inbox_only_when_it_does(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-04 Order after hearing ({doc}).pdf")
+    _unreadable_at(monkeypatch, filing, dest)
+    done = _take_in(con, doc, kind="court", title="Order after hearing", date="2026-11-04")
+    assert done["filed"] is None and "put back" in done["not_filed"] and "stays in the Inbox" in done["not_filed"] and os.path.exists(old)
+    assert run_check(con)[1] == 0
+    monkeypatch.undo()
+    other = _pdf(os.path.join(folder, "Inbox", "scan0009.pdf"), lines=("A SECOND MADE-UP PAGE",))
+    doc2 = ik.add_document(con, other, who="Hermes")["doc_id"]
+    dest2 = os.path.join(folder, "Filed", "Court", f"2026-11-04 Second order ({doc2}).pdf")
+
+    def taken():
+        with open(other, "wb") as f:
+            f.write(b"a newcomer at the old place")
+
+    _unreadable_at(monkeypatch, filing, dest2, also=taken)
+    done = _take_in(con, doc2, kind="court", title="Second order", date="2026-11-04")
+    assert done["filed"] is None and "stays in the Inbox" not in done["not_filed"] and "move them back by hand" in done["not_filed"]
+    assert dest2 in done["not_filed"] and other in done["not_filed"] and os.path.exists(dest2)
+    assert con.execute("SELECT status FROM intakes WHERE doc_id = ?", (doc2,)).fetchone()[0] == "complete"
