@@ -591,7 +591,7 @@ def cmd_arrive(a):
 def cmd_arrive_inbox(a):
     from .arrivals import SMALL_PICTURE, _kept_said, arrive_inbox
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
-                       progress=None if a.dry_run else (lambda line: print(line, flush=True)))
+                       hold=a.hold, progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
     if a.dry_run:
         k, att = c["kept_beside"], c["attachments"]
@@ -609,7 +609,7 @@ def cmd_arrive_inbox(a):
                      f"Would refuse: office files {c['office_file']}, recordings {c['recording']}, unknown kinds {c['unreadable_kind']}.",
                      f"Left alone (Arepo's working folders): {c['left_alone']}. In folders inside the Inbox, left alone: {c['in_a_folder']} files "
                      f"in {c['folders_left_alone']} folders. Still arriving: {c['still_arriving']}. Failed before, would not be retried: "
-                     f"{c['failed_before']}."):
+                     f"{c['failed_before']}.", f"Held back (listed as strong matches): {c['held_back']}."):
             print(line)
         return 0
     print(f"Looked at {c['looked_at']} files in the Inbox that the record doesn't know.")
@@ -623,6 +623,7 @@ def cmd_arrive_inbox(a):
           + (" (use --folders to take these too)." if c["in_a_folder"] else "."))
     print(f"Left alone (Arepo's working folders): {c['left_alone']}. Still arriving: {c['still_arriving']}. Failed: {c['failed']}. "
           f"Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.")
+    print(f"Held back (listed as strong matches), left in the Inbox: {c['held_back']}.")
     print(f"Documents in the record: {c['documents_before']} before, {c['documents_after']} after; {c['documents']} put in the tray.")
     if res["note"]:
         print(res["note"])
@@ -1257,6 +1258,8 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="Read every file and say what a real run would do, with counts; change nothing and write no report.")
     s.add_argument("--folders", action="store_true", help="also take files inside folders in the Inbox. Without it only files loose at "
                    "the top of the Inbox are taken, and every folder there is left alone")
+    s.add_argument("--hold", metavar="CSVFILE", default=None, help="A match report (csv with the columns 'file', 'grade' and 'candidate documents'). "
+                   "Every file it grades 'strong' is not tried and is left in the Inbox; the others are tried and their grade is said in the report.")
     s.set_defaults(fn=cmd_arrive_inbox)
 
     s = sub.add_parser("inbox-left", help="What's still in the case folder's Inbox, by record document, with the files the record doesn't know "

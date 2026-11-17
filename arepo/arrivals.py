@@ -752,6 +752,32 @@ def _failed_before(path: str) -> dict:
         return {}
 
 
+HELD_WHY = "may already be in the record in another form (see the match report); left in the Inbox for Andy to settle"
+
+
+def _read_hold(path: str) -> dict:
+    """{file (relative to the case folder): its grade} from a match report (a csv with the columns 'file', 'grade' and
+    'candidate documents'). A list that can't be read, or has no 'file' or 'grade' column, is an error, said in plain words."""
+    import csv
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            names = [(n or "").strip().lower() for n in (reader.fieldnames or [])]
+            if "file" not in names or "grade" not in names:
+                raise ArepoError(f"The hold list {os.path.basename(path)} has no {'file' if 'file' not in names else 'grade'} column (it needs "
+                                 "'file' and 'grade'), so it can't be used. Nothing was done.")
+            keys = {(n or "").strip().lower(): n for n in reader.fieldnames}
+            grades = {}
+            for r in reader:
+                rel = (r.get(keys["file"]) or "").strip().replace("\\", "/").removeprefix("./")
+                grade = (r.get(keys["grade"]) or "").strip().lower()
+                if rel and (grade == "strong" or rel not in grades):      # a strong row for a file is never hidden by another
+                    grades[rel] = grade
+            return grades
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        raise ArepoError(f"The hold list {path} can't be read ({type(e).__name__}: {e}). Nothing was done.") from None
+
+
 def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
     """What a real run would do with one file, worked out by reading it and asking the same questions the real arrival asks
     (_attachments, _content_sha, _copy_of, _same_message, _kind and the name helpers), with no PDF made and nothing written.
@@ -821,7 +847,7 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
 
 
 def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True,
-                 retry: bool = False, progress=None, folders: bool = False) -> dict:
+                 retry: bool = False, progress=None, folders: bool = False, hold: str = None) -> dict:
     """Put every file waiting in the case folder's Inbox (the ones the record doesn't know) in the tray, one arrival at a time,
     with no AI. Each is its own arrival, exactly as 'arrive' does it. One that can't go in is noted with why and the rest go on;
     a copy of a file already in the record is counted as a copy, not a refusal. An unexpected failure (or no PDF maker working)
@@ -842,6 +868,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
     who = (who or "").strip()
     if not who:
         raise ArepoError("Say who is putting it in the tray: a person's name, or the AI's.")
+    graded = _read_hold(hold) if hold else {}            # before anything is done: a list that can't be used stops the run
     root, dbf = case_folder(con), _db_file(con)
     lock, memory = dbf + ".arrive-inbox.lock", dbf + ".arrive-inbox-failed.json"
     stamp = datetime.datetime.now()
@@ -856,7 +883,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
         counts = {"looked_at": len(files), "taken": 0, "documents": 0, "copies": 0, **{g: 0 for g in GROUPS}, "left_alone": 0,
                   "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False,
-                  "in_a_folder": 0, "folders_left_alone": 0, "flagged": 0, "kept_beside": {k: 0 for k in KEPT}}
+                  "in_a_folder": 0, "folders_left_alone": 0, "flagged": 0, "kept_beside": {k: 0 for k in KEPT}, "held_back": 0}
         in_folders = set()
         seen = {"docs": {}, "arrived": {}, "mid": {}}           # for a dry run: what the files before this one would have put in the record
         if dry_run:
@@ -869,6 +896,8 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         remember = dict(remembered)
 
         def row(rel, outcome, ids="", reason=""):
+            if graded.get(rel) and outcome != "held back":          # a file the hold list grades short of strong is tried; its grade is said
+                reason = (reason + "; " if reason else "") + f"match grade: {graded[rel]}"
             rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason})
 
         def fail(rel, why):
@@ -927,6 +956,9 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 counts["folders_left_alone"] = len(in_folders)
                 return row(rel, "left alone", reason="in a folder inside the Inbox; this step takes only files loose at the top of "
                                                      "the Inbox (use --folders to take these too)")
+            if graded.get(rel) == "strong":
+                counts["held_back"] += 1
+                return row(rel, "held back", reason=HELD_WHY)
             if st and 0 <= state["clock"] - st.st_mtime <= STILL_ARRIVING:
                 counts["still_arriving"] += 1
                 return row(rel, "still arriving", reason="changed in the last 2 minutes; run it again later")
@@ -1043,7 +1075,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
                f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['in_a_folder']} files in "
                f"{counts['folders_left_alone']} folders inside the Inbox left alone; {counts['still_arriving']} still arriving; "
-               f"{counts['failed_before']} failed before and would not be retried.")
+               f"{counts['failed_before']} failed before and would not be retried; {counts['held_back']} held back.")
     else:
         msg = (f"Looked at {counts['looked_at']} files. {counts['taken']} arrivals put {counts['documents']} documents in the tray; "
                f"{counts['copies']} copies of files already in the record, {refused} refused, {counts['failed']} failed, {counts['failed_before']} failed "
@@ -1052,6 +1084,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                + (f" {counts['flagged']} taken but flagged (same Message-ID as an earlier arrival, other content)." if counts["flagged"] else "")
                + (f" {sum(counts['kept_beside'].values())} attachments kept beside their email ({_kept_said(counts['kept_beside'])})."
                   if sum(counts["kept_beside"].values()) else "")
+               + (f" {counts['held_back']} held back (listed as strong matches), left in the Inbox." if counts["held_back"] else "")
                + (" Stopped early." if counts["stopped_early"] else "") + (f" {note}" if note else "")
                + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
