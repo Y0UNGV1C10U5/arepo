@@ -772,6 +772,46 @@ WHERE coalesce((SELECT c.change FROM front_changes c
                 WHERE (c.front_id = l.target_id AND c.item_id = l.from_id) OR (c.front_id = l.from_id AND c.item_id = l.target_id)
                 ORDER BY c.seq DESC LIMIT 1), '') != 'taken off';
 
+-- Taking things out of view (version 10, R101; Andy, 16 November 2026: "its my record my app, if i want something out we take it
+-- out"). Only the case's owner does it, and each change is a row of its own: 'out of view' (hidden from every list, page,
+-- search and session start, and from the AI, but kept whole and checked) and 'brought back'. 'erased' is for a later, separate
+-- step and is not written yet. Rows are kept as written: never changed or removed. The latest change for a thing decides
+-- whether it is out of view; hidden_now is the one filter every reader goes through. A document's pages, their banked words and
+-- the machine-read file go out of view with it.
+CREATE TABLE IF NOT EXISTS taken_out (
+  seq          INTEGER PRIMARY KEY,
+  item_id      TEXT NOT NULL,                 -- a note, evidence item, front, ruling, decision, draft, open item, suggestion, clock, letter, contradiction, fact, statement or document
+  kind         TEXT NOT NULL,
+  change       TEXT NOT NULL CHECK (change IN ('out of view', 'brought back', 'erased')),
+  at           TEXT NOT NULL,
+  by           TEXT NOT NULL,                 -- whose word: the case's owner
+  why          TEXT NOT NULL,                 -- never the thing's own words (the log keeps a why for good)
+  words_sha256 TEXT NOT NULL,                 -- the fingerprint of everything that is the thing's own, as it stood at this change
+  detail_json  TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS taken_out_item ON taken_out(item_id, seq);
+CREATE TRIGGER IF NOT EXISTS taken_out_no_update BEFORE UPDATE ON taken_out
+BEGIN SELECT RAISE(ABORT, 'A change to what is out of view is kept as it was recorded.'); END;
+CREATE TRIGGER IF NOT EXISTS taken_out_no_delete BEFORE DELETE ON taken_out
+BEGIN SELECT RAISE(ABORT, 'A change to what is out of view is kept as it was recorded.'); END;
+CREATE TRIGGER IF NOT EXISTS taken_out_no_replace BEFORE INSERT ON taken_out WHEN EXISTS (SELECT 1 FROM taken_out WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'A change to what is out of view is kept as it was recorded.'); END;
+-- What was taken out and not brought back: each thing's latest change, if it isn't 'brought back'.
+CREATE VIEW IF NOT EXISTS taken_out_now AS
+SELECT t.item_id FROM taken_out t
+WHERE t.change != 'brought back' AND t.seq = (SELECT max(seq) FROM taken_out WHERE item_id = t.item_id);
+-- Everything out of view: those, and what goes with a document (its pages by stamp and by page id, their banked words and its
+-- machine-read file entry with that entry's own pages).
+CREATE VIEW IF NOT EXISTS hidden_now AS
+SELECT item_id FROM taken_out_now
+UNION SELECT p.stamp FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now)
+UNION SELECT p.page_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now)
+UNION SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now) AND p.bank_id IS NOT NULL
+UNION SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now) AND i.bank_file IS NOT NULL
+UNION SELECT b.bank_id FROM bank b WHERE b.parent_id IN (
+  SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now) AND p.bank_id IS NOT NULL
+  UNION SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now) AND i.bank_file IS NOT NULL);
+
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (
   seq         INTEGER PRIMARY KEY,
