@@ -298,11 +298,48 @@ def _safe(name: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ into the tray
+def _clean_up(trail: dict) -> int:
+    """Remove the files one failed arrival made (and the day's arrivals folder, if it made that and it is now empty).
+    Only what the call itself made: never a file that was there before. Returns how many files it removed."""
+    gone = 0
+    for f in reversed(trail["files"]):
+        try:
+            if os.path.isfile(f) and not os.path.islink(f):
+                os.remove(f)
+                gone += 1
+        except OSError:
+            pass
+    for d in trail["folders"]:                  # deepest first; a folder with anything else in it is left
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    return gone
+
+
 def arrive(con, path: str, *, who: str, source: str = None, transcript: str = None, transcribed_by: str = None,
            allow_outside: bool = False) -> dict:
     """Put an arrival in the intake tray as a PDF (or as the PDF or picture it already is). The original is kept: a file
     from outside the case folder is copied into its Inbox; whatever is made from it is saved beside it under a new name.
-    Returns the documents now in the tray, what was made, and anything that couldn't go in, with why."""
+    Returns the documents now in the tray, what was made, and anything that couldn't go in, with why. If the whole arrival
+    fails, the files this call made (and only those) are removed again, and the error says so."""
+    trail = {"files": [], "folders": []}
+    try:
+        return _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, trail)
+    except BaseException as e:
+        if con.in_transaction:
+            con.rollback()
+        gone = _clean_up(trail)
+        if gone and isinstance(e, ArepoError):
+            said = re.sub(r"\s*Nothing was added\.?\s*$", "", str(e)).rstrip()
+            raise ArepoError(f"{said} The {gone} {'file' if gone == 1 else 'files'} this arrival had made {'were' if gone > 1 else 'was'} "
+                             "removed again, and nothing was added.") from e
+        if gone and hasattr(e, "add_note"):
+            e.add_note(f"The {gone} {'file' if gone == 1 else 'files'} this arrival had made {'were' if gone > 1 else 'was'} removed again; nothing was added.")
+        raise
+
+
+def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, trail) -> dict:
     from .drafts import case_folder, confined, locate
     from .intake import add_document
     who = (who or "").strip()
@@ -322,6 +359,16 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
                          "put that in the tray. Nothing was added.")
     folder = os.path.join(case_folder(con), *ARRIVALS, f"{now()[:10]} arrivals")
     confined(con, os.path.join(folder, "x"))
+    d = folder
+    while not os.path.isdir(d):                        # the folders this call will make, so it may take them away again
+        trail["folders"].append(d)
+        d = os.path.dirname(d)
+
+    def make_file(where: str, data: bytes) -> str:
+        made_at = _new_file(where, data, con)
+        trail["files"].append(made_at)                 # every file this call makes, as it is made
+        return made_at
+
     sha = sha256_file(real)
     if ext not in AS_IS:        # a PDF or picture is refused by its own fingerprint when it goes in the tray; the rest here
         was = _arrived_before(con, sha)
@@ -332,7 +379,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     if kept is None:                                   # from outside the case folder: the original is copied in first
         os.makedirs(folder, exist_ok=True)
         with open(real, "rb") as f:
-            original = _new_file(os.path.join(folder, _safe(name)), f.read(), con)
+            original = make_file(os.path.join(folder, _safe(name)), f.read())
         if sha256_file(original) != sha:
             raise ArepoError(f"The copy of {name} doesn't match the original. Check the disk; nothing was added.")
     src = (source or "").strip()
@@ -341,7 +388,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     def save_pdf(markup: str, stem: str, what: str, src: str, src_sha: str) -> str:
         data, maker = page_to_pdf(markup, stem)
         os.makedirs(folder, exist_ok=True)
-        out = _new_file(os.path.join(folder, _safe(stem) + ".pdf"), data, con)
+        out = make_file(os.path.join(folder, _safe(stem) + ".pdf"), data)
         # The file it was made from, with its fingerprint, so filing away can take that file with it (R109).
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
@@ -379,16 +426,18 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         tray(pdf, said)
         for a in atts:
             os.makedirs(folder, exist_ok=True)
-            saved = _new_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"], con)
+            saved = make_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"])
             aext = os.path.splitext(a["name"])[1].lower()
             asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
             if aext in AS_IS:
                 tray(saved, asaid)
-            elif aext in TEXT_EXT + DATA_EXT:
-                tray(save_pdf(text_page(a["data"], a["name"], a["sha256"], "the attachment"), os.path.splitext(saved)[0], a["name"],
-                              saved, a["sha256"]), asaid)
-            elif aext in WEB_EXT:
-                tray(save_pdf(web_page(a["data"], a["name"], a["sha256"]), os.path.splitext(saved)[0], a["name"], saved, a["sha256"]), asaid)
+            elif aext in TEXT_EXT + DATA_EXT + WEB_EXT:
+                try:
+                    page = (web_page(a["data"], a["name"], a["sha256"]) if aext in WEB_EXT
+                            else text_page(a["data"], a["name"], a["sha256"], "the attachment"))
+                    tray(save_pdf(page, os.path.splitext(saved)[0], a["name"], saved, a["sha256"]), asaid)
+                except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
+                    not_taken.append({"file": os.path.basename(saved), "why": f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}"})
             else:
                 not_taken.append({"file": os.path.basename(saved), "why": (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
                                   if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email.")})
