@@ -467,3 +467,48 @@ def test_dynamic_programs_that_do_not_name_arepo_or_the_record_are_left_alone(ju
 
 def test_a_dynamic_program_that_names_the_record_file_is_asked(judge):
     assert judge("$S live.db 'select 1'") == BARE
+
+
+# ---- Claude's read of 18 November 2026: two places the wrapper fix was LESS strict than the guard before it ----
+TAKE_OUT = "arepo take-out N12 --who Andy --why x --preview abc"
+
+
+def test_an_alias_never_hides_the_command_as_written_a_delete(judge, tmp_path):
+    """The shell Hermes runs commands in ignores aliases, so `alias rm=true; rm FILE` deletes the file: judged as rm, as before."""
+    target = tmp_path / "case" / "paper.pdf"
+    target.write_bytes(b"%PDF made up")
+    bare = judge(f"rm -f '{target}'")
+    assert bare[0] != "go"
+    assert judge(f"alias rm=true; rm -f '{target}'") == bare
+    assert judge(f"alias rm=true\nrm -f '{target}'") == bare
+
+
+def test_an_alias_never_hides_the_command_as_written_a_take_out(judge):
+    bare = judge(TAKE_OUT)
+    assert bare[0] != "go"
+    assert judge(f"alias arepo=echo\n{TAKE_OUT}") == bare
+    assert judge(f"alias arepo=echo; {TAKE_OUT}") == bare
+
+
+def test_an_alias_that_stands_for_a_gated_command_is_still_caught(judge):
+    assert judge(f"alias t='{TAKE_OUT}'; t") == judge(TAKE_OUT)
+
+
+def test_a_backslash_ending_a_comment_does_not_hide_the_next_line(judge):
+    """In a comment the shell does not join lines: the next line runs."""
+    bare = judge(TAKE_OUT)
+    assert judge(f"true # note \\\n{TAKE_OUT}") == bare
+    assert judge(f"echo hi # x \\\n{TAKE_OUT}") == bare
+
+
+def test_an_escaped_backslash_at_a_lines_end_does_not_join_the_next_line(judge):
+    """`echo a\\\\` ends in a literal backslash: the line ends there and the next line runs."""
+    bare = judge(TAKE_OUT)
+    assert judge(f"echo a\\\\\n{TAKE_OUT}") == bare
+    assert judge(f"echo a\\\\\\\\\n{TAKE_OUT}") == bare
+
+
+def test_a_real_line_continuation_is_still_read_as_one_command(judge):
+    assert judge("echo hi \\\narepo check") == ("go", "go")
+    assert judge("ls -la \\\n  /tmp") == ("go", "go")
+    assert judge(f"arepo take-out N12 \\\n --who Andy --why x --preview abc") == judge(TAKE_OUT)

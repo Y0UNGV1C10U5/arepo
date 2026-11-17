@@ -298,7 +298,8 @@ def _segments(text: str) -> list[list[str]] | None:
     if any(p in text for p in PLAIN.values()):
         return None     # the text has a placeholder of its own, which can't be told from a hidden sign: read it coarsely
     out: list[list[str]] = []
-    text = text.replace("\\\n", "")          # a backslash at the end of a line joins it to the next
+    if "#" not in text:                       # a backslash at the end of a line joins it to the next; not in a comment (the line ends
+        text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)   # there), and not when the backslash is itself escaped: then the next line runs
     for line in text.splitlines() or [text]:
         lex = shlex.shlex(_hide_plain(line), posix=True, punctuation_chars=";&|()<>")
         lex.whitespace_split = True
@@ -639,10 +640,11 @@ class Shell:
                 if "=" in a:
                     self.aliases[a.split("=", 1)[0]] = a.split("=", 1)[1]
             return
-        if prog in self.aliases:                    # what the alias stands for, then what it was given
-            if depth < MAX_DEPTH:
-                return self._one(_split_words(self.aliases[prog]) + args, flat, depth + 1)
-            self.unfollowed = True
+        if prog in self.aliases:                    # what the alias stands for, then what it was given: judged as well as, never instead
+            if depth < MAX_DEPTH:                   # of, the command as written (the shell Hermes runs commands in ignores aliases)
+                self._one(_split_words(self.aliases[prog]) + args, flat, depth + 1)
+            else:
+                self.unfollowed = True
         if not prose and (re.search(r"[$`]", words[0]) or re.search(r"\{[^{}]*,[^{}]*\}", words[0])):
             self.unfollowed = True                  # the program is worked out as it runs: a variable, a substitution, a brace expansion
         if prog in ("cd", "pushd"):
