@@ -820,3 +820,22 @@ in the main profile, under Claude's baton brief of that date)
   - Locking the case folder to Hillside only, R110 (parked).
 - Next: one go-live v6 with R109 (Arepo, the guard, the intake skill and SOUL's no-moving rule), R104 plus R87 v2 (WebUI) and
   R107 (rules wording), on Andy's word and one restart.
+
+## Sitting 19 (Hermes, Tuesday 17 November 2026): go-live v6, first go
+
+- Live at 6:27 pm (SETUP-LOG 438; log `Outputs/2026-11-17_go-live-v6-log_v2.log`, RESULT: DONE, record check CLEAN):
+  - Hillside's record guard is 953b513's (every guard fix from the outside review, R114, and Claude's three reviews).
+  - Chat attachments land in the case folder's Inbox (R104: the WebUI patch and its one setting).
+  - Rules v1.18 (R107, R116): plain words load intake; "take in the Inbox" gives a count and no sweep by hand.
+  - Arepo's live code was NOT moved: it stays at 4959676.
+- In code/, not live (the second go, v6b): file-away (R109), the Inbox watch (R113), the filing and check fixes (R114),
+  a name used before and the same file again (R115), the tray in pages. main at 953b513: 347 passed.
+- Not merged yet: branch r116-arrivals (five arrival fixes; the helper's run, 358 passed) and branch r116-arrive-inbox
+  (the no-AI step that puts the whole Inbox in the tray). Loose ends the arrivals helper named: `arepo inbox-left` crashes
+  on the new copy rows; check 8b doesn't cover `kept_beside`; made attachments get an overlong file name.
+- The go-live script is `Outputs/2026-11-17_go-live-v6_v2.sh` (182 tests). v1 stopped before any change: it read
+  Hillside's settings line by line, and the record's long path is folded onto two lines there.
+- Andy's calls today: one email by hand first, then the rest unattended (card fjq0qr); the hand-run on Sonnet 5.5 was
+  right (card taqddc, R108). Asked, not started: sent emails (R117), a silent Mailsuite lane (R118), email headers (R119).
+- Next: Andy's check of the first go (one attached file, "take this in"); merge and review the two branches; the second
+  go's wrapper (job words tried for real: R113); then the 436 emails by `arrive-inbox`, a dry run first.
