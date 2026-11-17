@@ -279,9 +279,18 @@ def transcript_page(recording: str, rec_sha: str, transcript: str, by: str) -> s
     return _page(f"Transcript of {name}", made, f"<pre>{html.escape(text)}</pre>")
 
 
-def _new_file(path: str, data: bytes) -> str:
+def _new_file(path: str, data: bytes, con=None) -> str:
     from .intake import _new_file as nf
-    return nf(path, data)
+    return nf(path, data, con)
+
+
+def _arrived_before(con, sha: str):
+    """The log entry of an earlier arrival of this very file (the same fingerprint) that put documents in the tray."""
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE ? ORDER BY seq", (f"%{sha}%",)):
+        d = json.loads(detail)
+        if d.get("sha256") == sha and d.get("in_tray"):
+            return d
+    return None
 
 
 def _safe(name: str) -> str:
@@ -314,11 +323,16 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     folder = os.path.join(case_folder(con), *ARRIVALS, f"{now()[:10]} arrivals")
     confined(con, os.path.join(folder, "x"))
     sha = sha256_file(real)
+    if ext not in AS_IS:        # a PDF or picture is refused by its own fingerprint when it goes in the tray; the rest here
+        was = _arrived_before(con, sha)
+        if was:                 # the same email, page or recording again would become a second copy of the same documents
+            raise ArepoError(f"Stop: {name} is the same file, by fingerprint, as one that already arrived ({was.get('original')}) and "
+                             f"became {', '.join(was['in_tray'])}. Nothing was added.")
     original = real
     if kept is None:                                   # from outside the case folder: the original is copied in first
         os.makedirs(folder, exist_ok=True)
         with open(real, "rb") as f:
-            original = _new_file(os.path.join(folder, _safe(name)), f.read())
+            original = _new_file(os.path.join(folder, _safe(name)), f.read(), con)
         if sha256_file(original) != sha:
             raise ArepoError(f"The copy of {name} doesn't match the original. Check the disk; nothing was added.")
     src = (source or "").strip()
@@ -327,7 +341,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
     def save_pdf(markup: str, stem: str, what: str, src: str, src_sha: str) -> str:
         data, maker = page_to_pdf(markup, stem)
         os.makedirs(folder, exist_ok=True)
-        out = _new_file(os.path.join(folder, _safe(stem) + ".pdf"), data)
+        out = _new_file(os.path.join(folder, _safe(stem) + ".pdf"), data, con)
         # The file it was made from, with its fingerprint, so filing away can take that file with it (R109).
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
@@ -365,7 +379,7 @@ def arrive(con, path: str, *, who: str, source: str = None, transcript: str = No
         tray(pdf, said)
         for a in atts:
             os.makedirs(folder, exist_ok=True)
-            saved = _new_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"])
+            saved = _new_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"], con)
             aext = os.path.splitext(a["name"])[1].lower()
             asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
             if aext in AS_IS:

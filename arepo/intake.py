@@ -128,11 +128,15 @@ def _on_disk(con, kept: str) -> str:
     return kept if os.path.isabs(kept) else os.path.join(case_folder(con), *kept.split("/"))
 
 
-def _new_file(path: str, data: bytes) -> str:
-    """Write data to a new file at path, or beside it as 'name (2)'; never over anything."""
+def _new_file(path: str, data: bytes, con=None) -> str:
+    """Write data to a new file at path, or beside it as 'name (2)'; never over anything. With con, a name some document
+    in the record first arrived under is passed over too: filing away frees a name on disk, but it stays that document's
+    first place for good (R115)."""
     base, ext = os.path.splitext(path)
     for k in range(1, 10000):
         p = path if k == 1 else f"{base} ({k}){ext}"
+        if con is not None and con.execute("SELECT 1 FROM documents WHERE file_path IN (?, ?)", (p, os.path.realpath(p))).fetchone():
+            continue
         try:
             with open(p, "xb") as f:
                 f.write(data)
@@ -238,6 +242,12 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
     same = con.execute("SELECT doc_id, file_name FROM documents WHERE sha256 = ? OR held_sha256 = ?", (sha, sha)).fetchone()
     if same:
         raise ArepoError(f"Stop: that's the same file as {same['doc_id']} ({same['file_name']}), by fingerprint. Nothing was added.")
+    if kept is not None:
+        first = con.execute("SELECT doc_id FROM documents WHERE file_path IN (?, ?)", (real, os.path.realpath(real))).fetchone()
+        if first:           # a file that stays where it arrived can't take an earlier document's first place (R115)
+            raise ArepoError(f"{first['doc_id']} first arrived under this same name ({_kept(con, real)}), and the record keeps each "
+                             "document's first place for good, so a different file can't go in under it. Andy: rename this file in "
+                             "the file panel (add its date, say), then take it in again. Nothing was added.")
     begin_write(con)
     try:
         if kept is None:
@@ -245,7 +255,7 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
             confined(con, os.path.join(folder, "x"))
             os.makedirs(folder, exist_ok=True)
             with open(real, "rb") as f:
-                dest = _new_file(os.path.join(folder, os.path.basename(real)), f.read())
+                dest = _new_file(os.path.join(folder, os.path.basename(real)), f.read(), con)
             if sha256_file(dest) != sha:
                 raise ArepoError(f"The copy of {real} doesn't match the original. Check the disk; nothing was added.")
             real = dest

@@ -224,7 +224,7 @@ needs_a_maker = pytest.mark.skipif(not any(shutil.which(m) for m in MAKERS),
                                    reason="needs a program that makes PDFs (LibreOffice, Chrome or wkhtmltopdf)")
 
 
-def _email(folder):
+def _email(folder, subject="Boiler inspection"):
     import email.message
     import io
     from PIL import Image
@@ -232,7 +232,7 @@ def _email(folder):
     Image.new("RGB", (40, 30), "white").save(buf, "PNG")
     m = email.message.EmailMessage()
     m["From"], m["To"] = "Manager <manager@example.com>", "Tenant <tenant@example.com>"
-    m["Date"], m["Subject"] = "Tue, 10 Nov 2026 09:15:00 -0800", "Boiler inspection"
+    m["Date"], m["Subject"] = "Tue, 10 Nov 2026 09:15:00 -0800", subject
     m.set_content("The inspector comes Thursday at 9. Nothing here is real.")
     m.add_attachment(buf.getvalue(), maintype="image", subtype="png", filename="photo.png")
     m.add_attachment(b"Notes about the boiler.\n", maintype="text", subtype="plain", filename="notes.txt")
@@ -654,3 +654,75 @@ def test_an_email_original_and_attachments_inside_a_delivery_folder_stay_there_t
     assert [c["from"] for c in r["companions"]] == [c["from"] for c in r["companions"] if "MADE-UP BACKUP" not in c["from"]]
     text, blocking, _ = run_check(con)
     assert blocking == 0, text
+
+
+# --------------------------------------------- a name used before, and the same file again (R115; Claude's review, point 6)
+@needs_a_maker
+def test_the_same_email_arriving_again_is_refused_and_nothing_is_made(lanes_db):
+    """The very same email delivered twice (the same bytes, under any name) would become a second copy of the same
+    documents. The second is refused before anything is made, and names what the first became."""
+    from arepo.arrivals import arrive
+    folder = os.path.dirname(lanes_db)
+    eml = _email(folder)
+    con = connect(lanes_db)
+    first = [d["doc_id"] for d in arrive(con, "Inbox/boiler.eml", who="Hermes", source="emailed by the manager")["in_tray"]]
+    shutil.copyfile(eml, os.path.join(folder, "Inbox", "boiler again.eml"))
+    before = _files_in(folder)
+    docs = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    with pytest.raises(ArepoError, match="same file") as e:
+        arrive(con, "Inbox/boiler again.eml", who="Hermes", source="emailed again")
+    assert first[0] in str(e.value) and "Nothing was added" in str(e.value)
+    assert _files_in(folder) == before and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+
+
+@needs_a_maker
+def test_a_new_email_under_a_name_used_before_goes_in_and_is_filed_with_nothing_left_behind(lanes_db):
+    """Filing away empties the Inbox, so a later file can land under a name an earlier one had. The record keeps each
+    document's first place for good, so what is made from the new one takes a name no document has had."""
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away, inbox_left
+    folder = os.path.dirname(lanes_db)
+    _email(folder)
+    con = connect(lanes_db)
+    first = [d["doc_id"] for d in arrive(con, "Inbox/boiler.eml", who="Hermes", source="emailed by the manager")["in_tray"]]
+    for n, d in enumerate(first):
+        _take_in(con, d)
+        file_away(con, d, kind="letters", title=f"First email part {n}", date="2026-11-10", who="Hermes")
+    assert _files_in(os.path.join(folder, "Inbox")) == []
+    _email(folder, subject="Boiler inspection, the follow-up")              # a different email, the same file name
+    res = arrive(con, "Inbox/boiler.eml", who="Hermes", source="emailed by the manager")
+    again = [d["doc_id"] for d in res["in_tray"]]
+    # the photo attached is the very picture the first email carried, so it is refused by its fingerprint and kept beside the
+    # email; the email and its notes are new documents
+    assert len(again) == 2 and sorted(n["file"] for n in res["not_taken"]) == ["boiler attachment letter.docx", "boiler attachment photo (2).png"]
+    paths = [r[0] for r in con.execute("SELECT file_path FROM documents")]
+    assert len(paths) == len(set(paths))
+    for n, d in enumerate(again):
+        _take_in(con, d)
+        file_away(con, d, kind="letters", title=f"Second email part {n}", date="2026-11-10", who="Hermes")
+    assert [r for r in inbox_left(con)["items"]] == []
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text
+
+
+def test_a_different_pdf_under_a_name_used_before_is_refused_in_plain_words(case):
+    """A PDF stays where it arrived, so a different one under the earlier one's name can't take that first place: a
+    plain refusal that says what to do, never a database error."""
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away
+    con, folder, doc = case
+    _take_in(con, doc)
+    file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    docs = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    _pdf(os.path.join(folder, "Inbox", "unnamed.pdf"), lines=("A DIFFERENT MADE-UP NOTICE", "Nothing here is real either."))
+    res = None
+    try:
+        res = arrive(con, "Inbox/unnamed.pdf", who="Hermes", source="emailed by the court")
+    except ArepoError as e:
+        why = str(e)
+    else:
+        assert res["in_tray"] == [] and len(res["not_taken"]) == 1
+        why = res["not_taken"][0]["why"]
+    assert doc in why and "rename" in why.lower() and "Nothing was added" in why
+    assert con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs and not con.in_transaction
+    assert run_check(con)[1] == 0

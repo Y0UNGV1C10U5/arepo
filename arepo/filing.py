@@ -240,6 +240,15 @@ def _companions(con, root: str, d) -> list:
     return [c for c in out if c[0].startswith(INBOX + "/")]
 
 
+def _taken_with(con, docs: list) -> set:
+    """{(where it was, its fingerprint)} for each file an earlier filing of one of these documents took with it."""
+    out = set()
+    for (detail,) in con.execute(f"SELECT detail_json FROM audit WHERE action = 'file-away' AND object_id IN ({','.join('?' * len(docs))})",
+                                 list(docs)):
+        out |= {(c.get("from"), c.get("sha256")) for c in json.loads(detail).get("companions") or []}
+    return out
+
+
 def _filed_with(con, root: str, doc_id: str, rel: str) -> list:
     """[(where it is now, its fingerprint)] for the files the last file-away of this document put beside it."""
     for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'file-away' AND object_id = ? ORDER BY seq DESC LIMIT 1",
@@ -320,8 +329,11 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         if os.path.lexists(dest):
             raise ArepoError(f"There's already a file at {_rel(root, dest)}; nothing is ever written over. Nothing was moved.")
         stem = os.path.splitext(os.path.basename(dest))[0]
-        filed_already, used, plan, missing = moves(con), {os.path.basename(dest)}, [], []
-        a_original = (_arrival(con, doc_id) or {}).get("original")
+        arrival = _arrival(con, doc_id) or {}
+        # What an earlier filing of a document from this same arrival already took with it. Only this arrival's: another
+        # arrival's file that had the same name and the same bytes is not this one (R115; Claude's review, point 6).
+        filed_already, used, plan, missing = _taken_with(con, arrival.get("in_tray") or [doc_id]), {os.path.basename(dest)}, [], []
+        a_original = arrival.get("original")
         old_stem = os.path.splitext(os.path.basename(src))[0]
         left_in_delivery = []
         goes_with = ([(rel, sha_c, "filed") for rel, sha_c in _filed_with(con, root, doc_id, _rel(root, src))] if again
