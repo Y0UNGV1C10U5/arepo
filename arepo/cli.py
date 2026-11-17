@@ -589,12 +589,28 @@ def cmd_arrive(a):
 
 
 def cmd_arrive_inbox(a):
-    from .arrivals import arrive_inbox
+    from .arrivals import SMALL_PICTURE, arrive_inbox
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
                        progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
     if a.dry_run:
-        print(res["message"])
+        k, att = c["kept_beside"], c["attachments"]
+        print(f"Dry run: every file was read and nothing was changed. Would try {c['would_try']} of the {c['looked_at']} files in the Inbox "
+              "the record doesn't know.")
+        for line in (f"Emails: {c['emails']}.",
+                     f"Other files it would try: {c['other_files']}.", f"Copies by fingerprint: {c['copies_by_fingerprint']}.",
+                     f"Copies by Message-ID and content: {c['copies_by_message_id']}.",
+                     f"Same Message-ID, different content (would be flagged): {c['flagged']}.",
+                     f"Emails with no Message-ID: {c['no_message_id']}.",
+                     f"Attachments by kind: PDF or picture {att['document']}, text or web page made into a PDF {att['made_into_pdf']}, "
+                     f"office file {att['office_file']}, forwarded email {att['forwarded_email']}, other {att['other_kind']}.",
+                     f"Small pictures (under {SMALL_PICTURE:,} bytes, usually signature logos): {c['small_pictures']}.",
+                     f"Expected new documents: {c['documents']}.", f"Longest file name it would make: {c['longest_name_bytes']} bytes.",
+                     f"Would refuse: office files {c['office_file']}, recordings {c['recording']}, unknown kinds {c['unreadable_kind']}.",
+                     f"Left alone (Arepo's working folders): {c['left_alone']}. In folders inside the Inbox, left alone: {c['in_a_folder']} files "
+                     f"in {c['folders_left_alone']} folders. Still arriving: {c['still_arriving']}. Failed before, would not be retried: "
+                     f"{c['failed_before']}."):
+            print(line)
         return 0
     print(f"Looked at {c['looked_at']} files in the Inbox that the record doesn't know.")
     print(f"Taken: {c['taken']} arrivals, {c['documents']} documents now in the tray from this run.")
@@ -1245,7 +1261,7 @@ def main(argv=None):
     s.add_argument("--source", default=None, help="Where they came from (default: found in the Inbox and put in the tray by this command).")
     s.add_argument("--limit", type=int, default=None, help="Try only this many files; run it again for the rest.")
     s.add_argument("--retry", action="store_true", help="Try again the files that failed on an earlier run (they are otherwise left until they change).")
-    s.add_argument("--dry-run", action="store_true", help="Say what would be tried and what would be refused; change nothing.")
+    s.add_argument("--dry-run", action="store_true", help="Read every file and say what a real run would do, with counts; change nothing and write no report.")
     s.add_argument("--folders", action="store_true", help="also take files inside folders in the Inbox. Without it only files loose at "
                    "the top of the Inbox are taken, and every folder there is left alone")
     s.set_defaults(fn=cmd_arrive_inbox)

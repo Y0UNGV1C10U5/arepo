@@ -553,11 +553,12 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
 
-    pending, kept_beside = [], []
+    pending, kept_beside, kept_groups = [], [], []
 
-    def keep(saved: str, a: dict, why: str):
+    def keep(saved: str, a: dict, why: str, group: str):
         """An attachment saved beside the email that doesn't go in the tray: listed with its reason, and its fingerprint is logged."""
         not_taken.append({"file": os.path.basename(saved), "why": why})
+        kept_groups.append({"file": os.path.basename(saved), "group": group})
         kept_beside.append({"file": os.path.basename(saved), "at": saved, "sha256": a["sha256"]})
 
     def tray(file_path: str, said: str):
@@ -584,22 +585,22 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         for a in atts:
             os.makedirs(folder, exist_ok=True)
             saved = make_file(os.path.join(folder, _attachment_name(name, a["name"])), a["data"])
-            aext = os.path.splitext(a["name"])[1].lower()
+            kind = _kind(a)
             asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
-            if a["mail"]:
-                keep(saved, a, f"{a['name']} is a forwarded email, kept beside the email; take it in as an arrival of its own if it matters.")
-            elif aext in AS_IS:
+            if kind == "forwarded_email":
+                keep(saved, a, f"{a['name']} is a forwarded email, kept beside the email; take it in as an arrival of its own if it matters.", kind)
+            elif kind == "document":
                 tray(saved, asaid)
-            elif aext in TEXT_EXT + DATA_EXT + WEB_EXT:
+            elif kind == "made_pdf":
                 try:
-                    page = (web_page(a["data"], a["name"], a["sha256"]) if aext in WEB_EXT
+                    page = (web_page(a["data"], a["name"], a["sha256"]) if os.path.splitext(a["name"])[1].lower() in WEB_EXT
                             else text_page(a["data"], a["name"], a["sha256"], "the attachment"))
                     tray(save_pdf(page, _fit(os.path.splitext(os.path.basename(saved))[0], ".pdf", own=None), a["name"], saved, a["sha256"]), asaid)
                 except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
-                    keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}")
+                    keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}", "no_pdf")
             else:
-                keep(saved, a, (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
-                                if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email."))
+                keep(saved, a, (f"{a['name']} is an office file: save it as a PDF and put that in the tray." if kind == "office_file"
+                                else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email."), kind)
     else:
         with open(original, "rb") as f:
             data = f.read()
@@ -645,7 +646,21 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
     return {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "original_sha256": sha,
             "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"),
                       "from_file": os.path.relpath(m["from_file"], case_folder(con)).replace(os.sep, "/")} for m in made],
-            "in_tray": in_tray, "not_taken": not_taken, "message": msg, **({"same_message_id_as": same_id} if same_id else {})}
+            "in_tray": in_tray, "not_taken": not_taken, "kept_beside": kept_groups, "message": msg, **({"same_message_id_as": same_id} if same_id else {})}
+
+
+def _kind(a: dict) -> str:
+    """What an email's attachment becomes: 'forwarded_email' (kept beside), 'document' (a PDF or picture, as it is),
+    'made_pdf' (a text, data or web file, made into a PDF), 'office_file' or 'other_kind' (kept beside). The real arrival and
+    the dry run both ask this, so they can't drift apart."""
+    aext = os.path.splitext(a["name"])[1].lower()
+    if a["mail"]:
+        return "forwarded_email"
+    if aext in AS_IS:
+        return "document"
+    if aext in TEXT_EXT + DATA_EXT + WEB_EXT:
+        return "made_pdf"
+    return "office_file" if aext in OFFICE_EXT else "other_kind"
 
 
 def _ext_for(content_type: str) -> str:
@@ -658,6 +673,8 @@ WORKING = re.compile(r"^\d{4}-\d{2}-\d{2} (arrivals|intake)$")      # Arepo's ow
 STILL_ARRIVING = 120                                                # seconds: a file changed this recently may still be being written
 MAX_FAILURES = 3
 BATCH = 50
+SMALL_PICTURE = 20000                                              # bytes: a picture attachment under this is usually a signature logo
+KEPT = ("forwarded_email", "office_file", "other_kind", "no_pdf", "not_added")      # why an attachment stays beside its email
 GROUPS = ("office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
 COLUMNS = ["file", "outcome", "document ids", "reason"]
 
@@ -728,6 +745,74 @@ def _failed_before(path: str) -> dict:
         return {}
 
 
+def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
+    """What a real run would do with one file, worked out by reading it and asking the same questions the real arrival asks
+    (_attachments, _content_sha, _copy_of, _same_message, _kind and the name helpers), with no PDF made and nothing written.
+    `seen` holds what earlier files in this same run would have put in the record. Returns {'what': 'take' | 'copy' |
+    'flagged', 'how', 'earlier', 'documents', 'kept', 'attachments', 'small', 'longest', 'mail', 'no_id'}."""
+    path = os.path.join(root, *rel.split("/"))
+    name = os.path.basename(path)
+    sha = sha256_file(path)
+    msg, atts, mid, content = None, [], None, None
+    if ext in MAIL_EXT:
+        with open(path, "rb") as f:
+            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
+        atts = _attachments(msg)
+        mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
+    out = {"mail": ext in MAIL_EXT, "no_id": ext in MAIL_EXT and not mid, "kept": {}, "attachments": {}, "small": 0, "longest": 0,
+           "documents": 0}
+    was = _copy_of(con, root, ext, sha)
+    earlier = was[0] if was else None
+    if was is None:                     # or the very same file earlier in this run
+        earlier = seen["docs" if ext in AS_IS else "arrived"].get(sha)
+    if earlier:
+        return {**out, "what": "copy", "how": "by fingerprint", "earlier": earlier}
+    flagged = None
+    if mid:
+        same, differs = _same_message(con, mid, content)
+        before = seen["mid"].get(mid, [])
+        if not same:
+            same_here = next((r for c, r in before if c == content), None)
+            if same_here:
+                return {**out, "what": "copy", "how": "by its Message-ID and content", "earlier": same_here}
+        else:
+            return {**out, "what": "copy", "how": "by its Message-ID and content", "earlier": same.get("original")}
+        flagged = (differs or {}).get("original") or next((r for c, r in before if c != content), None)
+    longest = []
+    if ext in MAIL_EXT:
+        longest.append(_made_name(name, " email", ".pdf"))
+        out["documents"] = 1
+        for a in atts:
+            kind = _kind(a)
+            out["attachments"][kind] = out["attachments"].get(kind, 0) + 1
+            saved = _attachment_name(name, a["name"])
+            longest.append(saved)
+            if kind == "document":
+                if os.path.splitext(a["name"])[1].lower() in IMAGE_EXT and a["bytes"] < SMALL_PICTURE:
+                    out["small"] += 1
+                if (a["sha256"] in seen["docs"] or con.execute("SELECT 1 FROM documents WHERE sha256 = ? OR held_sha256 = ?",
+                                                                 (a["sha256"], a["sha256"])).fetchone()):
+                    out["kept"]["not_added"] = out["kept"].get("not_added", 0) + 1       # the tray would refuse it as a copy
+                else:
+                    out["documents"] += 1
+                    seen["docs"][a["sha256"]] = rel
+            elif kind == "made_pdf":
+                out["documents"] += 1
+                longest.append(_fit(os.path.splitext(saved)[0], ".pdf", own=None))
+            else:
+                out["kept"][kind] = out["kept"].get(kind, 0) + 1
+        if mid:
+            seen["mid"].setdefault(mid, []).append((content, rel))
+    elif ext in AS_IS:
+        out["documents"] = 1
+    else:
+        out["documents"] = 1
+        longest.append(_made_name(name, "", ".pdf"))
+    seen["docs" if ext in AS_IS else "arrived"][sha] = rel
+    out["longest"] = max((len(n.encode("utf-8")) for n in longest), default=0)
+    return {**out, "what": "flagged" if flagged else "take", "earlier": flagged}
+
+
 def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True,
                  retry: bool = False, progress=None, folders: bool = False) -> dict:
     """Put every file waiting in the case folder's Inbox (the ones the record doesn't know) in the tray, one arrival at a time,
@@ -764,10 +849,13 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
         counts = {"looked_at": len(files), "taken": 0, "documents": 0, "copies": 0, **{g: 0 for g in GROUPS}, "left_alone": 0,
                   "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False,
-                  "in_a_folder": 0, "folders_left_alone": 0}
+                  "in_a_folder": 0, "folders_left_alone": 0, "flagged": 0, "kept_beside": {k: 0 for k in KEPT}}
         in_folders = set()
+        seen = {"docs": {}, "arrived": {}, "mid": {}}           # for a dry run: what the files before this one would have put in the record
         if dry_run:
-            counts["would_try"] = 0
+            counts.update({"would_try": 0, "emails": 0, "other_files": 0, "copies_by_fingerprint": 0, "copies_by_message_id": 0,
+                           "no_message_id": 0, "small_pictures": 0, "longest_name_bytes": 0,
+                           "attachments": {"document": 0, "made_into_pdf": 0, "office_file": 0, "forwarded_email": 0, "other_kind": 0}})
         else:
             counts["documents_before"] = con.execute("SELECT count(*) FROM documents").fetchone()[0]
         rows, remembered, state = [], _failed_before(memory), {"unexpected": 0, "tried": 0, "clock": time.time()}
@@ -786,6 +874,37 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         def not_tried(rel):
             counts["not_tried"] += 1
             row(rel, "not tried", reason="the run was stopped before this one" if counts["stopped_early"] else "over the limit; run it again for the rest")
+
+        def dry(rel, ext):
+            """A dry run's answer for one file: it is read, and what a real run would do is worked out; nothing is written."""
+            if ext in OFFICE_EXT or ext in SOUND_EXT or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
+                counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
+                return row(rel, "would refuse", reason=("an office file: save it as a PDF first" if ext in OFFICE_EXT else
+                           "a recording: it goes in as its transcript" if ext in SOUND_EXT else "a kind of file intake can't read"))
+            counts["would_try"] += 1
+            try:
+                p = _predict(con, root, rel, ext, seen)
+            except Exception as e:                # the real run would count this one as an unexpected failure
+                counts["failed"] += 1
+                return row(rel, "would fail", reason=f"{type(e).__name__}: {e}"[:300])
+            counts["emails" if p["mail"] else "other_files"] += 1
+            counts["no_message_id"] += p["no_id"]
+            if p["what"] == "copy":
+                counts["copies"] += 1
+                counts["copies_by_fingerprint" if p["how"] == "by fingerprint" else "copies_by_message_id"] += 1
+                return row(rel, "would be a copy", reason=f"a copy, {p['how']}, of {p['earlier']}")
+            counts["taken"] += 1
+            counts["documents"] += p["documents"]
+            counts["small_pictures"] += p["small"]
+            counts["longest_name_bytes"] = max(counts["longest_name_bytes"], p["longest"])
+            for k, n in p["kept"].items():
+                counts["kept_beside"][k] += n
+            for k, n in p["attachments"].items():
+                counts["attachments"]["made_into_pdf" if k == "made_pdf" else k] += n
+            if p["what"] == "flagged":
+                counts["flagged"] += 1
+                return row(rel, "would take, flagged", reason=f"the same Message-ID as {p['earlier']} but different content")
+            row(rel, "would take", reason=f"{p['documents']} {'document' if p['documents'] == 1 else 'documents'}")
 
         def handle(rel):
             try:
@@ -809,11 +928,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 return row(rel, "failed before", reason="failed on an earlier run and hasn't changed; not tried again (use --retry to try it)")
             ext = os.path.splitext(rel)[1].lower()
             if dry_run:
-                if ext in OFFICE_EXT or ext in SOUND_EXT or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
-                    counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
-                else:
-                    counts["would_try"] += 1
-                return
+                return dry(rel, ext)
             if counts["stopped_early"] or stop or (limit is not None and state["tried"] >= limit):
                 if stop:
                     counts["stopped_early"] = True
@@ -853,6 +968,11 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
             if ids:
                 counts["taken"] += 1
                 counts["documents"] += len(ids)
+                counts["flagged"] += bool(res.get("same_message_id_as"))
+                kept = res.get("kept_beside", [])
+                for k in kept:
+                    counts["kept_beside"][k["group"]] += 1
+                counts["kept_beside"]["not_added"] += sum(1 for n in res["not_taken"] if n["file"] not in {k["file"] for k in kept})
                 return row(rel, "taken", " ".join(ids), "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"]))
             if res.get("copy_of") or any("same file" in n["why"] for n in res["not_taken"]):
                 counts["copies"] += 1
@@ -904,7 +1024,11 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 pass
     refused = sum(counts[g] for g in GROUPS)
     if dry_run:
-        msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts['would_try']}; "
+        msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts['would_try']} "
+               f"({counts['emails']} emails, {counts['other_files']} other files), which would put {counts['documents']} new documents in the tray; "
+               f"{counts['copies']} would be copies ({counts['copies_by_fingerprint']} by fingerprint, {counts['copies_by_message_id']} by Message-ID "
+               f"and content), {counts['flagged']} would be flagged (same Message-ID, other content), {counts['no_message_id']} emails have no Message-ID; "
+               f"{counts['small_pictures']} small pictures; the longest file name would be {counts['longest_name_bytes']} bytes; "
                f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
                f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['in_a_folder']} files in "
                f"{counts['folders_left_alone']} folders inside the Inbox left alone; {counts['still_arriving']} still arriving; "
@@ -918,4 +1042,5 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
     return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg,
-            "adds_up": counts.get("adds_up", True), "note": note}
+            "adds_up": counts.get("adds_up", True), "note": note,
+            **({"rows": [{"file": r["file"], "outcome": r["outcome"], "reason": r["reason"]} for r in rows]} if dry_run else {})}
