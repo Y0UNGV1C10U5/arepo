@@ -261,3 +261,114 @@ def preview(con: sqlite3.Connection, ids) -> dict:
                              "checked, no row is deleted and no file is moved, and it can be brought back. Opening it by its number "
                              "says only that it was taken out of view. Nothing is changed until the take-out command is run with "
                              "this fingerprint.")}
+
+
+# ------------------------------------------------------------------------------------------------------- the two changes
+def change_sha(row) -> str:
+    """The fingerprint of one change: which thing, which way, when, on whose word and why, and its words as they stood."""
+    return hashlib.sha256(canonical(["taken out", row["seq"], row["item_id"], row["kind"], row["change"], row["at"], row["by"],
+                                     row["why"], row["words_sha256"]]).encode("utf-8")).hexdigest()
+
+
+def _who(con: sqlite3.Connection, who: str) -> str:
+    who = (who or "").strip()
+    if who.casefold() != owner(con).casefold():
+        raise ArepoError(f"Only {owner(con)}, whose record this is, can take something out of view or bring it back. "
+                         f"`--who {who or '(nothing)'}` isn't him. Nothing was changed.")
+    return owner(con)
+
+
+def _write(con: sqlite3.Connection, item_id: str, kind: str, change: str, who: str, why: str, extra: dict) -> sqlite3.Row:
+    cur = con.execute("INSERT INTO taken_out(item_id, kind, change, at, by, why, words_sha256, detail_json) VALUES (?,?,?,?,?,?,?,?)",
+                      (item_id, kind, change, now(), who, why, words_sha(con, kind, item_id), canonical(extra)))
+    row = con.execute("SELECT * FROM taken_out WHERE seq = ?", (cur.lastrowid,)).fetchone()
+    action = "take-out" if change == "out of view" else "bring-back"
+    audit(con, who, action, item_id, {"change": change, "kind": kind, "why": why, "changes": {str(row["seq"]): change_sha(row)}, **extra})
+    return row
+
+
+def _withdraw(con: sqlite3.Connection, item_id: str) -> int:
+    """Take the thing's rows out of search (they come back with it). Returns how many were taken out."""
+    from .search import unindex
+    return unindex(con, item_id)
+
+
+def take_out(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: str, commit: bool = True) -> dict:
+    """Take things out of view, on the owner's word only, and only after a preview of exactly these things (its fingerprint must
+    still match the record). All of it or none. Each goes in as its own row and its own log line."""
+    ids = _ids(ids)
+    why = (why or "").strip()
+    if not why:
+        raise ArepoError("Say why: a few words, kept with the change for good. Nothing was changed.")
+    begin_write(con)
+    try:
+        who = _who(con, who)
+        if not preview_sha256:
+            raise ArepoError("Run `arepo take-out-preview` for exactly these first and give its fingerprint as --preview. Nothing was changed.")
+        for i in ids:
+            kind = _check_can(con, i)
+            if why_repeats_it(con, kind, i, why):
+                raise ArepoError(f"The why repeats {i}'s own words. The log keeps a why for good, so say it in your own words, "
+                                 "without quoting what is being taken out. Nothing was changed.")
+        if preview(con, ids)["preview_sha256"] != preview_sha256.strip().lower():
+            raise ArepoError("That preview is out of date: the record has changed since it was made, or it was made for other things. "
+                             "Run `arepo take-out-preview` again and show Andy what it says now. Nothing was changed.")
+        done = []
+        for i in ids:
+            kind = kind_of(con, i)
+            row = _write(con, i, kind, "out of view", who, why, {"preview_sha256": preview_sha256.strip().lower()})
+            _withdraw(con, i)
+            done.append({"id": i, "kind": kind, "seq": row["seq"]})
+        if commit:
+            con.commit()
+        return {"taken_out": done, "message": f"Taken out of view: {', '.join(ids)}. Each is kept whole and can be brought back "
+                                             "(`arepo bring-back`); no file was moved and nothing was deleted."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
+def bring_back(con: sqlite3.Connection, item_id: str, *, who: str, why: str, commit: bool = True) -> dict:
+    """Bring one thing that is out of view back into view, on the owner's word only, as its own change."""
+    item_id = (item_id or "").strip()
+    why = (why or "").strip()
+    if not why:
+        raise ArepoError("Say why: a few words, kept with the change. Nothing was changed.")
+    begin_write(con)
+    try:
+        who = _who(con, who)
+        r = last_change(con, item_id)
+        if not r or r["change"] != "out of view":
+            raise ArepoError(f"{item_id} isn't out of view" + (" (it is part of a document taken out: bring that back)" if is_hidden(con, item_id) else "")
+                             + ". Nothing was changed.")
+        row = _write(con, item_id, r["kind"], "brought back", who, why, {})
+        from .search import reindex
+        reindex(con, item_id)
+        if commit:
+            con.commit()
+        return {"brought_back": item_id, "seq": row["seq"], "message": f"{item_id} is back in view, as it was."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
+
+
+# ------------------------------------------------------------------------------------------------------------ the list
+def taken_out_list(con: sqlite3.Connection) -> dict:
+    """What is out of view now: kind, id, when, who and why. No words of any of it."""
+    rows = [{"kind": r["kind"], "id": r["item_id"], "when": r["at"], "who": r["by"], "why": r["why"]}
+            for r in con.execute("SELECT t.* FROM taken_out t WHERE t.change != 'brought back' AND t.seq = "
+                                 "(SELECT max(seq) FROM taken_out WHERE item_id = t.item_id) ORDER BY t.seq")]
+    return {"count": len(rows), "out_of_view": rows,
+            "note": "Kind, number, when, on whose word and why: none of their words. `arepo taken-out --show ID` prints a thing's words."}
+
+
+def show(con: sqlite3.Connection, item_id: str) -> dict:
+    """A thing that is out of view, in its own words, for Andy. It brings the words back into the AI's sight, so the guard asks first."""
+    item_id = (item_id or "").strip()
+    r = last_change(con, item_id)
+    if not r or r["change"] == "brought back":
+        raise ArepoError(f"{item_id} isn't out of view.")
+    return {"id": item_id, "kind": r["kind"], "taken_out": {"when": r["at"], "who": r["by"], "why": r["why"]},
+            "its_words": _rows(con, r["kind"], item_id)}
