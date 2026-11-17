@@ -744,3 +744,31 @@ def test_another_database_error_is_still_that_files_failure(lanes_db, monkeypatc
     monkeypatch.setattr(arrivals, "arrive", broken)
     c = arrive_inbox(connect(lanes_db), who="Hermes")["counts"]
     assert c["failed"] == 3 and c["stopped_early"] is True
+
+
+# ------------------------------------------- the two halves together: the match report is the hold list (the builder's own test)
+def test_the_match_report_feeds_the_hold_list_end_to_end(lanes_db, stand_in):
+    """match-inbox-mail's report, given as it is to arrive-inbox --hold: the email the record may already hold stays in the
+    Inbox, the other goes in, and the record is clean."""
+    from test_mailmatch import SUBJECT, _doc, _mail as old_mail, _page, _put as put_old
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    from arepo.mailmatch import match_inbox_mail
+    folder = os.path.dirname(lanes_db)
+    con = connect(lanes_db)
+    d = _doc(con, 1)
+    _page(con, 1, d, "a printout.pdf", f"Subject: {SUBJECT}\nSent: 10 November 2026\nNothing here is real.", link="name")
+    red_made_up = run_check(con)[1]            # the made-up printout and its text were put in outside Arepo: that red is the test's own
+    assert red_made_up == 3
+    put_old(folder, "Inbox/seen before.eml", old_mail(SUBJECT))
+    put_old(folder, "Inbox/brand new.eml", old_mail("Stairwell lighting schedule for winter"))
+    report = match_inbox_mail(con)["report"]
+    hold = os.path.join(folder, *report.split("/"))
+    had = con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    dry = arrive_inbox(con, who="Hermes", dry_run=True, hold=hold)["counts"]
+    assert dry["held_back"] == 1 and dry["taken"] == 1
+    c = arrive_inbox(con, who="Hermes", hold=hold)["counts"]
+    assert c["held_back"] == 1 and c["taken"] == 1 and c["failed"] == 0
+    assert os.path.isfile(os.path.join(folder, "Inbox", "seen before.eml"))
+    assert con.execute("SELECT count(*) FROM documents").fetchone()[0] == had + 1      # the one new email, and nothing else
+    assert run_check(con)[1] == red_made_up    # the run itself added nothing wrong
