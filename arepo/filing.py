@@ -47,6 +47,7 @@ import time
 
 from .db import ArepoError, begin_write, sha256_file
 from .drafts import case_folder, confined
+from .hidden import hidden_ids
 from .prints import vouch
 
 FILED = "Filed"
@@ -533,6 +534,8 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
     begin_write(con)
     try:
         recover(con)
+        from .hidden import refuse_if_hidden
+        refuse_if_hidden(con, (doc_id or "").strip())
         d = con.execute("SELECT * FROM documents WHERE doc_id = ?", ((doc_id or "").strip(),)).fetchone()
         if not d:
             raise ArepoError(f"There's no document {doc_id}. Documents look like DOC0412. Nothing was moved.")
@@ -688,6 +691,7 @@ def inbox_left(con, look_for_missing: bool = True) -> dict:
     deliveries = _deliveries(con, root)
     intakes = {r[0]: r[1] for r in con.execute("SELECT doc_id, status FROM intakes")}
     docs, known, lost = [], set(), {}
+    out_of_view = hidden_ids(con)
     for d in con.execute("SELECT * FROM documents WHERE held_at IS NOT NULL ORDER BY doc_id").fetchall():
         held = d["held_at"]
         if " → " in held or not os.path.isabs(held):
@@ -699,6 +703,10 @@ def inbox_left(con, look_for_missing: bool = True) -> dict:
             continue
         rel = _rel(root, os.path.join(os.path.realpath(os.path.dirname(held)), os.path.basename(held)))
         if _in_delivery(rel, deliveries):
+            continue
+        if d["doc_id"] in out_of_view:             # out of view: not listed as waiting, and its file isn't called unknown either
+            known.add(rel)
+            known.update(c[0] for c in _companions(con, root, d))
             continue
         st = intakes.get(d["doc_id"])
         row = {"what": "document", "doc_id": d["doc_id"], "file": rel,

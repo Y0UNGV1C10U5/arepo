@@ -219,7 +219,8 @@ def cmd_open(a):
 
 def cmd_proposals(a):
     con = connect(a.db)
-    rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
+    from .hidden import not_hidden
+    rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) AND " + not_hidden("proposal_id") + " ORDER BY proposed_at",
                        (a.status, a.kind, a.kind)).fetchall()
     if not rows:
         print(f"No {a.status} proposals" + (f" for a {a.kind}." if a.kind else "."))
@@ -431,6 +432,13 @@ def cmd_hang(a):
     return 0
 
 
+def cmd_take_off(a):
+    from .fronts import take_off_front
+    con = connect(a.db)
+    print(take_off_front(con, a.front_id, a.ids, who=a.who, why=a.why, ticked=True)["message"])
+    return 0
+
+
 def cmd_evidence(a):
     from .evidence import list_evidence
     con = connect(a.db)
@@ -611,6 +619,7 @@ def cmd_intake_by_machine(a):
                  f"Low match pages: {c['low_match_pages']} (under {LOW_MATCH} in 100; listed in the report).",
                  f"Left part-way: {c['left_part_way']}.", f"Left alone, started by a person or an AI: {c['left_alone_started_by_someone_else']}.",
                  f"Pictures attached to emails, left in the tray and not taken in: {c['pictures_left_in_tray']}.",
+                 f"Out of view, left alone: {c['out_of_view_left_alone']}.",
                  f"Refused by intake: {c['refused']}.", f"Failed: {c['failed']}. Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.",
                  f"Documents in the record: {c['documents_complete_before']} before, {c['documents_complete_after']} after."):
         print(line)
@@ -876,6 +885,52 @@ def _db_arg(s):
                    help="The case database" + (f" (default: AREPO_DB, {named})." if named else "."))
 
 
+def cmd_take_out_preview(a):
+    from .hidden import preview
+    p = preview(connect(a.db), a.ids)
+    for i in p["items"]:
+        print(f"{i['id']}: {i['kind']}")
+        print("  its own rows: " + (", ".join(f"{n} in {t}" for t, n in i["rows"].items()) or "none") + f"; {i['searchable_rows']} in search")
+        for r in i["rests_on_it"]:
+            print(f"  rests on it ({r['side']}): {r['id']} ({r['kind']}): {r['how']}")
+        for f in i["files"]:
+            print(f"  file, {'there' if f['there'] else 'not there'}, and left where it is: {f['what']}: {f['path']}")
+    print(p["what_happens"])
+    print(f"Preview fingerprint: {p['preview_sha256']}")
+    return 0
+
+
+def cmd_take_out(a):
+    from .hidden import take_out
+    con = connect(a.db)
+    print(take_out(con, a.ids, who=a.who, why=a.why, preview_sha256=a.preview or "")["message"])
+    return 0
+
+
+def cmd_taken_out(a):
+    from .hidden import show, taken_out_list
+    con = connect(a.db)
+    if a.show:
+        _print_json(show(con, a.show))      # the words of something out of view, for Andy; the guard asks first
+        return 0
+    got = taken_out_list(con)
+    if not got["count"]:
+        print("Nothing is out of view.")
+        return 0
+    print(f"{got['count']} {'thing' if got['count'] == 1 else 'things'} out of view:")
+    for r in got["out_of_view"]:
+        print(f"  {r['id']}  [{r['kind']}]  {r['when']}  on {r['who']}'s word: {r['why']}")
+    print(got["note"])
+    return 0
+
+
+def cmd_bring_back(a):
+    from .hidden import bring_back
+    con = connect(a.db)
+    print(bring_back(con, a.item_id, who=a.who, why=a.why)["message"])
+    return 0
+
+
 def main(argv=None):
     p = _Parser(prog="arepo", description="Arepo: a case record where every fact is pinned to the page that proves it.")
     p.add_argument("--version", action="version", version=f"arepo {__version__}")
@@ -1088,6 +1143,43 @@ def main(argv=None):
     s.add_argument("ids", nargs="+")
     s.add_argument("--who", required=True)
     s.set_defaults(fn=cmd_hang)
+
+    s = sub.add_parser("take-off", help="Take things off a front, on Andy's yes only: each is recorded as its own change, with who and why, "
+                                        "and the link it hung by is kept. Hanging one back on ('arepo hang') needs no yes.")
+    _db_arg(s)
+    s.add_argument("front_id")
+    s.add_argument("ids", nargs="+", help="Notes, evidence-wanted items, drafts, rulings or decisions owed on it, or things it rests on.")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True, help="A few words on why it comes off; kept with the change.")
+    s.set_defaults(fn=cmd_take_off)
+
+    s = sub.add_parser("take-out-preview", help="What taking things out of view would touch: their rows, what rests on them, their files, and a "
+                                                "fingerprint of it all. A plain read: nothing is changed.")
+    _db_arg(s)
+    s.add_argument("ids", nargs="+", help="What to take out of view: notes, evidence items, fronts, rulings, decisions owed, drafts, open items, "
+                                          "suggestions, clocks, letters, contradictions, facts, statements or documents.")
+    s.set_defaults(fn=cmd_take_out_preview)
+
+    s = sub.add_parser("take-out", help="Take things out of view, on the owner's word only, after a preview of exactly these: out of every list, "
+                                        "page, search and session start, and out of the AI's sight; each is kept whole and can be brought back.")
+    _db_arg(s)
+    s.add_argument("ids", nargs="+")
+    s.add_argument("--who", required=True, help="The case's owner: nobody else can take anything out.")
+    s.add_argument("--why", required=True, help="A few words in your own words, kept with the change for good: never the thing's own words.")
+    s.add_argument("--preview", default=None, help="The fingerprint `arepo take-out-preview` gave for exactly these, still matching the record.")
+    s.set_defaults(fn=cmd_take_out)
+
+    s = sub.add_parser("bring-back", help="Bring something that is out of view back into view, on the owner's word only.")
+    _db_arg(s)
+    s.add_argument("item_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.set_defaults(fn=cmd_bring_back)
+
+    s = sub.add_parser("taken-out", help="What is out of view: kind, number, when, who and why, none of its words. --show ID prints one thing's words.")
+    _db_arg(s)
+    s.add_argument("--show", default=None, metavar="ID", help="Print the words of one thing that is out of view (asked first, as they come back into the AI's sight).")
+    s.set_defaults(fn=cmd_taken_out)
 
     from .evidence import STATES as EV_STATES
     s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")

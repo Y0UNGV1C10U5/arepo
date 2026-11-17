@@ -33,6 +33,7 @@ from .arrivals import _alive, _db_file
 from .db import ArepoError, now
 from .drafts import case_folder, confined
 from .filing import TITLE_CHARS, _arrival, file_away, plain_title
+from .hidden import hidden_ids
 
 WHO = "intake-by-machine (no AI, R120)"      # the one name this step goes under, on every step it takes; its own part-way intakes are the ones started under it
 NOTE = ("Taken in by machine with nobody looking at the picture, on Andy's rule of 18 November 2026 (text in the record, not images).")
@@ -55,6 +56,15 @@ NO_WORDS = "By machine only: no words were found on the page by any of its readi
 
 class _Locked(Exception):
     """The record stayed locked by another program through every try."""
+
+
+class _ReadingNotKept(ArepoError):
+    """A page's reading came back after a stop was asked for, or from a program that failed or was killed: it is thrown away, never
+    saved (a page saved with 'no words' because its reader was killed can't be read again). Raised before intake writes anything."""
+
+    def __init__(self, why: str, stopped: bool):
+        super().__init__(why)
+        self.stopped = stopped
 
 
 # -------------------------------------------------------------------------------------------------------------- the lock
@@ -124,15 +134,25 @@ def _waiting_documents(con, who: str) -> dict:
     """What this run has to do, each list oldest document id first: 'own_open' (this step's own part-way intakes: done before anything new),
     'own_unfiled' (its own complete documents still in the Inbox), 'waiting' (new documents in the tray), 'left_alone' (intakes someone
     else started). 'mine' is its own part-way ones and then the new ones."""
-    waiting = sorted((w["doc_id"] for w in intake.tray(con)["waiting"]), key=_doc_number)
-    own_open, theirs, unfiled = [], [], []
+    waiting = sorted((w["doc_id"] for w in intake.tray(con)["waiting"]), key=_doc_number)      # the tray never lists what is out of view
+    own_open, theirs, unfiled, out = [], [], [], []
+    gone = hidden_ids(con)          # R101: what Andy took out of view is never started, carried on or filed by this step
     for (doc_id,) in con.execute("SELECT doc_id FROM intakes WHERE status = 'open'").fetchall():
+        if doc_id in gone:
+            if _is_mine(con, doc_id, who):
+                out.append(doc_id)
+            continue
         (own_open if _is_mine(con, doc_id, who) else theirs).append(doc_id)
     for (doc_id,) in con.execute("SELECT doc_id FROM intakes WHERE status = 'complete' AND started_by = ?", (who,)).fetchall():
-        if _in_the_inbox(con, intake._doc(con, doc_id)):
+        if doc_id in gone:                              # intake's own reader refuses a hidden document, so it is read directly
+            d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            if d is not None and _in_the_inbox(con, d):
+                out.append(doc_id)
+        elif _in_the_inbox(con, intake._doc(con, doc_id)):
             unfiled.append(doc_id)
     own_open, theirs, unfiled = (sorted(x, key=_doc_number) for x in (own_open, theirs, unfiled))
-    return {"own_open": own_open, "own_unfiled": unfiled, "waiting": waiting, "left_alone": theirs, "mine": own_open + waiting}
+    return {"own_open": own_open, "own_unfiled": unfiled, "waiting": waiting, "left_alone": theirs, "mine": own_open + waiting,
+            "out_of_view": len(out)}
 
 
 def _attached_picture(con, root: str, doc_id: str) -> bool:
@@ -230,13 +250,46 @@ def _share(a: str, b: str):
     return 100 * sum((Counter(wa) & Counter(wb)).values()) // max(len(wa), len(wb))
 
 
+class _Spy:
+    """Stands in for the subprocess module, inside intake only and only while one page is read. Every program intake runs for the
+    reading (pdftotext, Tesseract) is checked the moment it comes back: if a stop has been asked for, or the program exited with an
+    error or was ended by a signal, nothing it returned is kept. (intake._run itself is untouched: the AI's own page-by-page intake
+    goes on reading exit statuses exactly as before.)"""
+
+    def __init__(self, real, stop):
+        self._real, self._stop = real, stop
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def run(self, args, *a, **k):
+        done = self._real.run(args, *a, **k)
+        program = os.path.basename(str(args[0])) if args else "a reading program"
+        if done.returncode < 0:
+            try:
+                what = f"was ended by a signal ({signal.Signals(-done.returncode).name})"
+            except ValueError:
+                what = f"was ended by signal {-done.returncode}"
+            raise _ReadingNotKept(f"{program} {what} before it finished its reading, so the reading was thrown away, not saved", bool(self._stop))
+        if done.returncode != 0:
+            raise _ReadingNotKept(f"{program} stopped with an error (exit code {done.returncode}) instead of finishing its reading, so the reading "
+                                  "was thrown away, not saved", bool(self._stop))
+        if self._stop:
+            raise _ReadingNotKept(f"a stop ({self._stop[0]}) was asked for while {program} was reading, so the reading was thrown away, not saved", True)
+        return done
+
+
 class _Readings:
     """Notes the readings intake's own extract makes (the page's text layer, and Tesseract in each mode) as it makes them, so the
-    match is made from the very words that were banked and nothing is read twice."""
+    match is made from the very words that were banked and nothing is read twice. While it is open, a reading that comes back after
+    a stop was asked for, or from a program that failed or was killed, raises _ReadingNotKept before anything is saved."""
+
+    def __init__(self, stop=None):
+        self.stop = stop if stop is not None else []
 
     def __enter__(self):
         self.layout, self.ocr = None, []
-        self._run, self._ocr = intake._run, intake._ocr
+        self._run, self._ocr, self._subprocess = intake._run, intake._ocr, intake.subprocess
 
         def run(args, *a, **k):
             out = self._run(args, *a, **k)
@@ -248,11 +301,11 @@ class _Readings:
             out = self._ocr(path, psm)
             self.ocr.append(out)
             return out
-        intake._run, intake._ocr = run, ocr
+        intake._run, intake._ocr, intake.subprocess = run, ocr, _Spy(self._subprocess, self.stop)
         return self
 
     def __exit__(self, *exc):
-        intake._run, intake._ocr = self._run, self._ocr
+        intake._run, intake._ocr, intake.subprocess = self._run, self._ocr, self._subprocess
 
 
 def _compare(layout, ocr: list):
@@ -281,13 +334,15 @@ def _page_type(con, doc, it, page_num: int, role: str) -> str:
     return "native_text" if len([l for l in out.splitlines() if l.strip()]) > 2 else "scan"
 
 
-def _read_again(con, doc, it, page_id: str, page_num: int):
-    """The readings of a page an earlier run read but did not finish (they were not kept apart), made again from the page itself."""
-    layout = None
-    if it["container"] == "pdf":
-        layout = intake._run(["pdftotext", "-layout", "-f", str(page_num), "-l", str(page_num), intake.source_path(con, doc), "-"])
-    pic = intake._on_disk(con, intake._renders(con, page_id)[-1]["file_path"])
-    return layout, [intake._ocr(pic, m) for m in ("6", "4")]
+def _read_again(con, doc, it, page_id: str, page_num: int, stop=None):
+    """The readings of a page an earlier run read but did not finish (they were not kept apart), made again from the page itself.
+    A reading cut short (a stop, a failed or killed program) raises _ReadingNotKept: the comparison is never made from it."""
+    with _Readings(stop):
+        layout = None
+        if it["container"] == "pdf":
+            layout = intake._run(["pdftotext", "-layout", "-f", str(page_num), "-l", str(page_num), intake.source_path(con, doc), "-"])
+        pic = intake._on_disk(con, intake._renders(con, page_id)[-1]["file_path"])
+        return layout, [intake._ocr(pic, m) for m in ("6", "4")]
 
 
 def _match_of(con, doc_id: str):
@@ -329,12 +384,18 @@ def _take_in(con, doc_id: str, who: str, step, stop: list, root: str) -> dict:
             state = "looked at, machine text not read"
         if state == "looked at, machine text not read":
             def read():
-                with _Readings() as rd:
+                with _Readings(stop) as rd:
                     intake.extract(con, stamp, who=who)
                 return rd.layout, rd.ocr
-            layout, ocr = step(read)
+            try:
+                layout, ocr = step(read)
+            except _ReadingNotKept as e:            # raised before extract wrote anything: the page stays 'looked at, machine text not read'
+                raise _ReadingNotKept(f"page {num}: {e}", e.stopped) from None
         else:                                       # read, not finished: an earlier run stopped here
-            layout, ocr = step(_read_again, con, doc, it, page_id, num)
+            try:
+                layout, ocr = step(_read_again, con, doc, it, page_id, num, stop)
+            except _ReadingNotKept as e:
+                raise _ReadingNotKept(f"page {num}: {e}", e.stopped) from None
         step(intake.page_done, con, stamp, who=who, disagreement=_compare(layout, ocr)[1], flags=[])
         out["pages"] += 1
         left = [x for x in intake.status(con, doc_id)["pages"] if x["step"] != "done"]
@@ -375,7 +436,7 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
             found["mine"] = found["own_open"] + found["waiting"]
         todo, theirs = found["mine"], found["left_alone"]
         counts = {"documents_looked_at": len(todo), "complete_but_still_in_inbox_found": len(found["own_unfiled"]), "filed_late": 0, "taken_in": 0, "pages": 0, "filed": 0, "not_filed": 0, "low_match_pages": 0, "left_part_way": 0,
-                  "left_alone_started_by_someone_else": len(theirs), "pictures_left_in_tray": len(pictures), "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
+                  "left_alone_started_by_someone_else": len(theirs), "pictures_left_in_tray": len(pictures), "out_of_view_left_alone": found["out_of_view"], "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
                   "stopped_early": False, "database_locked": False}
         rows, remembered = {}, _failed_before(memory)
         remember, unexpected, tried = dict(remembered), 0, 0
@@ -456,6 +517,13 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
                             row(doc_id, "left part-way", pages_of(doc_id), reason="stopped (Ctrl-C); it carries on from where it stopped on the next run")
                         else:
                             not_tried(doc_id)
+                    except _ReadingNotKept as e:                      # nothing was saved: the page waits as it was; not a failure, not remembered
+                        if con.in_transaction:
+                            con.rollback()
+                        if e.stopped or stop:
+                            counts["stopped_early"] = True
+                        counts["left_part_way"] += 1
+                        row(doc_id, "left part-way", pages_of(doc_id), reason=(f"{e}; it carries on from that page on the next run")[:300])
                     except ArepoError as e:                           # intake's own refusal, in plain words: not a failure of the step
                         if con.in_transaction:
                             con.rollback()
@@ -573,6 +641,8 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
              if c["left_alone_started_by_someone_else"] else "")
     n = c["pictures_left_in_tray"]
     pics = f" {n} picture{'' if n == 1 else 's'} attached to an email left in the tray, not taken in." if n else ""
+    if c["out_of_view_left_alone"]:
+        pics += f" {c['out_of_view_left_alone']} out of view, left alone."
     if dry_run:
         msg = (f"Dry run, nothing changed: {c['documents_looked_at']} documents would be taken in ({c['would_be_emails_own_pages']} emails' own pages, "
                f"{c['would_be_attachments']} attachments, {c['would_be_other']} others; {c['would_finish_part_way']} already part-way from an earlier run of "

@@ -30,6 +30,7 @@ import zipfile
 from . import sight
 from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
 from .drafts import case_folder, confined
+from .hidden import hidden_ids, not_hidden
 from .prints import vouch
 
 PAGE_TYPES = ("native_text", "scan", "hybrid", "image_only", "blank")
@@ -71,7 +72,15 @@ def _who(who: str, doing: str) -> str:
     return who
 
 
+def _same_as(con, row) -> str:
+    """'DOC0007 (file name)' for the document a file's fingerprint matches: just its number when it was taken out of view."""
+    from .hidden import is_hidden
+    return row["doc_id"] if is_hidden(con, row["doc_id"]) else f"{row['doc_id']} ({row['file_name']})"
+
+
 def _doc(con, doc_id: str):
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (doc_id or "").strip())
     d = con.execute("SELECT * FROM documents WHERE doc_id = ?", ((doc_id or "").strip(),)).fetchone()
     if not d:
         raise ArepoError(f"There's no document {doc_id}. Documents look like DOC0412; 'arepo tray' lists the new ones.")
@@ -83,6 +92,8 @@ def _intake(con, doc_id: str):
 
 
 def _page(con, stamp: str):
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (stamp or "").strip())
     p = con.execute("SELECT p.*, d.file_name FROM pages p JOIN documents d USING(doc_id) WHERE p.stamp = ?", ((stamp or "").strip(),)).fetchone()
     if not p:
         raise ArepoError(f"There's no page stamped {stamp}. 'arepo intake-status DOC…' lists a document's stamps.")
@@ -92,9 +103,49 @@ def _page(con, stamp: str):
     return p, it
 
 
+TEXT_COLUMNS = ("extract_methods", "text_bytes_layout", "text_bytes_tess", "bank_id", "bank_ref", "bank_ref_kind", "disagreement_note", "flag")
+
+
+def machine_who() -> str:
+    """The one name the machine step (intake by machine, R120) goes under: its looks are the ones a person's or an AI's can replace."""
+    from .machine_intake import WHO
+    return WHO
+
+
+def _the_look(rows):
+    """The page's look from its intake looks, oldest first: the latest one. A look that replaced a machine look (R120) has no
+    text of its own (the database lets an intake look start with its note and nothing else, and the machine's row is never
+    changed), so the page's text, its comparison and its flags are read from the earlier row that holds them: the result is
+    that row's text columns laid under the latest look, with 'text_review_id' naming the row that holds the text."""
+    if not rows:
+        return None
+    last = rows[-1]
+    out = dict(zip(last.keys(), tuple(last)))
+    out["text_review_id"] = last["review_id"]
+    if not last["extract_methods"]:
+        held = [r for r in rows[:-1] if r["extract_methods"]]
+        if held:
+            for c in TEXT_COLUMNS:
+                out[c] = held[-1][c]
+            out["text_review_id"] = held[-1]["review_id"]
+    return out
+
+
 def _latest_look(con, page_id: str):
-    return con.execute("SELECT * FROM page_reviews WHERE page_id = ? AND intake_doc IS NOT NULL ORDER BY review_id DESC LIMIT 1",
-                       (page_id,)).fetchone()
+    return _the_look(con.execute("SELECT * FROM page_reviews WHERE page_id = ? AND intake_doc IS NOT NULL ORDER BY review_id", (page_id,)).fetchall())
+
+
+def replaced_looks(con, page_id: str) -> dict:
+    """{review_id of a machine look: review_id of the look that replaced it} for one page: a machine look with a later intake look
+    by anyone else. Read from the rows themselves; the machine's row is never changed."""
+    machine, out, rows = machine_who(), {}, con.execute("SELECT review_id, reviewer FROM page_reviews WHERE page_id = ? AND intake_doc IS NOT NULL "
+                                                         "ORDER BY review_id", (page_id,)).fetchall()
+    for i, r in enumerate(rows):
+        if r["reviewer"] == machine:
+            after = [x["review_id"] for x in rows[i + 1:] if x["reviewer"] != machine]
+            if after:
+                out[r["review_id"]] = after[0]
+    return out
 
 
 def _renders(con, page_id: str, box=None):
@@ -241,7 +292,7 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
     sha = sha256_file(real)
     same = con.execute("SELECT doc_id, file_name FROM documents WHERE sha256 = ? OR held_sha256 = ?", (sha, sha)).fetchone()
     if same:
-        raise ArepoError(f"Stop: that's the same file as {same['doc_id']} ({same['file_name']}), by fingerprint. Nothing was added.")
+        raise ArepoError(f"Stop: that's the same file as {_same_as(con, same)}, by fingerprint. Nothing was added.")
     if kept is not None:
         first = con.execute("SELECT doc_id FROM documents WHERE file_path IN (?, ?)", (real, os.path.realpath(real))).fetchone()
         if first:           # a file that stays where it arrived can't take an earlier document's first place (R115)
@@ -294,7 +345,7 @@ def start(con, doc_id: str, *, who: str) -> dict:
         same = con.execute("SELECT doc_id, file_name FROM documents WHERE doc_id != ? AND (sha256 = ? OR held_sha256 = ?)",
                            (d["doc_id"], info["sha256"], info["sha256"])).fetchone()
         if same:
-            raise ArepoError(f"Stop: {d['file_name']} is the same file as {same['doc_id']} ({same['file_name']}), by fingerprint. "
+            raise ArepoError(f"Stop: {d['file_name']} is the same file as {_same_as(con, same)}, by fingerprint. "
                              "Nothing was started.")
         stamps = _next_stamps(con, info["pages"])
         for k, stamp in enumerate(stamps, start=1):
@@ -465,7 +516,14 @@ def look(con, stamp: str, *, who: str, page_type: str, marks, contested, note: s
     if len(note) > 400:
         raise ArepoError("The eyes-on note is one sentence (under 400 characters): what kind of page it is, not a transcription.")
     p, it = _page(con, stamp)
-    if it["status"] == "complete":
+    machine = machine_who()
+    made = con.execute("SELECT review_id, reviewer FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)).fetchall()
+    only_machine = bool(made) and all(r["reviewer"] == machine for r in made)          # every look so far was the machine step's (R120)
+    if only_machine and who == machine and (it["status"] == "complete" or any(r["extract_methods"] for r in con.execute(
+            "SELECT extract_methods FROM page_reviews WHERE page_id = ?", (p["page_id"],)))):
+        raise ArepoError(f"{p['stamp']}'s look was made by the machine step, and the machine step never replaces a look: a person's or an AI's "
+                         "look at the page does that.")
+    if it["status"] == "complete" and not only_machine:
         raise ArepoError(f"{p['doc_id']} is already taken in.")
     begin_write(con)
     try:
@@ -476,7 +534,7 @@ def look(con, stamp: str, *, who: str, page_type: str, marks, contested, note: s
         if prev and prev["contested_flag"] == "yes" and not (prev["mark_status"] or "").startswith("resolved"):
             raise ArepoError(f"The last look at {p['stamp']} found something contested. That look stands until its mark is read from a "
                              "close-up (read_mark) and resolved (resolve_mark); a new look can't set it aside.")
-        if prev and prev["extract_methods"]:
+        if prev and prev["extract_methods"] and not only_machine:
             raise ArepoError(f"{p['stamp']}'s machine text has been read, so a new look now would be read through it. A look is kept as "
                              "written; a better original is a new document, taken in on its own.")
         pic = pictures[-1]
@@ -487,15 +545,25 @@ def look(con, stamp: str, *, who: str, page_type: str, marks, contested, note: s
                     (rid, p["page_id"], page_type, f"rendered ({pic['render_id']})", f"{pic['dpi']} ({pic['how']})", t, note, "; ".join(marks),
                      "yes" if contested else "no", who, p["doc_id"]))
         row = con.execute("SELECT * FROM page_reviews WHERE review_id = ?", (rid,)).fetchone()
-        audit(con, who, "intake-look", p["stamp"], {"review_id": rid, "render_id": pic["render_id"], "sha256": look_sha(row),
-                                                   "stamp": stamp_sha(t, who)})
+        detail = {"review_id": rid, "render_id": pic["render_id"], "sha256": look_sha(row), "stamp": stamp_sha(t, who)}
+        if only_machine:
+            detail["replaces"] = [r["review_id"] for r in made]          # the machine's looks this one replaces: they stay, as they were
+        audit(con, who, "intake-look", p["stamp"], detail)
         con.commit()
     except Exception:
         con.rollback()
         raise
-    nxt = ("Something on this page is contested: make a close-up of the mark (render_page with a box) and read it (read_mark) before "
-           "the machine text." if contested else "Now read its machine text (extract_page).")
-    return {"review_id": rid, "stamp": p["stamp"], "next": nxt}
+    read = bool(prev and prev["extract_methods"])
+    if contested:
+        nxt = ("Something on this page is contested: make a close-up of the mark (render_page with a box) and read it (read_mark)" +
+               (". The page's words stay as they were read." if read else " before the machine text."))
+    else:
+        nxt = ("This look now stands as the page's look, in place of the machine's. The page's words stay as they were read." if read
+               else "Now read its machine text (extract_page).")
+    out = {"review_id": rid, "stamp": p["stamp"], "next": nxt}
+    if only_machine:
+        out["replaces"] = [r["review_id"] for r in made]
+    return out
 
 
 def _same_reading(a: str, b: str) -> bool:
@@ -711,8 +779,8 @@ def page_done(con, stamp: str, *, who: str, disagreement: str, flags=()) -> dict
             raise ArepoError(f"Read {p['stamp']}'s machine text first (extract_page): this note compares it with your look.")
         if lk["disagreement_note"] is not None:
             raise ArepoError(f"{p['stamp']} is already done.")
-        con.execute("UPDATE page_reviews SET disagreement_note = ?, flag = ? WHERE review_id = ?", (disagreement, "; ".join(flags), lk["review_id"]))
-        audit(con, who, "intake-page-done", p["stamp"], {"review_id": lk["review_id"], "disagreement_sha256": text_sha(disagreement),
+        con.execute("UPDATE page_reviews SET disagreement_note = ?, flag = ? WHERE review_id = ?", (disagreement, "; ".join(flags), lk["text_review_id"]))
+        audit(con, who, "intake-page-done", p["stamp"], {"review_id": lk["text_review_id"], "disagreement_sha256": text_sha(disagreement),
                                                         "flags": flags})
         con.commit()
     except Exception:
@@ -727,10 +795,10 @@ def page_done(con, stamp: str, *, who: str, disagreement: str, flags=()) -> dict
 
 # -------------------------------------------------------------------------------------------------- where it stands
 def _latest_looks(con, doc_id: str) -> dict:
-    out = {}
+    rows = {}
     for r in con.execute("SELECT * FROM page_reviews WHERE intake_doc = ? ORDER BY review_id", (doc_id,)):
-        out[r["page_id"]] = r
-    return out
+        rows.setdefault(r["page_id"], []).append(r)
+    return {page_id: _the_look(rs) for page_id, rs in rows.items()}
 
 
 def status(con, doc_id: str) -> dict:
@@ -749,7 +817,8 @@ def status(con, doc_id: str) -> dict:
                 "looked at, machine text not read" if not lk["extract_methods"] else
                 "read, not finished" if lk["disagreement_note"] is None else "done")
         pages.append({"stamp": p["stamp"], "page": p["page_num"], "step": step, "mark": lk["mark_status"] if lk else None,
-                      "flags": (lk["flag"] or "") if lk and lk["disagreement_note"] is not None else None})
+                      "flags": (lk["flag"] or "") if lk and lk["disagreement_note"] is not None else None,
+                      "look_by": lk["reviewer"] if lk else None, "machine_look_replaced": bool(replaced_looks(con, p["page_id"]))})
     lines = checks(con, d["doc_id"])
     return {"doc_id": d["doc_id"], "file": d["file_name"], "intake": it["status"], "pages": pages, "lines": lines,
             "next": next((f"{x['stamp']}: {x['step']}" for x in pages if x["step"] != "done"), "Every page is done: intake_done.")}
@@ -851,9 +920,9 @@ def finish(con, doc_id: str, *, who: str, kind: str = None, title: str = None, d
 def tray(con) -> dict:
     """What's waiting: documents that have arrived and not been started, and intakes in progress."""
     waiting = [dict(r) for r in con.execute("SELECT doc_id, file_name, source_location, added_at FROM documents d WHERE status = 'received' "
-                                            "AND NOT EXISTS (SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id) ORDER BY doc_id")]
+                                            "AND NOT EXISTS (SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id) AND " + not_hidden("d.doc_id") + " ORDER BY doc_id")]
     going = []
-    for it in con.execute("SELECT i.*, d.file_name FROM intakes i JOIN documents d USING(doc_id) WHERE i.status = 'open' ORDER BY i.doc_id"):
+    for it in con.execute("SELECT i.*, d.file_name FROM intakes i JOIN documents d USING(doc_id) WHERE i.status = 'open' AND " + not_hidden("i.doc_id") + " ORDER BY i.doc_id"):
         done = con.execute("SELECT count(DISTINCT page_id) FROM page_reviews WHERE intake_doc = ? AND disagreement_note IS NOT NULL",
                            (it["doc_id"],)).fetchone()[0]
         going.append({"doc_id": it["doc_id"], "file": it["file_name"], "pages": it["pages"], "pages_done": done})

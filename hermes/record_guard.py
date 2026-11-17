@@ -23,6 +23,7 @@ What it holds, in plain English:
   7. A new or changed scheduled job, or a change to a skill, asks first.
 
 It reads the words of a call, and Python's syntax tree, following each write back to where it lands.
+It looks inside the wrappers it understands (brace groups, subshells, $( ), loops, xargs, eval, bash -c, env, sudo, find -exec ...); shell it cannot follow, in a call that names arepo, it asks about.
 That makes it a fence against slips, not a lock: a call written to hide what it does can get past it.
 If it fails while deciding, it refuses, except for plain reads.
 
@@ -61,14 +62,15 @@ HERE = Path(__file__).resolve().parent
 TICKS = frozenset({
     "accept", "reject", "settle", "confirm", "setting", "item-close", "import-legacy", "import-ocr",
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
-    "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
+    "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
     "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
+    "take-out", "bring-back",        # R101: out of view and back, each asked on a card
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
                          "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
-                         "inbox-left"})
+                         "inbox-left", "take-out-preview", "taken-out"})      # R101: the preview and the plain list only read
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -76,6 +78,25 @@ AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", 
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
+# Words that open or continue a command in the shell's own grammar, and are not the command: `{ cmd; }`, `! cmd`, `if x; then cmd; fi`,
+# `while x; do cmd; done`. The command is what follows them.
+WRAP_KEYWORDS = frozenset({"{", "}", "!", "if", "then", "elif", "else", "while", "until", "do", "coproc"})
+# Each prefix program's own options that take the next word as their value (short letters, long names), so the word after them
+# is not mistaken for the command, and a command is not mistaken for a value (`sudo -n arepo ...`).
+PREFIX_SHORT = {"sudo": "ughpCDRTUrt", "doas": "uC", "timeout": "sk", "env": "uCPS", "nice": "n", "ionice": "cnpPu", "stdbuf": "ioe",
+                "xargs": "adEILnPs", "time": "fo", "exec": "a", "setsid": "", "command": "", "builtin": "", "nohup": "", "unbuffer": ""}
+PREFIX_LONG = {"sudo": {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type", "--other-user", "--close-from"},
+               "timeout": {"--signal", "--kill-after"}, "env": {"--unset", "--chdir", "--split-string"}, "nice": {"--adjustment"},
+               "ionice": {"--class", "--classdata", "--pid", "--pgid", "--uid"}, "stdbuf": {"--input", "--output", "--error"},
+               "xargs": {"--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}}
+# Redirects of input, which can stand in front of the command (`< file cmd`, `<<< text cmd`).
+INPUT_REDIRECTS = frozenset({"<", "<<", "<<<", "<<-", "<>", "<&"})
+# Programs whose words are text for a person to read or for a pattern to match: a command line quoted in their arguments is not run.
+TEXT_ONLY = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "cat", "tac", "head", "tail", "less", "more", "wc", "diff",
+                       "cmp", "ls", "stat", "file", "man", "info", "which", "type", "whereis", "tee", "true", "false", "test", "[", "[[", "read",
+                       "sort", "uniq", "cut", "tr", "basename", "dirname", "realpath", "date", "pytest", "ruff", "mypy", "pip", "pip3",
+                       "notify-send", "logger", "wall", "write"})
+MAX_DEPTH = 6          # how many wrappers deep it follows (bash -c inside eval inside $( ) ...); deeper, and it asks if Arepo is named
 DESTROY = frozenset({"rm", "rmdir", "unlink", "shred", "truncate", "srm", "wipe", "trash", "trash-put", "gio"})
 SEPARATORS = frozenset({";", "&&", "||", "|", "|&", "&", "(", ")", "\n"})
 REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>"})
@@ -277,6 +298,8 @@ def _segments(text: str) -> list[list[str]] | None:
     if any(p in text for p in PLAIN.values()):
         return None     # the text has a placeholder of its own, which can't be told from a hidden sign: read it coarsely
     out: list[list[str]] = []
+    if "#" not in text:                       # a backslash at the end of a line joins it to the next; not in a comment (the line ends
+        text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)   # there), and not when the backslash is itself escaped: then the next line runs
     for line in text.splitlines() or [text]:
         lex = shlex.shlex(_hide_plain(line), posix=True, punctuation_chars=";&|()<>")
         lex.whitespace_split = True
@@ -361,21 +384,124 @@ def _data_heredocs_out(text: str) -> str:
     return HEREDOC.sub(cut, text)
 
 
-def _strip_prefixes(words: list[str]) -> list[str]:
+def _strip_wrappers(words: list[str]) -> tuple[list[str], dict]:
+    """The words with everything in front of the command taken off: assignments (A=1), the shell's own openers ({ ! if then do ...),
+    function and coproc names, leading input redirects, and prefix programs (sudo, env, timeout, xargs ...) with their options. Also
+    says what it saw: {"xargs": True, "repl": "{}"} when xargs stands in front (so the command's own words may come from its input)."""
+    words = list(words)
+    info = {"xargs": False, "repl": None}
     i = 0
     while i < len(words):
         w = words[i]
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w):
             i += 1
-        elif os.path.basename(w) in PREFIXES:
+        elif w in INPUT_REDIRECTS and i + 1 < len(words):
+            i += 2
+        elif w in WRAP_KEYWORDS:
             i += 1
-            while i < len(words) and words[i].startswith("-"):   # the prefix's own options
-                i += 1 + (words[i] in ("-u", "-n", "-c", "-I", "-L", "-s", "-k", "-P"))
-            if os.path.basename(w) == "timeout" and i < len(words) and re.fullmatch(r"[\d.]+[smhd]?", words[i]):
+            if w == "coproc" and i + 1 < len(words) and words[i] != "{" and words[i + 1] == "{":
+                i += 1                                   # coproc NAME { cmd; }
+        elif w == "function" and i + 1 < len(words):
+            i += 2                                       # function NAME { cmd; }
+        elif os.path.basename(w) in PREFIXES:
+            name = os.path.basename(w)
+            if name == "xargs":
+                info["xargs"] = True
+            i += 1
+            takes, longs = PREFIX_SHORT.get(name, "-n"), PREFIX_LONG.get(name, ())
+            while i < len(words):
+                a = words[i]
+                if a == "--":
+                    i += 1
+                    break
+                if not a.startswith("-") or a == "-":
+                    break
+                value = None
+                if a.startswith("--"):
+                    long, eq, val = a.partition("=")
+                    i += 1
+                    if eq:
+                        value = val
+                    elif long in longs and i < len(words):
+                        value, i = words[i], i + 1
+                    if name == "xargs" and long == "--replace":
+                        info["repl"] = value or "{}"
+                    if name == "env" and long == "--split-string" and value:
+                        words[i:i] = _split_words(value)
+                else:
+                    letter, glued = a[1], a[2:]
+                    i += 1
+                    if letter in takes:
+                        value = glued
+                        if not glued and i < len(words):
+                            value, i = words[i], i + 1
+                    elif name == "xargs" and letter == "i":
+                        info["repl"] = glued or "{}"
+                    if name == "xargs" and letter == "I":
+                        info["repl"] = value or "{}"
+                    if name == "env" and letter == "S" and value:
+                        words[i:i] = _split_words(value)
+            if name == "timeout" and i < len(words) and re.fullmatch(r"[\d.]+[smhd]?", words[i]):
                 i += 1
         else:
             break
-    return words[i:]
+    return words[i:], info
+
+
+def _split_words(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return [text]
+
+
+def _strip_prefixes(words: list[str]) -> list[str]:
+    return _strip_wrappers(words)[0]
+
+
+def _substitutions(text: str) -> list[str]:
+    """The command lines inside the text's $( ), backquotes and <( ) / >( ), outermost only (each is read again, and so its own
+    are found then). Not those in single quotes, after a backslash, or in the body of a heredoc whose end word is quoted (they are
+    only words there). Double quotes don't hide them: the shell runs them there."""
+    text = HEREDOC.sub(lambda m: m.group(0).replace(m.group(3), "") if m.group(1) else m.group(0), text)
+    out, i, n, q = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if c == "\\" and q != "'":
+            i += 2
+        elif q == "'":
+            q = None if c == "'" else q
+            i += 1
+        elif c == "'" and q is None:
+            q, i = "'", i + 1
+        elif c == '"':
+            q = None if q == '"' else '"'
+            i += 1
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i + 1:j].replace("\\`", "`"))
+            i = j + 1
+        elif text.startswith("(", i + 1) and ((c == "$" and not text.startswith("((", i + 1)) or (c in "<>" and q is None)):
+            depth, j, k = 1, i + 2, None
+            while j < n and depth:
+                d = text[j]
+                if d == "\\":
+                    j += 1
+                elif d == "'" and k is None:
+                    j = text.find("'", j + 1)
+                    j = n if j < 0 else j
+                elif d == '"':
+                    k = None if k else '"'
+                elif k is None:
+                    depth += (d == "(") - (d == ")")
+                j += 1
+            out.append(text[i + 2:j - 1 if depth == 0 else j])
+            i = j
+        else:
+            i += 1
+    return [o for o in out if o.strip()]
 
 
 # What can follow '>&' and name a file descriptor, not a file: '>&2' and '2>&1' copy one, '>&-' closes one, '>&2-' moves one.
@@ -409,6 +535,9 @@ class Shell:
         self.scripts = scripts if scripts is not None else set()   # scripts this chat's file tool wrote, judged then
         self.wrote: set[str] = set()                                 # files this command writes (a judged script is no longer)
         self.removed: set[str] = set()                               # files it deletes, moves away or empties
+        self.aliases: dict[str, str] = {}                            # alias NAME=VALUE seen so far in this command
+        self.prose: set[tuple] = set()                               # lines of a note being written (cat/tee heredoc bodies): words, not commands
+        self.unfollowed = False                                      # it met shell it can't read through (a variable as the program, a pipe into a shell ...)
 
     def path(self, word: str) -> str | None:
         if not word or word.startswith("-"):
@@ -423,6 +552,18 @@ class Shell:
     def run(self, text: str, depth: int = 0) -> None:
         flat = _flatten_home(text, self.s.home)
         self.flat = flat
+        if depth == 0:
+            self._run(text, flat, 0)
+            # Shell the guard couldn't read through, in a call that names Arepo or a case database: it can't tell what runs, so it asks
+            # (and with nobody to ask, refuses), never lets it by.
+            if self.unfollowed and (re.search(r"\barepo\b|(?<![\w.-])(take-out|bring-back|taken-out)(?![\w.-])", flat)
+                                    or re.search(r"\bsqlite3?\b", flat) or any(os.path.basename(r) in flat for r in self.s.records() if r)):
+                self.asks.append(_UNFOLLOWED)
+        else:
+            self._run(text, flat, depth)
+            self.flat = flat
+
+    def _run(self, text: str, flat: str, depth: int) -> None:
         if MAIL_SHELL.search(flat):
             self.blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
         if HERMES_SETTINGS.search(flat):
@@ -436,6 +577,21 @@ class Shell:
         word = self.s.locked_word(flat)
         if word:
             self.asks.append(_locked(word))
+        if not _dollar_quoted(text):          # $( ), backquotes and <( ) run what is in them wherever they stand, in double quotes too
+            for inner in _substitutions(text):
+                if depth < MAX_DEPTH:
+                    self.run(inner, depth + 1)
+                else:
+                    self.unfollowed = True
+        if depth == 0:
+            for m in HEREDOC.finditer(text):      # the body of a heredoc that only feeds a file's words to cat or tee is not commands
+                start = text.rfind("\n", 0, m.start()) + 1
+                opener = (text[start:m.start()] + m.group(0).partition("\n")[0]).strip().replace("<<-", " ").replace("<<", " ")
+                if (_NOTE_OPENER.fullmatch(opener.replace("'", "").replace('"', ""))
+                        and (m.group(1) or not ("$(" in m.group(3) or "`" in m.group(3)))):
+                    for line in m.group(3).splitlines():
+                        for words in _segments(line) or []:
+                            self.prose.add(tuple(words))
         segs = None if _dollar_quoted(text) else _segments(text)
         if segs is None and not _dollar_quoted(text):     # a note's own words can't be split: judge the command without them
             plain = _data_heredocs_out(text)
@@ -447,7 +603,8 @@ class Shell:
             self._one(_dup_redirects(words), flat, depth)
 
     def _coarse(self, flat: str) -> None:
-        if re.search(r"\barepo\b", flat) and any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS):
+        if re.search(r"\barepo\b", flat) and (any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS)
+                                              or re.search(r"(?<![\w-])taken-out(?![\w-])", flat) and "--show" in flat):
             self.asks.append(_AREPO_CLI)
         if re.search(r"\bsqlite3\b", flat) and (self.s.names_case(flat) or ".db" in flat):
             self.asks.append(_DATABASE)
@@ -472,11 +629,24 @@ class Shell:
             if w in REDIRECTS or w.endswith(">") and set(w) <= set("&>|0123456789"):
                 self._overwrite(_plain(words[i + 1]), "a redirect")
         words = [_plain(w) for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
-        words = _strip_prefixes(words)
+        prose = tuple(words) in self.prose          # a line of a note's own words: judged as before, but not read for wrappers
+        words, wrap = _strip_wrappers(words)
         if not words:
             return
         prog = os.path.basename(words[0])
         args = words[1:]
+        if prog == "alias":
+            for a in args:
+                if "=" in a:
+                    self.aliases[a.split("=", 1)[0]] = a.split("=", 1)[1]
+            return
+        if prog in self.aliases:                    # what the alias stands for, then what it was given: judged as well as, never instead
+            if depth < MAX_DEPTH:                   # of, the command as written (the shell Hermes runs commands in ignores aliases)
+                self._one(_split_words(self.aliases[prog]) + args, flat, depth + 1)
+            else:
+                self.unfollowed = True
+        if not prose and (re.search(r"[$`]", words[0]) or re.search(r"\{[^{}]*,[^{}]*\}", words[0])):
+            self.unfollowed = True                  # the program is worked out as it runs: a variable, a substitution, a brace expansion
         if prog in ("cd", "pushd"):
             target = next((a for a in args if not a.startswith("-")), None)
             self.cwd = self.path(target) if target else self.s.home
@@ -484,30 +654,37 @@ class Shell:
         if prog == "popd":
             self.cwd = None
             return
-        if prog in SHELLS and "-c" in args and depth < 3:
+        if prog in SHELLS and "-c" in args:
             i = args.index("-c")
             if i + 1 < len(args):
-                self.run(args[i + 1], depth + 1)
+                if depth < MAX_DEPTH:
+                    self.run(args[i + 1], depth + 1)
+                else:
+                    self.unfollowed = True
             return
-        if prog == "eval" and depth < 3:
-            self.run(" ".join(args), depth + 1)
+        if prog in SHELLS:
+            # bash -lc 'CMD' (letters bundled with c), bash <<< 'CMD': read what they are given, then go on as before (it still asks
+            # about the script it can't read, so this only ever adds)
+            bundled = next((k for k, a in enumerate(args) if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)), None)
+            given = args[bundled + 1] if bundled is not None and bundled + 1 < len(args) else None
+            if "<<<" in args and args.index("<<<") + 1 < len(args):
+                given = args[args.index("<<<") + 1]
+            if given is not None and depth < MAX_DEPTH:
+                self.run(given, depth + 1)
+            elif given is not None or (bundled is None and _script_word(prog, words[0], args) is None):
+                self.unfollowed = True              # a shell reading its commands from a pipe, or too deep to follow
+        if prog == "eval":
+            if depth < MAX_DEPTH:
+                self.run(" ".join(args), depth + 1)
+            else:
+                self.unfollowed = True
             return
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
-            rest = args if prog == "arepo" else args[args.index("-m") + 2:]
-            sub = _subcommand(rest)
-            if sub in TICKS:
-                other = self._other_record(rest)
-                if other:
-                    self.blocks.append(other)
-                else:
-                    self.asks.append(_tick(sub))
-            elif sub not in AREPO_READS:
-                # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
-                other = self._other_record(rest, strict=False)
-                if other:
-                    self.blocks.append(other)
+            self._arepo(args if prog == "arepo" else args[args.index("-m") + 2:], wrap)
             return
-        if prog.startswith("python") and "-c" in args and depth < 3:
+        if prog not in TEXT_ONLY and not prose:
+            self._unknown_wrapper(words, wrap, depth)
+        if prog.startswith("python") and "-c" in args and depth < MAX_DEPTH:
             i = args.index("-c")
             if i + 1 < len(args):
                 self.asks += python_findings(self.s, args[i + 1], blocks=self.blocks)
@@ -627,6 +804,68 @@ class Shell:
             elif prog == "pdftk" and a == "output" and i + 1 < len(args):
                 self._overwrite(args[i + 1], "pdftk output")
 
+    def _arepo(self, rest: list[str], wrap: dict) -> None:
+        """An arepo command, the words after `arepo` (or after `python -m arepo`). wrap says whether xargs stands in front of it, so
+        that its sub-command or flags may come from its input; a word worked out as it runs (a variable, a substitution, xargs's
+        {}) may be anything."""
+        keep, k = [], 0
+        while k < len(rest):                        # `<<< text` and `< file` feed the command; they aren't its words
+            if rest[k] in INPUT_REDIRECTS and k + 1 < len(rest):
+                k += 2
+            else:
+                keep.append(rest[k])
+                k += 1
+        rest = keep
+
+        def moving(w: str) -> bool:
+            return bool(re.search(r"[$`{]", w)) or bool(wrap["repl"] and wrap["repl"] in w)
+        sub = _subcommand(rest)
+        shows = any(w == "--show" or w.startswith("--show=") for w in rest)
+        unknown = (sub is None and wrap["xargs"]) or (sub is not None and (moving(sub) or any(c in sub for c in "*?[")))
+        if sub == "taken-out" and not shows and (wrap["xargs"] or any(moving(w) for w in rest)):
+            shows = True                            # --show may be what it is fed or what the variable holds
+        if sub == "taken-out" and shows:          # R101: --show prints a hidden thing's words, so it is asked
+            sub = "taken-out --show"
+        if unknown:
+            other = self._other_record(rest)
+            if other:
+                self.blocks.append(other)
+            else:
+                self.asks.append(_AREPO_CLI)        # the sub-command isn't in the words: it may be any of them
+        elif sub in TICKS or sub == "taken-out --show":
+            other = self._other_record(rest)
+            if other:
+                self.blocks.append(other)
+            else:
+                self.asks.append(_tick(sub))
+        elif sub not in AREPO_READS:
+            # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
+            other = self._other_record(rest, strict=False)
+            if other:
+                self.blocks.append(other)
+
+    def _unknown_wrapper(self, words: list[str], wrap: dict, depth: int) -> None:
+        """A program the guard doesn't know, run with arepo in its words (find -exec, parallel, watch, uv run, su -c, script -c ...), or
+        with a command line quoted in them. It can't follow each program's own way of running things, so it reads the words: arepo
+        and a sub-command after it is judged as the same command bare would be; a quoted command line naming arepo is read as shell;
+        a program handed a take-out or bring-back as its first word, in a call that names arepo, is asked about."""
+        for w in words:
+            if re.search(r"\s", w) and re.search(r"\barepo\b", w):
+                if depth < MAX_DEPTH:
+                    self.run(w, depth + 1)
+                else:
+                    self.unfollowed = True
+        at = next((i for i, w in enumerate(words) if i and os.path.basename(w) == "arepo"), None)
+        if at is not None:
+            rest = words[at + 1:]
+            sub = _subcommand(rest)
+            runs_it = os.path.basename(words[0]) == "parallel" or words[at - 1] in ("-exec", "-execdir", "-ok", "-okdir")
+            if (sub in TICKS or sub == "taken-out" or any(w == "--show" or w.startswith("--show=") for w in rest)
+                    or (runs_it and (sub is None or re.search(r"[$`{]", sub)))):
+                self._arepo(rest, {"xargs": True, "repl": None})       # what it is run with may be changed by the wrapper, so read as fed
+        elif len(words) > 1 and words[1] in ("take-out", "bring-back"):
+            self.unfollowed = True
+
     def _destroy(self, operands: list[str], verb: str) -> None:
         if not operands:   # fed by xargs or a pipe: judge by where it runs and what the line names
             if self.s.in_case(self.cwd or "") or self.s.names_case(getattr(self, "flat", "")):
@@ -667,8 +906,10 @@ class Shell:
                 if _is_python(p, code):
                     # What it's given counts as part of its words: a script told which file to work on (C2).
                     self.asks += python_findings(self.s, code + "\n_given_on_the_command_line = " + repr(given), self.blocks, cwd=self.cwd)
-                elif depth < 3:
+                elif depth < MAX_DEPTH:
                     self.run(_with_args(code, given), depth + 1)
+                else:
+                    self.unfollowed = True
                 return
         self.asks.append(_SCRIPT_UNREAD)
 
@@ -789,6 +1030,9 @@ _NEVER = " Never press Always allow or Skip all."
 _PANERELAY = ("This uses your logged-in Chrome through PaneRelay. "
               "Allow once if you asked Hermes to use a site you're signed in to; otherwise Deny.")
 _AREPO_CLI = "This may change the case record through Arepo's command line. " + _IF_ASKED
+_UNFOLLOWED = ("This runs something the guard can't read through (a variable or an alias standing in for the program, a pipe into a shell, "
+               "wrappers nested too deep), and the call names Arepo or a case database, so it may change the case record through "
+               "Arepo's command line. " + _IF_ASKED)
 _DATABASE = "This opens a case database directly, outside Arepo, where its checks don't apply. " + _IF_ASKED
 _AREPO_CODE = "This runs Arepo's own code directly, outside the plug, where its checks don't apply. " + _IF_ASKED
 _PY_UNSEEN = ("This code saves into the case folder under names it works out as it runs, so the guard can't "
@@ -801,13 +1045,21 @@ _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 
 # Andy's rules, 11 November 2026: nothing leaves his sight without his yes, and nothing is recorded as his without it.
 # These commands are the only way something is taken out of play, or recorded as his (Arepo's plug refuses both), so
-# their card says so.
-OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "answer"})
+# their card says so. Taking a thing off a front is his too (take-off; and draft-edit or draft-file moving a draft to
+# another front).
+OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
+                         "draft-edit", "draft-file", "answer"})
 AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-file",
                       "draft-edit", "drafts-seed", "answer"})
 
 
 def _tick(sub: str) -> str:
+    if sub in ("take-out", "bring-back", "taken-out --show"):          # R101
+        say = {"take-out": "take things out of the case record's view: out of every list, search and the AI's sight (nothing is deleted)",
+               "bring-back": "bring a thing taken out of view back into every list, search and the AI's sight",
+               "taken-out --show": "show you the words of something taken out of view, and so put them in the AI's sight"}[sub]
+        return (f"This would {say} (arepo {sub}). Allow once only if Hermes has shown you what it covers and you said yes to "
+                "exactly this (check the call at the end); otherwise Deny.")
     if sub == "answer":
         return ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
                 "is ticked in, rejected, put in force or marked held. Allow once only if it's the list you read and these are "
@@ -1538,6 +1790,14 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
                 asks += inner.asks
             if not any(PY_SHELL.search(l) for l in lits):
                 asks.append(_PY_COMMANDS)
+    if PY_SHELL.search(flat) and re.search(r"\barepo\b", flat):
+        # Python that runs a command line and names arepo: its words, read in order, are the command (["arepo", "take-out", "N12"]
+        # or "arepo take-out N12"), judged as the shell would judge it.
+        for text in [" ".join(lits)] + [l for l in lits if re.search(r"\barepo\b", l)]:
+            inner = Shell(s, None)
+            inner.run(text)
+            blocks += inner.blocks
+            asks += inner.asks
     word = s.locked_word(flat)
     if word:
         asks.append(_locked(word))

@@ -35,6 +35,7 @@ import re
 from .arrivals import MAIL_EXT, _new_file
 from .drafts import case_folder, confined
 from .filing import inbox_left
+from .hidden import not_hidden
 
 MIN_SUBJECT = 8
 MAX_CANDIDATES = 10
@@ -91,19 +92,19 @@ def _read_email(path: str):
 
 def _load(con) -> list:
     """[(id, text of the document or row, squashed)] read once: one entry per document, one per correspondence row."""
-    docs = {r["doc_id"]: [r["file_name"], r["source_location"]] for r in con.execute("SELECT doc_id, file_name, source_location FROM documents")}
+    docs = {r["doc_id"]: [r["file_name"], r["source_location"]] for r in con.execute("SELECT doc_id, file_name, source_location FROM documents WHERE " + not_hidden("doc_id"))}     # out of view: not read here
     by_name = {}
     for d in sorted(docs):
         by_name.setdefault(_squash(docs[d][0]), d)
-    owner_of_page = {r[0]: r[1] for r in con.execute("SELECT bank_id, doc_id FROM pages WHERE bank_id IS NOT NULL")}
+    owner_of_page = {r[0]: r[1] for r in con.execute("SELECT bank_id, doc_id FROM pages WHERE bank_id IS NOT NULL AND " + not_hidden("doc_id"))}
     files = {}                                          # an ocr_file's bank_id -> its document
-    for r in con.execute("SELECT bank_id, label, legacy_ref FROM bank WHERE kind = 'ocr_file'"):
+    for r in con.execute("SELECT bank_id, label, legacy_ref FROM bank WHERE kind = 'ocr_file' AND " + not_hidden("bank_id")):
         m = re.match(r"intake of (\S+)$", r[2] or "")
         d = m.group(1) if m and m.group(1) in docs else by_name.get(_squash(r[1]))
         if d:
             files[r[0]] = d
             docs[d].append(r[1])
-    for r in con.execute("SELECT bank_id, parent_id, label, text, legacy_ref FROM bank WHERE kind = 'ocr_page'"):
+    for r in con.execute("SELECT bank_id, parent_id, label, text, legacy_ref FROM bank WHERE kind = 'ocr_page' AND " + not_hidden("bank_id")):
         d = owner_of_page.get(r[0]) or files.get(r[1])
         if d is None:
             m = re.match(r"intake of (\S+)$", r[4] or "")
@@ -112,7 +113,7 @@ def _load(con) -> list:
             docs[d].append(r[3])
     out = [(d, " ".join(str(p) for p in parts if p)) for d, parts in sorted(docs.items())]
     out += [(r[0], " ".join(str(p) for p in r[1:] if p))
-            for r in con.execute("SELECT corr_id, date_text, parties, content FROM correspondence ORDER BY corr_id")]
+            for r in con.execute("SELECT corr_id, date_text, parties, content FROM correspondence WHERE " + not_hidden("corr_id") + " ORDER BY corr_id")]
     return [(i, t, _squash(t)) for i, t in out]
 
 

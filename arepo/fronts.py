@@ -4,7 +4,11 @@ Each front has an aim, where it stands now, what would win or lose it, and a sta
 When a front's position changes, the change is a new version with its reason; every version is kept. Theories, leads,
 next steps, decisions, evidence wanted and drafts hang off a front, so a front's page shows everything about it in one
 place. The top of the lane holds what applies to every front: the ground rules, the orientation, carried lists.
-A front is never a fact and never evidence."""
+A front is never a fact and never evidence.
+
+Nothing comes off a front by itself (Andy, 11 November 2026: "why would we unfile anything"). When he decides something no
+longer belongs on one, take_off_front records it as its own change, only on his yes; the link it hung by is kept, so the
+history still shows it was there. Hanging it back on needs no yes."""
 from __future__ import annotations
 
 import re
@@ -12,6 +16,7 @@ import sqlite3
 
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, get_meta, next_id
+from .hidden import is_hidden, not_hidden
 from .labels import with_labels
 from .lanes import FRONT, clean
 
@@ -98,7 +103,7 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
         version = lanes.update(con, FRONT, front_id, changes, who=who, why=why)
         if version:
             _index(con, lanes.get(con, FRONT, front_id))
-        res = _hang(con, front_id, add_links, who) if add_links else {"hung": [], "rests_on": [], "already": []}
+        res = _hang(con, front_id, add_links, who, ticked) if add_links else {"hung": [], "rests_on": [], "already": []}
         if not version and not res["hung"] and not res["rests_on"]:
             raise ArepoError(f"Nothing to change in {front_id}: give a new position, aim, what would win or lose it, state, or links.")
         if commit:
@@ -116,9 +121,10 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
         raise
 
 
-def _hang(con, front_id: str, ids, who: str) -> dict:
+def _hang(con, front_id: str, ids, who: str, ticked: bool = False) -> dict:
     """Hang notes, evidence-wanted items, drafts, rulings and decisions owed on a front; anything from the record (a clock, a
-    letter, a contradiction, a fact, a page) becomes something the front rests on, and the brief shows it on that front."""
+    letter, a contradiction, a fact, a page) becomes something the front rests on, and the brief shows it on that front.
+    A draft has one front, so hanging it on another would take it off the one it's on: that needs Andy's yes (ticked)."""
     from .notes import _add_links, what_is
     hung, rests, already = [], [], []
     for t in [t.strip() for t in ids or [] if t and t.strip()]:
@@ -136,6 +142,9 @@ def _hang(con, front_id: str, ids, who: str) -> dict:
             new = [front_id] if d["front_id"] != front_id else []
             if new:
                 why = f"put on {front_id}" + (f" (it was on {d['front_id']})" if d["front_id"] else "")
+                if d["front_id"] and not ticked:
+                    sight.refuse(f"Moving it to {front_id}", t, f"arepo draft-edit {t} --front {front_id} --who \"Andy\" --why {sight.quoted(why)}",
+                                 f"takes {t} off {d['front_id']}")
                 lanes.update(con, lanes.DRAFT, t, {"front_id": front_id}, who=who, why=why)
         elif kind in RESTS_ON:
             if lanes.link(con, front_id, [t], who):
@@ -179,18 +188,96 @@ def hang_on_front(con: sqlite3.Connection, front_id: str, ids, *, who: str, comm
 
 
 def _on_front(con, front_id: str) -> dict:
-    """Everything hanging off a front."""
+    """Everything hanging off a front now (what was taken off it is listed apart, by _taken_off)."""
     notes = with_labels(con, [dict(r) for r in con.execute(
-        "SELECT n.note_id, n.kind, n.status, n.title, n.next_move, n.changed_at FROM notes n JOIN note_links l ON l.note_id = n.note_id "
-        "WHERE l.target_id = ? ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))], "note_id")
+        "SELECT n.note_id, n.kind, n.status, n.title, n.next_move, n.changed_at FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
+        "WHERE l.target_id = ? AND " + not_hidden("n.note_id") + " ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))], "note_id")
     evidence = with_labels(con, [dict(r) for r in con.execute(
-        "SELECT e.item_id, e.state, e.title, e.settled_by FROM evidence_wanted e JOIN lane_links l ON l.from_id = e.item_id "
-        "WHERE l.target_id = ? ORDER BY e.place", (front_id,))], "item_id")
-    drafts = [dict(r) for r in con.execute("SELECT draft_id, kind, status, title FROM drafts WHERE front_id = ? ORDER BY draft_id", (front_id,))]
+        "SELECT e.item_id, e.state, e.title, e.settled_by FROM evidence_wanted e JOIN lane_links_now l ON l.from_id = e.item_id "
+        "WHERE l.target_id = ? AND " + not_hidden("e.item_id") + " ORDER BY e.place", (front_id,))], "item_id")
+    drafts = [dict(r) for r in con.execute("SELECT draft_id, kind, status, title FROM drafts WHERE front_id = ? AND " + not_hidden("draft_id")
+                                           + " ORDER BY draft_id", (front_id,))]
     from .notes import what_is
-    rests = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
-             for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ? ORDER BY added_at, target_id", (front_id,))]
+    rests = [{"id": r[0], "is": "(taken out of view)" if is_hidden(con, r[0]) else what_is(con, r[0]) or "missing"}
+             for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ? ORDER BY added_at, target_id", (front_id,))]
     return {"notes": notes, "evidence_wanted": evidence, "drafts": drafts, "rests_on": rests}
+
+
+def _hung_now(con, front_id: str) -> dict:
+    """What hangs on a front now and could come off it, id: what it is. Rulings and decisions owed included."""
+    from .notes import what_is
+    out = {r[0]: "note" for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ?", (front_id,))}
+    out.update({r[0]: "draft" for r in con.execute("SELECT draft_id FROM drafts WHERE front_id = ?", (front_id,))})
+    for sql in ("SELECT from_id FROM lane_links_now WHERE target_id = ?", "SELECT target_id FROM lane_links_now WHERE from_id = ?"):
+        out.update({r[0]: what_is(con, r[0]) or "missing" for r in con.execute(sql, (front_id,))})
+    return out
+
+
+def _taken_off(con, front_id: str) -> list:
+    """What was on a front and was taken off it on Andy's word, and hasn't been hung back on: when, by whom and why. A draft
+    taken off (or moved to another front) is told by the version of the draft that did it."""
+    from .notes import what_is
+    out = [{"id": r["item_id"], "is": what_is(con, r["item_id"]) or "missing", "at": r["changed_at"], "by": r["changed_by"], "why": r["why"]}
+           for r in con.execute("SELECT * FROM front_changes c WHERE front_id = ? AND change = 'taken off' AND " + not_hidden("item_id") + " AND seq = "
+                                "(SELECT max(seq) FROM front_changes WHERE front_id = c.front_id AND item_id = c.item_id) ORDER BY seq",
+                                (front_id,))]
+    for d in con.execute("SELECT draft_id, front_id FROM drafts WHERE (front_id IS NULL OR front_id != ?) AND draft_id IN "
+                         "(SELECT draft_id FROM draft_versions WHERE front_id = ?) AND " + not_hidden("draft_id") + " ORDER BY draft_id", (front_id, front_id)):
+        v = con.execute("SELECT * FROM draft_versions WHERE draft_id = ? AND version > (SELECT max(version) FROM draft_versions "
+                        "WHERE draft_id = ? AND front_id = ?) ORDER BY version LIMIT 1", (d[0], d[0], front_id)).fetchone()
+        out.append({"id": d[0], "is": "draft", "at": v["changed_at"], "by": v["changed_by"], "why": v["why"],
+                    **({"now_on": d[1]} if d[1] else {})})
+    return sorted(out, key=lambda t: (t["at"], t["id"]))
+
+
+def take_off_front(con: sqlite3.Connection, front_id: str, ids, *, who: str, why: str, ticked: bool = False,
+                   commit: bool = True) -> dict:
+    """Take things off a front: notes, evidence-wanted items, drafts, rulings or decisions owed hung on it, or things it rests
+    on. Only on Andy's yes (ticked), because the front then stops showing them. Each is recorded as its own change, with who
+    decided, when and why, and the link it hung by is kept, so the history still shows it was there; a draft gets a new
+    version with no front. All of it or none: if one of them isn't on the front, nothing comes off."""
+    who, why = lanes.who_why(who, why, "taking it off")
+    ids = list(dict.fromkeys(t.strip() for t in ids or [] if t and t.strip()))
+    if not ids:
+        raise ArepoError(f"Say what to take off {front_id}.")
+    begin_write(con)
+    try:
+        f = lanes.must_get(con, FRONT, front_id, LOOKS_LIKE)
+        if f["kind"] != "front":
+            raise ArepoError(f"{front_id} sits at the top of the lane, not a front: nothing hangs on it, so nothing comes off it.")
+        on = _hung_now(con, front_id)
+        problems = []
+        for t in ids:
+            if t in on:
+                continue
+            last = lanes.last_change(con, front_id, t)
+            problems.append(f"{t} was taken off {front_id} on {last['changed_at']} by {last['changed_by']}" if last and last["change"] == "taken off"
+                            else f"{t} isn't on {front_id}")
+        if problems:
+            raise ArepoError("; ".join(problems) + ". Nothing was changed.")
+        if not ticked:
+            them = ", ".join(ids)
+            sight.refuse(f"Taking {them} off {front_id}", them,
+                         f"arepo take-off {front_id} {' '.join(ids)} --who \"Andy\" --why {sight.quoted(why)}",
+                         f"means {front_id} no longer shows {'it' if len(ids) == 1 else 'them'}")
+        changes, drafts = {}, []
+        for t in ids:
+            if on[t] == "draft":
+                lanes.update(con, lanes.DRAFT, t, {"front_id": lanes.CLEAR}, who=who, why=f"taken off {front_id}: {why}")
+                drafts.append(t)
+            else:
+                row = lanes.record_change(con, front_id, t, "taken off", who, why)
+                changes[str(row["seq"])] = lanes.change_sha(row)
+        audit(con, who, "take-off", front_id, {"taken_off": ids, "drafts": drafts, "why": why, "changes": changes})
+        if commit:
+            con.commit()
+        return {"front_id": front_id, "taken_off": ids,
+                "message": f"Taken off {front_id}: {', '.join(ids)}. Each is kept, and {front_id}'s page lists what was taken off, "
+                           "when, on whose word and why. Hanging one back on needs no yes."}
+    except Exception:
+        if commit:
+            con.rollback()
+        raise
 
 
 def open_front(con: sqlite3.Connection, front_id: str, history: bool = False) -> dict:
@@ -201,6 +288,9 @@ def open_front(con: sqlite3.Connection, front_id: str, history: bool = False) ->
     if f["kind"] == "front":
         on = _on_front(con, front_id)
         out["on_this_front"] = on
+        taken = _taken_off(con, front_id)
+        if taken:
+            out["taken_off"] = taken
         live_steps = [n for n in on["notes"] if n["kind"] == "next step" and n["status"] in ("open", "working")]
         out["live_next_steps"] = len(live_steps)
         missing = [w for k, w in (("aim", "its aim"), ("win_if", "what would win it"), ("lose_if", "what would lose it")) if not f[k]]
@@ -212,7 +302,7 @@ def open_front(con: sqlite3.Connection, front_id: str, history: bool = False) ->
 
 def list_fronts(con: sqlite3.Connection) -> dict:
     top, fronts = [], []
-    for f in con.execute("SELECT * FROM fronts ORDER BY kind = 'front', place"):
+    for f in con.execute("SELECT * FROM fronts WHERE " + not_hidden("front_id") + " ORDER BY kind = 'front', place"):
         if f["kind"] == "top of lane":
             top.append({"front_id": f["front_id"], "title": f["title"], "version": f["version"], "changed_at": f["changed_at"]})
             continue
@@ -220,12 +310,12 @@ def list_fronts(con: sqlite3.Connection) -> dict:
         q = lambda sql: con.execute(sql, (fid,)).fetchone()[0]
         fronts.append({"front_id": fid, "title": f["title"], "state": f["state"], "aim": f["aim"], "version": f["version"],
                        "changed_at": f["changed_at"],
-                       "live_notes": q("SELECT count(*) FROM notes n JOIN note_links l ON l.note_id = n.note_id WHERE l.target_id = ? AND n.status IN ('open','working')"),
-                       "live_next_steps": q("SELECT count(*) FROM notes n JOIN note_links l ON l.note_id = n.note_id WHERE l.target_id = ? "
-                                            "AND n.kind = 'next step' AND n.status IN ('open','working')"),
-                       "evidence_still_wanted": q("SELECT count(*) FROM evidence_wanted e JOIN lane_links l ON l.from_id = e.item_id "
-                                                  "WHERE l.target_id = ? AND e.state IN ('not held','asked for','not sorted')"),
-                       "drafts": q("SELECT count(*) FROM drafts WHERE front_id = ?")})
+                       "live_notes": q("SELECT count(*) FROM notes n JOIN note_links_now l ON l.note_id = n.note_id WHERE l.target_id = ? AND n.status IN ('open','working') AND " + not_hidden("n.note_id")),
+                       "live_next_steps": q("SELECT count(*) FROM notes n JOIN note_links_now l ON l.note_id = n.note_id WHERE l.target_id = ? "
+                                            "AND n.kind = 'next step' AND n.status IN ('open','working') AND " + not_hidden("n.note_id")),
+                       "evidence_still_wanted": q("SELECT count(*) FROM evidence_wanted e JOIN lane_links_now l ON l.from_id = e.item_id "
+                                                  "WHERE l.target_id = ? AND e.state IN ('not held','asked for','not sorted') AND " + not_hidden("e.item_id")),
+                       "drafts": q("SELECT count(*) FROM drafts WHERE front_id = ? AND " + not_hidden("draft_id"))})
     return {"top_of_lane": top, "fronts": fronts,
             "note": "The strategy lane. The top of the lane applies to every front. Open a front to read it and see what hangs off it."}
 
@@ -236,7 +326,7 @@ def fronts_now(con: sqlite3.Connection, include_closed: bool = False) -> dict:
     listed = list_fronts(con)
     counts = {f["front_id"]: f for f in listed["fronts"]}
     top, fronts, left_out = [], [], []
-    for f in con.execute("SELECT * FROM fronts ORDER BY kind = 'front', place"):
+    for f in con.execute("SELECT * FROM fronts WHERE " + not_hidden("front_id") + " ORDER BY kind = 'front', place"):
         row = {"front_id": f["front_id"], "title": f["title"], "version": f["version"], "changed_at": f["changed_at"],
                "position": f["position"]}
         if f["kind"] == "top of lane":

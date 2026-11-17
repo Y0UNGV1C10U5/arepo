@@ -17,6 +17,7 @@ import sqlite3
 
 from .clocks import OVERDUE_DAYS, say_day, upcoming
 from .db import ArepoError, audit, begin_write, get_meta, now, set_meta
+from .hidden import is_hidden, not_hidden
 
 BOOKMARK = "progress_bookmark"
 KIND_PLURAL = {"fact": "facts", "clock": "clocks", "letter": "letters", "contradiction": "contradictions"}
@@ -29,9 +30,10 @@ def _n(n: int, one: str, many: str = None) -> str:
 def behind(con: sqlite3.Connection) -> dict:
     """What's waiting to get into the record: the intake tray and the proposals waiting for a tick."""
     waiting = con.execute("SELECT count(*) FROM documents d WHERE status = 'received' AND NOT EXISTS "
-                          "(SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id)").fetchone()[0]
-    going = con.execute("SELECT count(*) FROM intakes WHERE status = 'open'").fetchone()[0]
-    by_kind = {k: n for k, n in con.execute("SELECT kind, count(*) FROM proposals WHERE status = 'pending' GROUP BY kind ORDER BY kind")}
+                          "(SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id) AND " + not_hidden("d.doc_id")).fetchone()[0]
+    going = con.execute("SELECT count(*) FROM intakes WHERE status = 'open' AND " + not_hidden("doc_id")).fetchone()[0]
+    by_kind = {k: n for k, n in con.execute("SELECT kind, count(*) FROM proposals WHERE status = 'pending' AND " + not_hidden("proposal_id")
+                                            + " GROUP BY kind ORDER BY kind")}
     parts = []
     if waiting + going:
         parts.append(f"{waiting + going} in the tray" + (f" ({going} being taken in)" if going else ""))
@@ -48,7 +50,7 @@ def _marks_waiting(con) -> list:
     return [dict(r) for r in con.execute(
         "SELECT p.stamp, r.mark_read_primary AS first_reading, r.mark_status FROM page_reviews r JOIN pages p USING(page_id) "
         "WHERE r.intake_doc IS NOT NULL AND r.contested_flag = 'yes' AND (r.mark_status = 'awaiting a second read' OR r.mark_status LIKE 'UNRESOLVED%') "
-        "AND r.review_id = (SELECT max(x.review_id) FROM page_reviews x WHERE x.page_id = r.page_id AND x.intake_doc IS NOT NULL) ORDER BY p.stamp")]
+        "AND r.review_id = (SELECT max(x.review_id) FROM page_reviews x WHERE x.page_id = r.page_id AND x.intake_doc IS NOT NULL) AND " + not_hidden("p.stamp") + " ORDER BY p.stamp")]
 
 
 def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, limit: int = 20) -> dict:
@@ -60,12 +62,12 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
     arrivals = [{"doc_id": d["doc_id"], "file": d["file_name"], "source": d["source_location"], "state": "waiting"} for d in t["waiting"]]
     arrivals += [{"doc_id": d["doc_id"], "file": d["file"], "state": f"being taken in: {d['pages_done']} of {d['pages']} pages done"}
                  for d in t["in_progress"]]
-    unsent = [dict(r) for r in con.execute("SELECT draft_id, title, kind, changed_at FROM drafts WHERE status = 'draft' ORDER BY draft_id")]
+    unsent = [dict(r) for r in con.execute("SELECT draft_id, title, kind, changed_at FROM drafts WHERE status = 'draft' AND " + not_hidden("draft_id") + " ORDER BY draft_id")]
     # A defect is an open contradiction in our own record. One not sorted yet is counted apart, so the footer never calls it
     # a defect before anyone has looked (Fable, 11 November 2026); one inside the other side's evidence (their two papers
     # disagreeing) is an asset, and one inside the court's own papers is a point to raise with the court: both listed apart.
     def open_by_side(where: str, cols: str = "d_id, title") -> list:
-        return [dict(r) for r in con.execute(f"SELECT {cols} FROM contradictions WHERE status = 'open' AND {where} "
+        return [dict(r) for r in con.execute(f"SELECT {cols} FROM contradictions WHERE status = 'open' AND {where} AND {not_hidden('d_id')} "
                                              "ORDER BY CAST(substr(d_id, 2) AS INTEGER)")]
     defects = open_by_side("side = 'our record'", "d_id, title, why, side")
     unsorted = open_by_side("(side IS NULL OR side NOT IN ('our record', 'their evidence', 'the court''s papers'))", "d_id, title, side")
@@ -73,7 +75,7 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
     courts = open_by_side("side = 'the court''s papers'")
     soon = upcoming(con, within_days=clock_days, as_of=as_of)
     nxt = upcoming(con, as_of=as_of)["clocks"][:1]
-    items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
+    items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' AND " + not_hidden("item_id") + " ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
     marks = _marks_waiting(con)
     with_you = len(items) + len(marks)
     fields = []
@@ -223,7 +225,7 @@ def _what_moved(con, seq: int) -> dict:
         elif a in ("note-edit", "note-link"):
             m["notes_changed"].append(obj)
             m["fronts"] |= {t for t in d.get("targets") or [] if str(t).startswith("FR")}
-        elif a in ("front-add", "front-edit", "front-link"):
+        elif a in ("front-add", "front-edit", "front-link", "take-off", "front-back"):
             m["fronts"].add(obj)
         elif a == "fronts-from-legacy":
             m["fronts"] |= set(keys(d))
@@ -275,6 +277,8 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
     def pick(table, idcol, cols, ids):
         out = []
         for i in ids:
+            if is_hidden(con, i):
+                continue
             r = con.execute(f"SELECT {idcol}, {cols} FROM {table} WHERE {idcol} = ?", (i,)).fetchone()
             if r:
                 out.append(dict(r))
@@ -290,7 +294,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "letters_ticked_in": listing(pick("correspondence", "corr_id", "date_text, parties, content", m["letter"])),
         "clocks_ticked_in": listing(pick("clocks", "clock_id", "label, due_text", m["clock"])),
         "contradictions_ticked_in": listing(pick("contradictions", "d_id", "title", m["contradiction"])),
-        "changes_ticked": listing(m["changes"]),
+        "changes_ticked": listing([c for c in m["changes"] if not is_hidden(con, c["row_id"])]),
     }
     entered["total"] = sum(v["count"] for v in entered.values())
 
@@ -300,7 +304,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "record_behind": b["line"], "in_tray": b["in_tray"], "being_taken_in": b["being_taken_in"], "proposals_waiting": b["proposals_waiting"],
         "proposals_rejected_since": m["rejected"],
         "arrived_since": listing(arrived),
-        "open_items": con.execute("SELECT count(*) FROM open_items WHERE status = 'open'").fetchone()[0],
+        "open_items": con.execute("SELECT count(*) FROM open_items WHERE status = 'open' AND " + not_hidden("item_id")).fetchone()[0],
         "open_items_raised_since": listing(pick("open_items", "item_id", "text, status", m["raised"])),
         "open_items_closed_since": listing(pick("open_items", "item_id", "text", m["closed"])),
         "marks_waiting_for_your_reading": listing(_marks_waiting(con)),
@@ -317,21 +321,22 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
 
     fronts = []
     moved_ids = set(m["notes_new"]) | set(m["notes_changed"]) | set(m["evidence"]) | set(m["drafts"])
-    for f in con.execute("SELECT front_id, title, state FROM fronts WHERE kind = 'front' ORDER BY place"):
+    for f in con.execute("SELECT front_id, title, state FROM fronts WHERE kind = 'front' AND " + not_hidden("front_id") + " ORDER BY place"):
         fid = f["front_id"]
-        on = {r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ?", (fid,))}
-        on |= {r[0] for r in con.execute("SELECT from_id FROM lane_links WHERE target_id = ?", (fid,))}
+        on = {r[0] for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ?", (fid,))}
+        on |= {r[0] for r in con.execute("SELECT from_id FROM lane_links_now WHERE target_id = ?", (fid,))}
         on |= {d["draft_id"] for d in drafts if d["front_id"] == fid}
-        what = [i for i in list(m["notes_new"]) + list(m["notes_changed"]) + list(m["evidence"]) + list(m["drafts"]) if i in on and i in moved_ids]
+        what = [i for i in list(m["notes_new"]) + list(m["notes_changed"]) + list(m["evidence"]) + list(m["drafts"])
+                if i in on and i in moved_ids and not is_hidden(con, i)]
         if not include_memories:
             what = [i for i in what if not con.execute("SELECT 1 FROM notes WHERE note_id = ? AND kind = 'memory'", (i,)).fetchone()]
-        if fid in m["fronts"] or what:
+        if (fid in m["fronts"] and not is_hidden(con, fid)) or what:
             fronts.append({"front_id": fid, "title": f["title"], "state": f["state"], "front_itself_changed": fid in m["fronts"],
                            "what_moved": list(dict.fromkeys(what))[:limit]})
 
     k = ",".join("'" + x + "'" for x in STALL_KINDS)
     stalled = [dict(r) for r in con.execute(f"SELECT note_id, kind, title, changed_at FROM notes WHERE status IN ('open','working') AND kind IN ({k}) "
-                                            "AND changed_at <= ? ORDER BY changed_at", (cutoff,))]
+                                            "AND changed_at <= ? AND " + not_hidden("note_id") + " ORDER BY changed_at", (cutoff,))]
     workbench = {
         "new_notes": listing(notes_new), "changed_notes": listing(notes_changed),
         "stalled": {**listing(stalled), "call": "For each: push it forward, park it, or call it a dead end?"},

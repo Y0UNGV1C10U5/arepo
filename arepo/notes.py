@@ -13,7 +13,8 @@ import re
 import sqlite3
 
 from .db import ArepoError, audit, begin_write, canonical, get_meta, next_id, now, stamp_sha
-from . import sight
+from . import lanes, sight
+from .hidden import is_hidden, not_hidden, refuse_if_hidden
 from .labels import add_label, label_of, with_labels
 
 KINDS = ("strategy", "theory", "idea", "lead", "memory", "observation", "decision", "next step", "standing", "summary", "general")
@@ -115,12 +116,21 @@ def _clean_links(con, links, note_id=None) -> list:
 
 
 def _add_links(con, note_id, links, who) -> list:
+    """Link a note to each target. Returns the links that are new, counting a front the note had been taken off and is now
+    hung back on (that needs no yes, and is recorded)."""
     added = []
     for t in links:
         cur = con.execute("INSERT OR IGNORE INTO note_links(note_id, target_id, added_at, added_by) VALUES (?,?,?,?)", (note_id, t, now(), who))
-        if cur.rowcount:
+        if cur.rowcount or lanes.put_back(con, note_id, t, who):
             added.append(t)
     return added
+
+
+def taken_off_fronts(con, item_id: str) -> list:
+    """The fronts item_id was taken off on Andy's word and hasn't been hung back on: which, when, by whom and why."""
+    return [{"front": r["front_id"], "at": r["changed_at"], "by": r["changed_by"], "why": r["why"]} for r in con.execute(
+        "SELECT * FROM front_changes c WHERE item_id = ? AND change = 'taken off' AND seq = "
+        "(SELECT max(seq) FROM front_changes WHERE front_id = c.front_id AND item_id = c.item_id) ORDER BY seq", (item_id,))]
 
 
 def _index_note(con, note_id, title, body):
@@ -184,6 +194,7 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
         raise ArepoError("Say who is changing the note.")
     if not why:
         raise ArepoError("Say in a few words why the note is changing; every version is kept with its reason.")
+    refuse_if_hidden(con, note_id)
     kind = kind.strip().lower() if kind else None
     status = status.strip().lower() if status else None
     _check_words(kind, status)
@@ -207,7 +218,7 @@ def update_note(con: sqlite3.Connection, note_id: str, *, who: str, why: str, ti
                "next_move": n["next_move"] if next_move is None else _clean(next_move),
                "merged_into": _merged_into or n["merged_into"]}
         changed = any(new[k] != n[k] for k in new)
-        if not changed and not [t for t in links if not con.execute("SELECT 1 FROM note_links WHERE note_id = ? AND target_id = ?", (note_id, t)).fetchone()]:
+        if not changed and not [t for t in links if not con.execute("SELECT 1 FROM note_links_now WHERE note_id = ? AND target_id = ?", (note_id, t)).fetchone()]:
             raise ArepoError(f"Nothing to change in {note_id}: give new words, a new title, status, kind or next move, or a new link.")
         version = n["version"]
         if changed:
@@ -247,6 +258,8 @@ def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why
         raise ArepoError("Say who is merging the notes and why.")
     if spare == into:
         raise ArepoError("A note can't be merged into itself.")
+    refuse_if_hidden(con, spare)
+    refuse_if_hidden(con, into)
     begin_write(con)
     try:
         rows = {r["note_id"]: r for r in con.execute("SELECT * FROM notes WHERE note_id IN (?, ?)", (spare, into))}
@@ -259,7 +272,7 @@ def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why
             raise ArepoError(f"{into} was itself merged into {rows[into]['merged_into']}. Merge into that note instead.")
         if not ticked:
             sight.refuse(f"Folding it into {into}", spare, f"arepo note-merge {spare} {into} --who \"Andy\" --why {sight.quoted(why)}")
-        carried = [r[0] for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? AND target_id != ?", (spare, into))]
+        carried = [r[0] for r in con.execute("SELECT target_id FROM note_links_now WHERE note_id = ? AND target_id != ?", (spare, into))]
         res = update_note(con, spare, who=who, why=why, status="merged", add_links=[into], commit=False, _merged_into=into, ticked=True)
         moved = _add_links(con, into, [t for t in carried if t != into], who)
         if moved:
@@ -276,16 +289,20 @@ def merge_notes(con: sqlite3.Connection, spare: str, into: str, *, who: str, why
 
 
 def open_note(con: sqlite3.Connection, note_id: str, history: bool = False) -> dict:
+    refuse_if_hidden(con, note_id)
     n = con.execute("SELECT * FROM notes WHERE note_id = ?", (note_id,)).fetchone()
     if not n:
         raise ArepoError(f"There's no working note {note_id}. Notes look like N12.")
     out = {k: n[k] for k in n.keys()}
     out["what_this_is"] = NOT_A_FACT
-    out["links"] = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
-                    for r in con.execute("SELECT target_id FROM note_links WHERE note_id = ? ORDER BY added_at, target_id", (note_id,))]
+    out["links"] = [{"id": r[0], "is": "(taken out of view)" if is_hidden(con, r[0]) else what_is(con, r[0]) or "missing"}
+                    for r in con.execute("SELECT target_id FROM note_links_now WHERE note_id = ? ORDER BY added_at, target_id", (note_id,))]
     out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
-    out["linked_from_notes"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (note_id,))]
-    settled = [r[0] for r in con.execute("SELECT statement_id FROM statements WHERE from_note = ? ORDER BY settled_at", (note_id,))]
+    taken = taken_off_fronts(con, note_id)
+    if taken:
+        out["taken_off"] = taken
+    out["linked_from_notes"] = [r[0] for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ? AND " + not_hidden("note_id") + " ORDER BY note_id", (note_id,))]
+    settled = [r[0] for r in con.execute("SELECT statement_id FROM statements WHERE from_note = ? AND " + not_hidden("statement_id") + " ORDER BY settled_at", (note_id,))]
     if settled:
         out["settled_as"] = settled
     if n["status"] == "merged":
@@ -303,7 +320,7 @@ def list_notes(con: sqlite3.Connection, kind=None, status="all", limit: int = 10
     kind = kind.strip().lower() if kind else None
     status = (status or "all").strip().lower()
     _check_words(kind, None if status in ("live", "all") else status)
-    sql = "SELECT note_id, kind, status, title, next_move, version, changed_at, changed_by FROM notes WHERE 1=1"
+    sql = "SELECT note_id, kind, status, title, next_move, version, changed_at, changed_by FROM notes WHERE " + not_hidden("note_id")
     args = []
     if kind:
         sql += " AND kind = ?"; args.append(kind)
@@ -312,7 +329,7 @@ def list_notes(con: sqlite3.Connection, kind=None, status="all", limit: int = 10
     elif status != "all":
         sql += " AND status = ?"; args.append(status)
     if front:
-        sql += " AND note_id IN (SELECT note_id FROM note_links WHERE target_id = ?)"; args.append(front)
+        sql += " AND note_id IN (SELECT note_id FROM note_links_now WHERE target_id = ?)"; args.append(front)
     total = con.execute(f"SELECT count(*) FROM ({sql})", args).fetchone()[0]
     sql += " ORDER BY changed_at DESC, CAST(substr(note_id, 2) AS INTEGER) LIMIT ? OFFSET ?"
     args += [max(1, min(int(limit), 500)), max(0, int(offset))]
@@ -331,6 +348,7 @@ def settle(con: sqlite3.Connection, note_id: str, *, who: str, given_by=None, te
     if not who:
         raise ArepoError("Say who is settling the statement; it's signed.")
     begin_write(con)
+    refuse_if_hidden(con, note_id)
     n = con.execute("SELECT * FROM notes WHERE note_id = ?", (note_id,)).fetchone()
     if not n:
         raise ArepoError(f"There's no working note {note_id}.")
@@ -354,14 +372,15 @@ def settle(con: sqlite3.Connection, note_id: str, *, who: str, given_by=None, te
 
 
 def open_statement(con: sqlite3.Connection, statement_id: str) -> dict:
+    refuse_if_hidden(con, statement_id)
     s = con.execute("SELECT * FROM statements WHERE statement_id = ?", (statement_id,)).fetchone()
     if not s:
         raise ArepoError(f"There's no settled statement {statement_id}. Statements look like ST3.")
     out = {k: s[k] for k in s.keys()}
-    later = con.execute("SELECT statement_id FROM statements WHERE replaces = ? ORDER BY settled_at DESC", (statement_id,)).fetchone()
+    later = con.execute("SELECT statement_id FROM statements WHERE replaces = ? AND " + not_hidden("statement_id") + " ORDER BY settled_at DESC", (statement_id,)).fetchone()
     out["replaced_by"] = later[0] if later else None
     out["cited_by_facts"] = [r[0] for r in con.execute(
-        "SELECT DISTINCT fact_id FROM fact_sources WHERE ref_kind = 'statement' AND target_id = ? ORDER BY fact_id", (statement_id,))]
+        "SELECT DISTINCT fact_id FROM fact_sources WHERE ref_kind = 'statement' AND target_id = ? AND " + not_hidden("fact_id") + " ORDER BY fact_id", (statement_id,))]
     out["what_this_is"] = (f"A settled statement: {s['given_by']}'s own account, in their words as of {s['settled_at'][:10]}. "
                            "Part of the record. A fact resting only on it is testimony, not something a page proves.")
     if later:

@@ -16,30 +16,63 @@ KINDS = ("fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "no
          "ruling", "decision")
 
 
-def rebuild(con: sqlite3.Connection) -> int:
-    """Rebuild the search index from the record. Returns the number of entries indexed.
-    Blocks are indexed in full; a section only for its own words before its first block, so a hit isn't counted twice."""
-    con.execute("DELETE FROM search_index")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'fact', fact_id, title, body FROM facts WHERE status != 'retired'")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'bank', bank_id, title, text FROM bank WHERE kind = 'block'")
-    for row in con.execute("SELECT bank_id, title, text FROM bank WHERE kind = 'section'").fetchall():
+# What goes in search, by kind: the SELECT that fills it and the column that holds each thing's id. Out-of-view things are left
+# out of every one (taking something out of view takes it out of search; bringing it back puts it back).
+_SOURCES = (
+    ("SELECT 'fact', fact_id, title, body FROM facts WHERE status != 'retired'", "fact_id"),
+    ("SELECT 'bank', bank_id, title, text FROM bank WHERE kind = 'block'", "bank_id"),
+    ("SELECT 'ocr', bank_id, title, text FROM bank WHERE kind = 'ocr_page'", "bank_id"),
+    ("SELECT 'correspondence', corr_id, coalesce(parties,''), coalesce(content,'') FROM correspondence WHERE 1=1", "corr_id"),
+    ("SELECT 'contradiction', d_id, title, coalesce(evidence,'') || ' ' || coalesce(why,'') FROM contradictions WHERE 1=1", "d_id"),
+    ("SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL", "section_id"),
+    ("SELECT 'note', note_id, title, body FROM notes WHERE 1=1", "note_id"),
+    ("SELECT 'statement', statement_id, 'Statement of ' || given_by, text FROM statements WHERE 1=1", "statement_id"),
+    ("SELECT 'front', front_id, title, coalesce(aim || char(10), '') || position || coalesce(char(10) || win_if, '') || "
+     "coalesce(char(10) || lose_if, '') FROM fronts WHERE 1=1", "front_id"),
+    ("SELECT 'evidence', item_id, title, body || coalesce(char(10) || coming_from, '') FROM evidence_wanted WHERE 1=1", "item_id"),
+    ("SELECT 'draft', d.draft_id, d.title, d.kind || ' ' || d.status || ' ' || coalesce((SELECT group_concat(coalesce(f.label, '') || ' ' || "
+     "f.file_path, ' ') FROM draft_files f WHERE f.draft_id = d.draft_id), '') FROM drafts d WHERE 1=1", "d.draft_id"),
+    ("SELECT 'ruling', ruling_id, title, words FROM rulings WHERE 1=1", "ruling_id"),
+    ("SELECT 'decision', decision_id, substr(question, 1, 120), question || coalesce(char(10) || blocks, '') FROM decisions WHERE 1=1", "decision_id"),
+)
+
+
+def _fill(con: sqlite3.Connection, only=None) -> None:
+    """Put things in search: all of them (but what is out of view), or only the ids given (to put one back)."""
+    for sql, col in _SOURCES:
+        sql += f" AND {col} NOT IN (SELECT item_id FROM hidden_now)"
+        if only is not None:
+            sql += f" AND {col} IN ({','.join('?' * len(only))})"
+        con.execute("INSERT INTO search_index(kind, object_id, title, text) " + sql, tuple(only or ()))
+    # A banked section is searched for its own words before its first block only, so a hit isn't counted twice.
+    sql = "SELECT bank_id, title, text FROM bank WHERE kind = 'section' AND bank_id NOT IN (SELECT item_id FROM hidden_now)"
+    args = ()
+    if only is not None:
+        sql += f" AND bank_id IN ({','.join('?' * len(only))})"
+        args = tuple(only)
+    for row in con.execute(sql, args).fetchall():
         intro = row["text"].split("\n### ", 1)[0]
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('bank', ?, ?, ?)", (row["bank_id"], row["title"], intro))
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'ocr', bank_id, title, text FROM bank WHERE kind = 'ocr_page'")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'correspondence', corr_id, coalesce(parties,''), coalesce(content,'') FROM correspondence")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'contradiction', d_id, title, coalesce(evidence,'') || ' ' || coalesce(why,'') FROM contradictions")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'legacy', section_id, heading, text FROM legacy_sections WHERE converted_to IS NULL")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'note', note_id, title, body FROM notes")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'statement', statement_id, 'Statement of ' || given_by, text FROM statements")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'front', front_id, title, "
-                "coalesce(aim || char(10), '') || position || coalesce(char(10) || win_if, '') || coalesce(char(10) || lose_if, '') FROM fronts")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'evidence', item_id, title, body || coalesce(char(10) || coming_from, '') FROM evidence_wanted")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'draft', d.draft_id, d.title, d.kind || ' ' || d.status || ' ' || "
-                "coalesce((SELECT group_concat(coalesce(f.label, '') || ' ' || f.file_path, ' ') FROM draft_files f WHERE f.draft_id = d.draft_id), '') FROM drafts d")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'ruling', ruling_id, title, words FROM rulings")
-    con.execute("INSERT INTO search_index(kind, object_id, title, text) SELECT 'decision', decision_id, substr(question, 1, 120), "
-                "question || coalesce(char(10) || blocks, '') FROM decisions")
+
+
+def rebuild(con: sqlite3.Connection) -> int:
+    """Rebuild the search index from the record, leaving out what is out of view. Returns the number of entries indexed.
+    Blocks are indexed in full; a section only for its own words before its first block, so a hit isn't counted twice."""
+    con.execute("DELETE FROM search_index")
+    _fill(con)
     return con.execute("SELECT count(*) FROM search_index").fetchone()[0]
+
+
+def unindex(con: sqlite3.Connection, object_id: str) -> int:
+    """Take one thing out of search (it went out of view). Returns how many entries went."""
+    return con.execute("DELETE FROM search_index WHERE object_id = ?", (object_id,)).rowcount
+
+
+def reindex(con: sqlite3.Connection, object_id: str) -> int:
+    """Put one thing back in search (it was brought back), as the record has it now."""
+    unindex(con, object_id)
+    _fill(con, only=[object_id])
+    return con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (object_id,)).fetchone()[0]
 
 
 def _fts_query(q: str) -> str:
@@ -54,12 +87,13 @@ def _fts_query(q: str) -> str:
 def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
     """Return hits as dicts: kind, id, title, snippet, note. Never the full text. A query that is exactly an id (K6, D71,
     C108, FR3, RU2, Q4, F0112, N27) comes first, as an exact hit, whatever its kind."""
+    from .hidden import is_hidden
     from .notes import described, what_is
     exact = []
     q = (query or "").strip()
     if re.fullmatch(r"[A-Za-z]{1,4}\d[\w.\-]*", q):
         for cand in dict.fromkeys((q, q.upper())):
-            kind = what_is(con, cand)
+            kind = None if is_hidden(con, cand) else what_is(con, cand)
             if kind:
                 exact = [{"kind": kind, "id": cand, "title": f"{described(kind)} with this number", "snippet": "",
                           "note": "exact id: open it with open_by_number to read it"}]
@@ -77,7 +111,7 @@ def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
     args.append(max(1, min(int(limit), 100)))
     out = []
     for r in con.execute(sql, args):
-        if exact and r["object_id"] == exact[0]["id"]:
+        if exact and r["object_id"] == exact[0]["id"] or is_hidden(con, r["object_id"]):
             continue
         out.append({"kind": r["kind"], "id": r["object_id"], "title": r["title"], "snippet": r["snip"], "note": LABELS.get(r["kind"], NOT_A_READ)})
     return exact + out

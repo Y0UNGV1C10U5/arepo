@@ -14,6 +14,9 @@ IMPORTED_NOTE = "Carried over from the old record. Not yet re-ticked in Arepo, s
 DEFAULT_MAX_CHARS = 20000
 
 
+from .hidden import is_hidden, not_hidden, refuse_if_hidden
+
+
 def _row(r):
     return {k: r[k] for k in r.keys()} if r else None
 
@@ -21,30 +24,36 @@ def _row(r):
 def case_info(con: sqlite3.Connection) -> dict:
     c = con.execute("SELECT * FROM cases LIMIT 1").fetchone()
     q = lambda sql: con.execute(sql).fetchone()[0]
+    out_of_view = q("SELECT count(*) FROM taken_out_now")
     meta = {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM meta")}
     return {
         "case_id": c["case_id"], "title": c["title"], "page_stamp_prefix": c["stamp_prefix"],
         "time_zones": json.loads(c["zones"] or "[]"), "schema_version": meta.get("schema_version"),
         "imported_from_build": meta.get("legacy_build"), "imported_at": meta.get("imported_at"),
         "counts": {
-            "facts": q("SELECT count(*) FROM facts WHERE status != 'retired'"),
-            "facts_imported_not_reticked": q("SELECT count(*) FROM facts WHERE status = 'imported'"),
-            "documents": q("SELECT count(*) FROM documents"), "pages": q("SELECT count(*) FROM pages"),
-            "bank_entries": q("SELECT count(*) FROM bank"), "correspondence": q("SELECT count(*) FROM correspondence"),
-            "contradictions": q("SELECT count(*) FROM contradictions"), "clocks": q("SELECT count(*) FROM clocks"),
-            "pending_proposals": q("SELECT count(*) FROM proposals WHERE status = 'pending'"),
-            "pending_proposals_by_kind": {r[0]: r[1] for r in con.execute("SELECT kind, count(*) FROM proposals WHERE status = 'pending' GROUP BY kind")},
-            "ocr_pages_machine_read": q("SELECT count(*) FROM bank WHERE kind = 'ocr_page'"),
-            "documents_received_not_yet_looked_at": q("SELECT count(*) FROM documents WHERE status = 'received'"),
-            "open_items": q("SELECT count(*) FROM open_items WHERE status = 'open'"),
-            "settled_statements": q("SELECT count(*) FROM statements"),
-            "working_notes": q("SELECT count(*) FROM notes"),
-            "working_notes_open": q("SELECT count(*) FROM notes WHERE status IN ('open','working')"),
-            "fronts": q("SELECT count(*) FROM fronts WHERE kind = 'front'"),
-            "fronts_active": q("SELECT count(*) FROM fronts WHERE kind = 'front' AND state = 'active'"),
-            "evidence_wanted_still_to_come": q("SELECT count(*) FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted')"),
-            "drafts_and_filings": q("SELECT count(*) FROM drafts"),
+            "facts": q(f"SELECT count(*) FROM facts WHERE status != 'retired' AND {not_hidden('fact_id')}"),
+            "facts_imported_not_reticked": q(f"SELECT count(*) FROM facts WHERE status = 'imported' AND {not_hidden('fact_id')}"),
+            "documents": q(f"SELECT count(*) FROM documents WHERE {not_hidden('doc_id')}"),
+            "pages": q(f"SELECT count(*) FROM pages WHERE {not_hidden('stamp')}"),
+            "bank_entries": q(f"SELECT count(*) FROM bank WHERE {not_hidden('bank_id')}"),
+            "correspondence": q(f"SELECT count(*) FROM correspondence WHERE {not_hidden('corr_id')}"),
+            "contradictions": q(f"SELECT count(*) FROM contradictions WHERE {not_hidden('d_id')}"),
+            "clocks": q(f"SELECT count(*) FROM clocks WHERE {not_hidden('clock_id')}"),
+            "pending_proposals": q(f"SELECT count(*) FROM proposals WHERE status = 'pending' AND {not_hidden('proposal_id')}"),
+            "pending_proposals_by_kind": {r[0]: r[1] for r in con.execute(f"SELECT kind, count(*) FROM proposals WHERE status = 'pending' AND {not_hidden('proposal_id')} GROUP BY kind")},
+            "ocr_pages_machine_read": q(f"SELECT count(*) FROM bank WHERE kind = 'ocr_page' AND {not_hidden('bank_id')}"),
+            "documents_received_not_yet_looked_at": q(f"SELECT count(*) FROM documents WHERE status = 'received' AND {not_hidden('doc_id')}"),
+            "open_items": q(f"SELECT count(*) FROM open_items WHERE status = 'open' AND {not_hidden('item_id')}"),
+            "settled_statements": q(f"SELECT count(*) FROM statements WHERE {not_hidden('statement_id')}"),
+            "working_notes": q(f"SELECT count(*) FROM notes WHERE {not_hidden('note_id')}"),
+            "working_notes_open": q(f"SELECT count(*) FROM notes WHERE status IN ('open','working') AND {not_hidden('note_id')}"),
+            "fronts": q(f"SELECT count(*) FROM fronts WHERE kind = 'front' AND {not_hidden('front_id')}"),
+            "fronts_active": q(f"SELECT count(*) FROM fronts WHERE kind = 'front' AND state = 'active' AND {not_hidden('front_id')}"),
+            "evidence_wanted_still_to_come": q(f"SELECT count(*) FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted') AND {not_hidden('item_id')}"),
+            "drafts_and_filings": q(f"SELECT count(*) FROM drafts WHERE {not_hidden('draft_id')}"),
         },
+        **({"out_of_view": f"{out_of_view} thing{'s' if out_of_view != 1 else ''} out of view on Andy's word: not counted, listed or searched here"}
+           if out_of_view else {}),
         "workbench": ("Working notes (N1, N2, ...) hold theories, leads, memories, decisions and next steps; fronts (FR1, ...) hold the strategy; "
                       "evidence wanted (L1, ...) lists what's still to come in; drafts and filings (DR1, ...) keep every version of every paper. "
                       "None of them is part of the record."),
@@ -54,6 +63,8 @@ def case_info(con: sqlite3.Connection) -> dict:
 def _target_summary(con, kind, target_id):
     if not target_id:
         return None
+    if is_hidden(con, target_id):
+        return {"open_with": "open_by_number", "id": target_id, "title": "(taken out of view)"}
     if kind in ("bank_section", "bank_pinpoint"):
         r = con.execute("SELECT bank_id, kind, title FROM bank WHERE bank_id = ?", (target_id,)).fetchone()
         return {"open_with": "open_bank", "id": r["bank_id"], "title": r["title"]} if r else None
@@ -78,6 +89,8 @@ def source_card(con: sqlite3.Connection, doc_id: str) -> dict:
     only, not confirmed', or 'not held on this computer'."""
     import os
     from .db import held_file_sha
+    if is_hidden(con, doc_id):
+        return {"doc_id": doc_id, "held": "taken out of view"}
     d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
     if not d:
         return {"doc_id": doc_id, "held": "no such document in the record"}
@@ -105,6 +118,7 @@ def _cards_for(con, doc_ids, limit: int = 10) -> dict:
 
 
 def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
+    refuse_if_hidden(con, fact_id)
     f = con.execute("SELECT * FROM facts WHERE fact_id = ?", (fact_id,)).fetchone()
     if not f:
         raise ArepoError(f"There's no fact {fact_id} in this record.")
@@ -133,6 +147,7 @@ def open_fact(con: sqlite3.Connection, fact_id: str) -> dict:
 
 
 def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
+    refuse_if_hidden(con, bank_id)
     b = con.execute("SELECT * FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
     if not b:
         raise ArepoError(f"There's no banked entry {bank_id}. Banked sections look like S6.13, pinpoints like P6.13.2, machine-read OCR like O0012 or O0012.3.")
@@ -152,12 +167,12 @@ def open_bank(con: sqlite3.Connection, bank_id: str, start_char: int = 0, max_ch
     if notes:
         out["note"] = " ".join(notes)
     out["inside"] = [{"id": r["bank_id"], "kind": r["kind"], "title": r["title"]}
-                     for r in con.execute("SELECT bank_id, kind, title FROM bank WHERE parent_id = ? ORDER BY line_start", (bank_id,))]
-    out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? ORDER BY stamp", (bank_id,))]
+                     for r in con.execute("SELECT bank_id, kind, title FROM bank WHERE parent_id = ? AND " + not_hidden("bank_id") + " ORDER BY line_start", (bank_id,))]
+    out["pages_banked_here"] = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE bank_id = ? AND " + not_hidden("stamp") + " ORDER BY stamp", (bank_id,))]
     out["how_read"] = ("machine-read (OCR): a finding aid, not the page's exact words" if b["grade"] == "machine-read"
                        else "word for word, as banked from the old appendix")
     out["source_cards"] = _cards_for(con, [r[0] for r in con.execute(
-        "SELECT DISTINCT doc_id FROM pages WHERE bank_id = ? OR bank_id IN (SELECT bank_id FROM bank WHERE parent_id = ?) ORDER BY doc_id",
+        "SELECT DISTINCT doc_id FROM pages WHERE (bank_id = ? OR bank_id IN (SELECT bank_id FROM bank WHERE parent_id = ?)) AND " + not_hidden("doc_id") + " ORDER BY doc_id",
         (bank_id, bank_id))])
     return out
 
@@ -177,14 +192,18 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
     p = _find_page(con, ref)
     if not p:
         raise ArepoError(f"I can't find the page '{ref}'. Use its stamp (like HILL000123), or the file name and page number ('file.pdf page 3').")
+    refuse_if_hidden(con, p["stamp"])
     d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (p["doc_id"],)).fetchone()
     out = {"stamp": p["stamp"], "page_id": p["page_id"], "document": d["file_name"], "doc_id": d["doc_id"],
            "page": p["page_num"], "of": d["page_total"], "document_sha256": d["sha256"], "legacy_ref": p["legacy_ref"],
            "source_card": source_card(con, d["doc_id"])}
     out["looks"] = []
+    from .intake import replaced_looks
+    replaced = replaced_looks(con, p["page_id"])
     for r in con.execute("SELECT * FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)):
-        out["looks"].append({k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
-                                                 "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")})
+        out["looks"].append({**{k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
+                                                  "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")},
+                             "replaced_by": replaced.get(r["review_id"])})      # a machine look a person's or an AI's look replaced (R120): kept, and says so
     def entry(bank_id):
         b = con.execute("SELECT bank_id, kind, title, grade FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
         return {"open_with": "open_bank", "id": b["bank_id"], "kind": b["kind"], "title": b["title"],
@@ -213,7 +232,7 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
 
 
 def timeline(con: sqlite3.Connection, date_from=None, date_to=None, category=None, tier=None, status=None, limit=100, offset=0) -> dict:
-    sql = "SELECT fact_id, date_text, date_start, category, title, tier, status, (SELECT count(*) FROM fact_sources s WHERE s.fact_id = f.fact_id) AS n_sources FROM facts f WHERE status != 'retired'"
+    sql = "SELECT fact_id, date_text, date_start, category, title, tier, status, (SELECT count(*) FROM fact_sources s WHERE s.fact_id = f.fact_id) AS n_sources FROM facts f WHERE status != 'retired' AND " + not_hidden("fact_id")
     args = []
     if date_from:
         sql += " AND coalesce(date_end, date_start) >= ?"; args.append(date_from)
@@ -234,19 +253,19 @@ def timeline(con: sqlite3.Connection, date_from=None, date_to=None, category=Non
 
 
 def clocks(con: sqlite3.Connection) -> list:
-    return [_row(r) for r in con.execute("SELECT * FROM clocks ORDER BY CAST(substr(clock_id, 2) AS INTEGER)")]
+    return [_row(r) for r in con.execute(f"SELECT * FROM clocks WHERE {not_hidden('clock_id')} ORDER BY CAST(substr(clock_id, 2) AS INTEGER)")]
 
 
 def contradictions(con: sqlite3.Connection, status=None) -> list:
     if status:
-        rows = con.execute("SELECT * FROM contradictions WHERE status = ? ORDER BY CAST(substr(d_id, 2) AS INTEGER)", (status,))
+        rows = con.execute(f"SELECT * FROM contradictions WHERE status = ? AND {not_hidden('d_id')} ORDER BY CAST(substr(d_id, 2) AS INTEGER)", (status,))
     else:
-        rows = con.execute("SELECT * FROM contradictions ORDER BY CAST(substr(d_id, 2) AS INTEGER)")
+        rows = con.execute(f"SELECT * FROM contradictions WHERE {not_hidden('d_id')} ORDER BY CAST(substr(d_id, 2) AS INTEGER)")
     return [_row(r) for r in rows]
 
 
 def correspondence(con: sqlite3.Connection, date_from=None, date_to=None) -> list:
-    sql = "SELECT * FROM correspondence WHERE 1=1"
+    sql = "SELECT * FROM correspondence WHERE " + not_hidden("corr_id")
     args = []
     if date_from:
         sql += " AND date_text >= ?"; args.append(date_from)
@@ -258,13 +277,15 @@ def correspondence(con: sqlite3.Connection, date_from=None, date_to=None) -> lis
 
 def to_confirm(con: sqlite3.Connection) -> list:
     """Documents located by name only, waiting for a person to check they're the right files."""
-    return [_row(r) for r in con.execute("SELECT doc_id, file_name, held_at FROM documents WHERE held_how = 'name, not yet confirmed' ORDER BY doc_id")]
+    return [_row(r) for r in con.execute("SELECT doc_id, file_name, held_at FROM documents WHERE held_how = 'name, not yet confirmed' AND " + not_hidden("doc_id") + " ORDER BY doc_id")]
 
 
 def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") -> str:
     """A person signs off that the file the record holds for each document is the right one. Doesn't commit."""
     if not who.strip():
         raise ArepoError("Say who is confirming; every confirmation is signed.")
+    for d in doc_ids:
+        refuse_if_hidden(con, d)               # R101: nothing is signed off on a document that is out of view
     begin_write(con)
     done, skipped, files = [], [], {}
     for d in doc_ids:
@@ -284,7 +305,7 @@ def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") 
 
 
 def open_items(con: sqlite3.Connection, status: str = "open") -> list:
-    rows = con.execute("SELECT * FROM open_items WHERE (? = 'all' OR status = ?) ORDER BY CAST(substr(item_id, 3) AS INTEGER)", (status, status))
+    rows = con.execute(f"SELECT * FROM open_items WHERE (? = 'all' OR status = ?) AND {not_hidden('item_id')} ORDER BY CAST(substr(item_id, 3) AS INTEGER)", (status, status))
     return [_row(r) for r in rows]
 
 
@@ -303,6 +324,7 @@ def raise_item(con: sqlite3.Connection, text: str, *, who: str, area: str = "", 
 
 def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "") -> str:
     begin_write(con)
+    refuse_if_hidden(con, item_id)
     r = con.execute("SELECT status FROM open_items WHERE item_id = ?", (item_id,)).fetchone()
     if not r:
         raise ArepoError(f"There's no open item {item_id}.")
@@ -317,6 +339,7 @@ def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "
 def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict:
     from .notes import open_note, open_statement
     i = ident.strip()
+    refuse_if_hidden(con, i)
     if re.match(r"^F\d+$", i):
         return open_fact(con, i)
     if re.match(r"^FR\d+$", i):

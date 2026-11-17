@@ -11,6 +11,7 @@ import sqlite3
 
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, get_meta
+from .hidden import is_hidden, not_hidden
 from .labels import add_label, label_of, with_labels
 from .lanes import EVIDENCE, clean
 
@@ -218,10 +219,14 @@ def open_evidence(con: sqlite3.Connection, item_id: str, history: bool = False) 
     e = lanes.must_get(con, EVIDENCE, item_id, LOOKS_LIKE)
     out = {k: e[k] for k in e.keys()}
     out["what_this_is"] = NOT_EVIDENCE
-    out["links"] = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
-                    for r in con.execute("SELECT target_id FROM lane_links WHERE from_id = ? ORDER BY added_at, target_id", (item_id,))]
+    from .notes import taken_off_fronts
+    out["links"] = [{"id": r[0], "is": "(taken out of view)" if is_hidden(con, r[0]) else what_is(con, r[0]) or "missing"}
+                    for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ? ORDER BY added_at, target_id", (item_id,))]
     out["on_fronts"] = [l["id"] for l in out["links"] if l["is"] == "front"]
-    out["notes_linking_here"] = [r[0] for r in con.execute("SELECT note_id FROM note_links WHERE target_id = ? ORDER BY note_id", (item_id,))]
+    taken = taken_off_fronts(con, item_id)
+    if taken:
+        out["taken_off"] = taken
+    out["notes_linking_here"] = [r[0] for r in con.execute("SELECT note_id FROM note_links_now WHERE target_id = ? AND " + not_hidden("note_id") + " ORDER BY note_id", (item_id,))]
     out["versions"] = lanes.versions(con, EVIDENCE, item_id, history)
     out["label"] = label_of(con, item_id)
     return out
@@ -233,7 +238,7 @@ def list_evidence(con: sqlite3.Connection, state: str = "all") -> dict:
     state = (state or "all").strip().lower()
     if state not in ("live", "all"):
         _check_state(state)
-    sql = "SELECT item_id, kind, state, title, coming_from, settled_by, version, changed_at FROM evidence_wanted WHERE 1=1"
+    sql = "SELECT item_id, kind, state, title, coming_from, settled_by, version, changed_at FROM evidence_wanted WHERE " + not_hidden("item_id")
     args = []
     if state == "live":
         sql += " AND state IN ('not held','asked for','not sorted')"
@@ -241,9 +246,9 @@ def list_evidence(con: sqlite3.Connection, state: str = "all") -> dict:
         sql += " AND state = ?"; args.append(state)
     rows = with_labels(con, [dict(r) for r in con.execute(sql + " ORDER BY kind = 'item', place", args)], "item_id")
     for r in rows:
-        r["on_fronts"] = [x[0] for x in con.execute("SELECT l.target_id FROM lane_links l JOIN fronts f ON f.front_id = l.target_id "
-                                                    "WHERE l.from_id = ?", (r["item_id"],))]
-    counts = {s: c for s, c in con.execute("SELECT state, count(*) FROM evidence_wanted WHERE kind = 'item' GROUP BY state")}
+        r["on_fronts"] = [x[0] for x in con.execute("SELECT l.target_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id "
+                                                    "WHERE l.from_id = ? AND " + not_hidden("l.target_id"), (r["item_id"],))]
+    counts = {s: c for s, c in con.execute("SELECT state, count(*) FROM evidence_wanted WHERE kind = 'item' AND " + not_hidden("item_id") + " GROUP BY state")}
     return {"shown": state, "counts": counts, "items": rows,
             "note": "Evidence still to come into the record, every item unless a state was asked for. Where an item has a label, "
                     "that is the old record's own words for where it stands: show Andy the label, not Arepo's state. Open an item to read it."}

@@ -783,3 +783,66 @@ def test_with_the_pictures_switch_on_a_picture_attached_to_an_email_is_taken_in(
     con, folder = _with_a_picture_in_the_tray(lanes_db)                                     # the switch is on in these tests (conftest)
     c = take_in(con, who=WHO)["counts"]
     assert (c["taken_in"], c["pictures_left_in_tray"]) == (3, 0) and intake.tray(con)["waiting"] == []
+
+
+# ------------------------------------------------------- out of view (R101): the machine step never touches what was taken out
+WHY_OUT = "Andy asked for it to go out of view: it arrived by mistake."
+
+
+def _take_out(con, doc_id):
+    from arepo.hidden import preview, take_out
+    take_out(con, [doc_id], who="Andy", why=WHY_OUT, preview_sha256=preview(con, [doc_id])["preview_sha256"])
+
+
+def test_a_waiting_document_taken_out_of_view_is_not_taken_in_and_is_after_it_comes_back(lanes_db):
+    from arepo.hidden import bring_back
+    from arepo.movein import move_in
+    con, folder = _inbox(lanes_db)
+    move_in(con, who="Andy")
+    out = sorted((w["doc_id"] for w in intake.tray(con)["waiting"]), key=lambda d: int(re.search(r"\d+", d).group()))[0]
+    _take_out(con, out)
+    res = take_in(con, who=WHO)
+    c = res["counts"]
+    assert (c["documents_looked_at"], c["taken_in"], c["failed"], c["refused"], c["left_part_way"]) == (4, 4, 0, 0, 0), res["message"]
+    assert intake._intake(con, out) is None and run_check(con)[1] == 0
+    bring_back(con, out, who="Andy", why="Andy changed his mind: it is needed after all.")
+    c = take_in(con, who=WHO)["counts"]
+    assert (c["documents_looked_at"], c["taken_in"]) == (1, 1) and intake._intake(con, out)["status"] == "complete"
+
+
+def test_its_own_part_way_intake_taken_out_of_view_is_left_alone_and_counted(lanes_db, monkeypatch):
+    from arepo.movein import move_in
+    con, folder = _inbox(lanes_db)
+    move_in(con, who="Andy")
+    real = intake.page_done
+
+    def stop_here(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(intake, "page_done", stop_here)
+    first = take_in(con, who=WHO, limit=1)
+    assert first["counts"]["left_part_way"] == 1
+    monkeypatch.setattr(intake, "page_done", real)
+    mine = con.execute("SELECT doc_id FROM intakes WHERE status = 'open'").fetchone()[0]
+    _take_out(con, mine)
+    res = take_in(con, who=WHO)
+    c = res["counts"]
+    assert (c["taken_in"], c["out_of_view_left_alone"], c["failed"], c["refused"], c["left_part_way"]) == (4, 1, 0, 0, 0), res["message"]
+    assert intake._intake(con, mine)["status"] == "open" and run_check(con)[1] == 0
+    assert "1 out of view, left alone" in res["message"]
+
+
+def test_its_own_complete_document_still_in_the_inbox_and_out_of_view_is_not_filed(lanes_db, monkeypatch):
+    from arepo.movein import move_in
+    con, folder = _inbox(lanes_db)
+    move_in(con, who="Andy")
+    monkeypatch.setattr(filing, "file_away", lambda *a, **k: (_ for _ in ()).throw(ArepoError("made-up: could not be filed")))
+    first = take_in(con, who=WHO, limit=1)["counts"]
+    assert first["taken_in"] == 1 and first["not_filed"] == 1
+    monkeypatch.undo()
+    monkeypatch.setattr(machine_intake, "LOCK_WAIT", 0)
+    done = con.execute("SELECT doc_id FROM intakes WHERE status = 'complete' AND started_by = ?", (WHO,)).fetchone()[0]
+    _take_out(con, done)
+    res = take_in(con, who=WHO)
+    c = res["counts"]
+    assert c["filed_late"] == 0 and c["out_of_view_left_alone"] == 1 and c["not_filed"] == 0 and c["taken_in"] == 4, res["message"]
+    assert run_check(con)[1] == 0

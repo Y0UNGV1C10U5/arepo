@@ -67,6 +67,9 @@ def get(con: sqlite3.Connection, lane: Lane, row_id: str):
 
 
 def must_get(con, lane: Lane, row_id: str, looks_like: str):
+    """The row, or a plain refusal: there's none, or it was taken out of view (and then only that is said)."""
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, row_id)
     r = get(con, lane, row_id)
     if not r:
         raise ArepoError(f"There's no {lane.what} {row_id}. {looks_like}")
@@ -88,6 +91,8 @@ def insert(con: sqlite3.Connection, lane: Lane, row_id: str, values: dict, *, wh
 def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, who: str, why: str):
     """Add a version with the changes (only the keys given; None means 'leave as it is', CLEAR means 'empty it').
     Returns the new version number, or None when nothing would change."""
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, row_id)
     old = get(con, lane, row_id)
     new = {f: old[f] for f in lane.fields}
     for k, v in changes.items():
@@ -117,13 +122,50 @@ def versions(con: sqlite3.Connection, lane: Lane, row_id: str, history: bool = F
 
 
 def link(con: sqlite3.Connection, from_id: str, targets, who: str) -> list:
-    """Add lane links (from a front, evidence item or draft to something). Returns the ones that are new."""
+    """Add lane links (from a front, evidence item or draft to something). Returns the ones that are new, counting a link to a
+    front that had been taken off it and is now hung back on."""
     added = []
     for t in targets:
         if con.execute("INSERT OR IGNORE INTO lane_links(from_id, target_id, added_at, added_by) VALUES (?,?,?,?)",
-                       (from_id, t, now(), who)).rowcount:
+                       (from_id, t, now(), who)).rowcount or put_back(con, from_id, t, who):
             added.append(t)
     return added
+
+
+# ------------------------------------------------------------------------------------- taking a thing off a front (schema 10)
+# A link is kept as it was made. Taking a thing off a front, which only Andy's yes does, is a row of its own in front_changes,
+# and so is hanging it back on; what hangs on a front now is every link less those whose latest change took them off.
+def change_sha(row) -> str:
+    """The fingerprint of one change to what hangs on a front: which, what, which way, when, on whose word and why."""
+    return hashlib.sha256(canonical(["front change", row["seq"], row["front_id"], row["item_id"], row["change"], row["changed_at"],
+                                     row["changed_by"], row["why"]]).encode("utf-8")).hexdigest()
+
+
+def last_change(con: sqlite3.Connection, front_id: str, item_id: str):
+    """The latest change to whether item_id hangs on front_id, or None if it has only ever been hung there."""
+    return con.execute("SELECT * FROM front_changes WHERE front_id = ? AND item_id = ? ORDER BY seq DESC LIMIT 1",
+                       (front_id, item_id)).fetchone()
+
+
+def record_change(con: sqlite3.Connection, front_id: str, item_id: str, change: str, who: str, why: str):
+    """Write one change ('taken off' or 'put back') and return its row. The caller logs it, with change_sha."""
+    cur = con.execute("INSERT INTO front_changes(front_id, item_id, change, changed_at, changed_by, why) VALUES (?,?,?,?,?,?)",
+                      (front_id, item_id, change, now(), who, why))
+    return con.execute("SELECT * FROM front_changes WHERE seq = ?", (cur.lastrowid,)).fetchone()
+
+
+def put_back(con: sqlite3.Connection, a: str, b: str, who: str) -> bool:
+    """Two ids already linked, one of them a front: if the other was taken off that front, it's hung back on, recorded and
+    logged. Bringing something back into play needs no yes. True when it was put back."""
+    for front_id, item_id in ((b, a), (a, b)):
+        if con.execute("SELECT 1 FROM fronts WHERE front_id = ? AND kind = 'front'", (front_id,)).fetchone():
+            last = last_change(con, front_id, item_id)
+            if not last or last["change"] != "taken off":
+                return False
+            row = record_change(con, front_id, item_id, "put back", who, f"hung back on {front_id}")
+            audit(con, who, "front-back", front_id, {"put_back": [item_id], "changes": {str(row["seq"]): change_sha(row)}})
+            return True
+    return False
 
 
 def index(con: sqlite3.Connection, kind: str, object_id: str, title: str, text: str) -> None:
