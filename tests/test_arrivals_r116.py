@@ -165,3 +165,36 @@ def test_an_email_attached_to_an_email_is_kept_whole_beside_it(lanes_db, stand_i
     assert sha256_file(str(kept)) in json.dumps(log) and sha256_file(str(kept)) != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+
+# --------------------------------------------------------------------------------------------------------- P5
+def test_a_maker_that_hangs_leaves_no_process_behind(tmp_path, monkeypatch):
+    """LibreOffice's launcher starts a second process. The stand-in starts a sleeping child and then hangs itself."""
+    pidfile = tmp_path / "child.pid"
+    script = tmp_path / "soffice"
+    script.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > '{pidfile}'\nsleep 300\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(arrivals, "TIMEOUT", 2)
+    import subprocess
+    src = tmp_path / "p.html"
+    src.write_text("<p>x</p>")
+    child = None
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            arrivals._libreoffice(str(script), str(src), str(tmp_path))
+        child = int(pidfile.read_text())
+        for _ in range(50):                                   # a killed process is gone, or at most waiting to be reaped
+            try:
+                state = open(f"/proc/{child}/stat").read().rsplit(")", 1)[1].split()[0]
+            except OSError:
+                break
+            if state == "Z":
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail(f"the maker's child {child} is still running")
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except OSError:
+                pass

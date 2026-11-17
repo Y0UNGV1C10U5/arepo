@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import unicodedata
@@ -90,6 +91,28 @@ def _ok(pdf: str) -> bool:
     return bool(m and int(m.group(1)) >= 1)
 
 
+def _run(args: list, timeout: float) -> None:
+    """Run a PDF maker in its own process group. If it doesn't finish in time, the whole group is killed, not just the program
+    started (LibreOffice's launcher starts a second process that would outlive it), and reaped; then TimeoutExpired is raised."""
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        proc.communicate(timeout=timeout)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe:
+                pipe.close()
+        raise
+
+
 def _with_libreoffice(src: str, work: str) -> str:
     exe = shutil.which("soffice") or shutil.which("libreoffice")
     if not exe:
@@ -112,9 +135,8 @@ def _libreoffice(exe: str, src: str, work: str) -> str:
     profile = os.path.join(work, "lo-profile")
     # Opened as a Writer document, not a web page: LibreOffice 7.4's web-page route leaves page 1 blank and drops the
     # first lines, which are the ones saying what the PDF was made from.
-    subprocess.run([exe, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--nolockcheck",
-                    "--infilter=HTML (StarWriter)", "--convert-to", "pdf:writer_pdf_Export", "--outdir", work, src],
-                   capture_output=True, timeout=TIMEOUT)
+    _run([exe, f"-env:UserInstallation=file://{profile}", "--headless", "--norestore", "--nolockcheck",
+          "--infilter=HTML (StarWriter)", "--convert-to", "pdf:writer_pdf_Export", "--outdir", work, src], TIMEOUT)
     out = os.path.join(work, os.path.splitext(os.path.basename(src))[0] + ".pdf")
     return out if _ok(out) else ""
 
@@ -132,7 +154,7 @@ def _with_chrome(src: str, work: str) -> str:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         args.insert(1, "--no-sandbox")          # Chrome won't start as the administrator without it
     try:
-        subprocess.run(args, capture_output=True, timeout=60)
+        _run(args, 60)
     except subprocess.TimeoutExpired:
         return ""
     return out if _ok(out) else ""
@@ -143,8 +165,7 @@ def _with_wkhtmltopdf(src: str, work: str) -> str:
     if not exe:
         return ""
     out = os.path.join(work, "wk.pdf")
-    subprocess.run([exe, "--quiet", "--disable-javascript", "--enable-local-file-access", "--encoding", "utf-8", src, out],
-                   capture_output=True, timeout=TIMEOUT)
+    _run([exe, "--quiet", "--disable-javascript", "--enable-local-file-access", "--encoding", "utf-8", src, out], TIMEOUT)
     return out if _ok(out) else ""
 
 
