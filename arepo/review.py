@@ -154,7 +154,7 @@ def new_in_record(con, corpus: Corpus, limit: int = 10) -> dict:
         it["toks"] = tokens(it["text"])
     matches = []
     for w in watchers:
-        wt = sorted(corpus.rare(tokens(w["text"])), key=lambda t: -corpus.idf(t))[:40]
+        wt = sorted(corpus.rare(tokens(w["text"])), key=lambda t: (-corpus.idf(t), t))[:40]      # the word breaks a tie: a set has no order of its own
         mass = sum(corpus.idf(t) for t in wt) or 1.0
         for it in items:
             if it["at"] <= w["at"]:
@@ -192,7 +192,7 @@ def bears_on_document(con, doc_id: str, limit: int = 10) -> dict:
             matches.append({"open_item": w["id"], "is": w["what"], "title": w["title"], "score": 100.0,
                             "why": f"it points at {', '.join(shared_anchor[:3])}"})
             continue
-        wt = sorted(corpus.rare(tokens(w["text"])), key=lambda t: -corpus.idf(t))[:40]
+        wt = sorted(corpus.rare(tokens(w["text"])), key=lambda t: (-corpus.idf(t), t))[:40]      # the word breaks a tie: a set has no order of its own
         mass = sum(corpus.idf(t) for t in wt) or 1.0
         shared = [t for t in wt if t in toks]
         share = sum(corpus.idf(t) for t in shared) / mass
@@ -232,7 +232,7 @@ def duplicates(con, corpus: Corpus, limit: int = 10) -> dict:
         dot = sum(w * B[3][t] for t, w in A[3].items() if t in B[3])
         cos = dot / (A[4] * B[4])
         if cos >= 0.6:
-            shared = sorted((t for t in A[3] if t in B[3]), key=lambda t: -corpus.idf(t))[:5]
+            shared = sorted((t for t in A[3] if t in B[3]), key=lambda t: (-corpus.idf(t), t))[:5]
             found.append({"notes": [A[0], B[0]], "kinds": [A[1], B[1]], "titles": [A[2], B[2]], "alike": round(cos, 2),
                           "shared_words": shared})
     found.sort(key=lambda f: -f["alike"])
