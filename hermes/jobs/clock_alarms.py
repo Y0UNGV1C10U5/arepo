@@ -34,7 +34,7 @@ def _yaml(text: str):
 
 def case_db(profile: Path = PROFILE) -> str:
     """The case database the profile's Arepo plug opens: the last --db in mcp_servers → arepo → args, however the YAML is
-    laid out (a list down the page or inline). A Python with no YAML reader falls back to the list-down-the-page form."""
+    laid out (a list down the page or inline). A Python with no YAML reader falls back to the list-down-the-page form, with a long path folded onto several lines or not."""
     if os.environ.get("AREPO_DB"):
         return os.environ["AREPO_DB"]
     text = (Path(profile) / "config.yaml").read_text(encoding="utf-8")
@@ -45,9 +45,14 @@ def case_db(profile: Path = PROFILE) -> str:
         if named:
             return named[-1]
     else:
-        m = re.search(r"^\s*-\s*--db\s*\n\s*-\s*(.+?)\s*$", text, re.M)
-        if m:
-            return m.group(1).strip().strip("'\"")
+        # No YAML reader in this Python. Hermes folds a long path (spaces in it) onto further, deeper-indented lines, which
+        # YAML reads as one value with a space at each fold: every deeper-indented line after the item is part of the path.
+        found = list(re.finditer(r"^([ \t]*)-[ \t]*--db[ \t]*\n\1-[ \t]*(.+(?:\n\1[ \t]+\S.*)*)", text, re.M))
+        if found:
+            v = " ".join(part.strip() for part in found[-1].group(2).split("\n")).strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            return v
     raise SystemExit("CLOCK ALARMS: can't find the case database in config.yaml (mcp_servers → arepo → --db).")
 
 
