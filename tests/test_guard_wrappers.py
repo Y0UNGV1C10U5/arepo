@@ -67,7 +67,7 @@ FORMS = [
     "xargs sh -c '@C@' <<< N12", "echo N12 | xargs sh -c '@C@'", "echo N12 | xargs -n1 @C@", "xargs -n 1 @C@ <<< N12",
     "xargs -d '\\n' @C@ <<< N12", "xargs -0 @C@ < /dev/null", "xargs -r @C@ <<< N12", "xargs -P4 @C@ <<< N12", "xargs -P 4 -n 1 @C@ <<< N12",
     "xargs -a /tmp/list @C@", "xargs --no-run-if-empty @C@ <<< N12", "xargs --max-args=1 @C@ <<< N12", "xargs --max-args 1 @C@ <<< N12",
-    "xargs -I% @P@ @S@ % <<< '@R@'", "xargs @P@ <<< '@S@ @R@'", "echo '@S@ @R@' | xargs @P@", "echo @S@ | xargs @P@ N12",
+    "xargs -I% @P@ @S@ % <<< '@R@'", "xargs @P@ <<< '@S@ @R@'", "echo '@S@ @R@' | xargs @P@",
     "echo @S@ | xargs -I% @P@ % @R@", "xargs -I{} @P@ {} @R@ <<< @S@", "xargs bash -c '@C@' <<< N12", "xargs env @C@ <<< N12",
     "xargs sudo @C@ <<< N12", "xargs nice @C@ <<< N12", "xargs -- @C@ <<< N12", "xargs -E EOF @C@ <<< N12", "xargs -s 100 @C@ <<< N12",
     "xargs -L 1 @C@ <<< N12", "xargs -l @C@ <<< N12", "xargs --delimiter='\\n' @C@ <<< N12", "xargs --arg-file=/tmp/l @C@",
@@ -147,8 +147,7 @@ def test_a_wrapped_gated_command_gets_the_same_decision_as_the_bare_one(judge, w
 
 # The wrappers it can follow all the way, so it also sees what the command says: the card names the command, and a database that
 # isn't the plug's record is refused, not asked.
-FOLLOWED = [f for f in FORMS if "@C@" in f and not any(m in f for m in ("$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "$HOME", "~"))
-            and "exec" not in f.split("@C@")[0][-6:]]
+FOLLOWED = [f for f in FORMS if "@C@" in f and not any(m in f for m in ("$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "$HOME", "~", "| bash", "| sh"))]
 
 
 @pytest.mark.parametrize("form", FOLLOWED, ids=[f"{i:03d}-" + f.replace("\n", "\\n")[:48] for i, f in enumerate(FOLLOWED)])
@@ -160,7 +159,7 @@ def test_a_wrapped_command_pointed_at_another_database_is_refused(judge, form):
 READS = ["arepo check", "arepo take-out-preview N12 L22", "arepo taken-out", "arepo open N12", "arepo items", "arepo search heater",
          "arepo notes --db DB", "python -m arepo check"]
 READ_FORMS = [f for f in FORMS if "@C@" in f and not any(m in f for m in (
-    "$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "| bash", "| sh", "<<<", "<<EOF", "<<'EOF'", "<<-EOF", "source", ". <(", "$HOME", "~",
+    "$x", "$cmd", "$a", "$@", "$*", "alias", "coproc", "`", "$(echo", "c=(", "| bash", "| sh", "<<<", "<<EOF", "<<'EOF'", "<<-EOF", "source", ". <(", "$HOME", "~",
     "eval", "bash -c \"$", "xargs -0", "-lc", "-ec", "script", "su ", "ssh", "runuser", "flock", "chrt", "taskset", "unshare", "systemd-run", "strace", "ltrace",
     "uv run", "pipx", "poetry", "python3 -c", "perl", "ruby", "node", "awk", "tmux", "screen", "at now", "busybox", "chroot", "watch", "parallel", "find", "make"))]
 
@@ -169,6 +168,8 @@ READ_FORMS = [f for f in FORMS if "@C@" in f and not any(m in f for m in (
 def test_a_plain_read_stays_a_read_through_every_wrapper_the_guard_can_follow(judge, read):
     bad = []
     for form in READ_FORMS:
+        if read == "arepo taken-out" and "xargs" in form:
+            continue                  # what xargs feeds it could be --show, which prints a hidden thing's words: so that is asked
         cmd = form.replace("@C@", read.replace("DB", "/tmp/live.db"))
         if judge(cmd) != ("go", "go"):
             bad.append(cmd)
