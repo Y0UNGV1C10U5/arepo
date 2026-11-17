@@ -532,3 +532,143 @@ def test_a_file_moved_by_hand_is_found_by_its_fingerprint_and_only_reported(case
     assert row["missing"] is True and row["same_file_at"] == ["Filed/Other/moved by hand.pdf"]
     assert con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == held      # report only
     assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
+
+
+# ------------------------------------------------------------- R114 finding 4: never over anything, even in a race
+def _bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _record(con):
+    return ([tuple(r) for r in con.execute("SELECT doc_id, held_at, held_sha256 FROM documents ORDER BY doc_id")],
+            con.execute("SELECT count(*) FROM audit").fetchone()[0])
+
+
+def _appear_after_the_check(monkeypatch, filing, where, content=b"made by another program", on_call=1):
+    """Make a different file appear at 'where' right after the n-th existence check of that very place says it isn't there."""
+    real, seen = os.path.lexists, [0]
+
+    def lexists(p):
+        r = real(p)
+        if os.fspath(p) == where:
+            seen[0] += 1
+            if seen[0] == on_call and not r:
+                with open(where, "wb") as f:
+                    f.write(content)
+        return r
+
+    monkeypatch.setattr(filing.os.path, "lexists", lexists)
+
+
+def test_a_file_that_appears_at_the_new_place_after_the_check_is_never_written_over(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+    before, mine = _record(con), _bytes(old)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    _appear_after_the_check(monkeypatch, filing, dest, on_call=2)            # the 2nd look is the mover's own, just before it moves
+    with pytest.raises(ArepoError, match="already a file"):
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert _bytes(dest) == b"made by another program" and _bytes(old) == mine
+    assert _record(con) == before and run_check(con)[1] == 0
+
+
+def test_a_companion_place_taken_after_the_check_puts_the_first_file_back_and_keeps_the_newcomer(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    pdf, m4a = (os.path.join(folder, "Filed", "Evidence", f"2026-11-01 Call ({doc}){e}") for e in (".pdf", ".m4a"))
+    os.makedirs(os.path.dirname(pdf), exist_ok=True)
+    held = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0]
+    before = _record(con)
+    inbox_before = _files_in(os.path.join(folder, "Inbox"))
+    _appear_after_the_check(monkeypatch, filing, m4a, on_call=2)
+    with pytest.raises(ArepoError, match="already a file"):
+        filing.file_away(con, doc, kind="evidence", title="Call", date="2026-11-01", who="Hermes")
+    assert _bytes(m4a) == b"made by another program" and os.path.exists(held) and not os.path.exists(pdf)
+    assert _files_in(os.path.join(folder, "Inbox")) == inbox_before
+    assert _record(con) == before and run_check(con)[1] == 0
+
+
+def test_a_file_made_at_the_old_place_while_the_new_one_is_being_checked_is_never_written_over(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+    real = filing.sha256_file
+
+    def reads_wrong_and_the_old_place_is_taken(p):
+        if p == dest:
+            with open(old, "wb") as f:
+                f.write(b"a newcomer at the old place")
+            return "0" * 64
+        return real(p)
+
+    monkeypatch.setattr(filing, "sha256_file", reads_wrong_and_the_old_place_is_taken)
+    with pytest.raises(ArepoError) as err:
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert _bytes(old) == b"a newcomer at the old place" and os.path.exists(dest)         # both survive
+    assert old in str(err.value) and dest in str(err.value)               # it names both places
+
+
+def test_the_put_back_never_goes_over_a_file_made_at_the_old_place(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    old = os.path.join(folder, "Inbox", "unnamed.pdf")
+    dest = os.path.join(folder, "Filed", "Court", f"2026-11-03 Notice of hearing ({doc}).pdf")
+    mine = _bytes(old)
+    before = _record(con)
+
+    def broken(*a, **k):                                    # the record can't be written, and meanwhile the old place is taken
+        with open(old, "wb") as f:
+            f.write(b"a newcomer at the old place")
+        raise RuntimeError("the disk filled up")
+
+    monkeypatch.setattr(filing, "vouch", broken)
+    real = os.path.lexists
+    monkeypatch.setattr(filing.os.path, "lexists", lambda p: False if os.fspath(p) == old else real(p))   # the look finds nothing
+    with pytest.raises(ArepoError) as err:
+        filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert _bytes(old) == b"a newcomer at the old place" and _bytes(dest) == mine
+    assert old in str(err.value) and dest in str(err.value)
+    assert _record(con) == before
+
+
+def test_without_the_kernels_no_replace_move_the_fallback_still_never_replaces(case, monkeypatch):
+    import errno
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+
+    def no_such_call(src, dest):
+        raise OSError(errno.ENOSYS, "not here")
+
+    monkeypatch.setattr(filing, "_renameat2", no_such_call)
+    a, b = os.path.join(folder, "a.bin"), os.path.join(folder, "b.bin")
+    with open(a, "wb") as f:
+        f.write(b"A")
+    with open(b, "wb") as f:
+        f.write(b"B")
+    with pytest.raises(FileExistsError):
+        filing._rename_noreplace(a, b)
+    assert _bytes(a) == b"A" and _bytes(b) == b"B"
+    c = os.path.join(folder, "c.bin")
+    filing._rename_noreplace(a, c)
+    assert _bytes(c) == b"A" and not os.path.lexists(a)
+    res = filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")   # and a whole filing works
+    assert os.path.exists(os.path.join(folder, *res["to"].split("/"))) and run_check(con)[1] == 0
+
+
+def test_the_kernels_no_replace_move_refuses_an_existing_place(tmp_path):
+    from arepo import filing
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"A")
+    b.write_bytes(b"B")
+    with pytest.raises(FileExistsError):
+        filing._rename_noreplace(str(a), str(b))
+    assert a.read_bytes() == b"A" and b.read_bytes() == b"B"

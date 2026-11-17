@@ -38,6 +38,7 @@ never changes. The log carries no words of the document.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import json
 import os
 import posixpath
@@ -104,16 +105,57 @@ def _within(path: str, folder: str) -> bool:
 
 
 # --------------------------------------------------------------------------------------------------------- moving
+RENAME_NOREPLACE, AT_FDCWD = 1, -100
+
+
+def _renameat2(src: str, dest: str) -> None:
+    """Linux's rename that refuses to replace anything (renameat2 with RENAME_NOREPLACE): FileExistsError if dest is there.
+    OSError with ENOSYS or EINVAL when this kernel or disk can't do it."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libc, "renameat2", None)
+    if fn is None:
+        raise OSError(errno.ENOSYS, "renameat2 isn't there")
+    if fn(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dest), RENAME_NOREPLACE) != 0:
+        e = ctypes.get_errno()
+        raise (FileExistsError if e == errno.EEXIST else OSError)(e, os.strerror(e))
+
+
+def _rename_noreplace(src: str, dest: str) -> None:
+    """Move one file so that it can never replace anything, even if another program puts a file at dest a moment before.
+    FileExistsError if dest is there. Where the kernel or disk can't refuse a replace itself, the file is linked to dest
+    (which fails if dest exists) and the old name is then removed."""
+    try:
+        _renameat2(src, dest)
+        return
+    except OSError as e:
+        if isinstance(e, FileExistsError) or e.errno not in (errno.ENOSYS, errno.EINVAL):
+            raise
+    os.link(src, dest, follow_symlinks=False)
+    try:
+        os.unlink(src)
+    except OSError:
+        os.unlink(dest)             # the link we just made; the file stays where it was
+        raise
+
+
 def _move(src: str, dest: str, sha: str) -> None:
     """Move one file, never over anything, and check it is the same file at its new place."""
+    taken = f"There's already a file at {dest}; nothing is ever written over. Nothing was moved."
     if os.path.lexists(dest):
-        raise ArepoError(f"There's already a file at {dest}; nothing is ever written over. Nothing was moved.")
+        raise ArepoError(taken)
     try:
-        os.rename(src, dest)
+        _rename_noreplace(src, dest)
+    except FileExistsError:
+        raise ArepoError(taken) from None
     except OSError as e:
         raise ArepoError(f"{os.path.basename(src)} couldn't be moved ({e.strerror or e}). Nothing was moved.") from None
     if sha256_file(dest) != sha:
-        os.rename(dest, src)
+        try:
+            _rename_noreplace(dest, src)
+        except OSError:
+            raise ArepoError(f"{os.path.basename(src)} didn't arrive whole at its new place (its fingerprint differs), and it couldn't be "
+                             f"put back: it is at {dest} (was {src}). Check the disk, and move it back by hand.") from None
         raise ArepoError(f"{os.path.basename(src)} didn't arrive whole at its new place (its fingerprint differs), so it was "
                          "put back. Check the disk. Nothing was moved.")
 
@@ -122,9 +164,7 @@ def _put_back(moved: list) -> None:
     stuck = []
     for src, dest in reversed(moved):
         try:
-            if os.path.lexists(src):
-                raise OSError("something is in its old place")
-            os.rename(dest, src)
+            _rename_noreplace(dest, src)          # refuses if anything is at the old place
         except OSError:
             stuck.append(f"{dest} (was {src})")
     if stuck:
