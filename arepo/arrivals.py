@@ -413,6 +413,37 @@ def _safe(name: str) -> str:
     return re.sub(r"[^\w .,()&'+-]+", "_", name).strip(" ._")[:120] or "arrival"
 
 
+MAX_NAME = 140          # bytes: the off-machine backup takes no more (about 143), and Linux refuses over 255
+NUMBER_ROOM = len(" (9999)")        # _new_file adds ' (2)' and so on beside a name that is taken; that must fit inside MAX_NAME too
+OWN_STEM = 60           # characters: how much of an email's or a file's own name goes into a name an arrival makes
+
+
+def _fit(stem: str, ending: str = "", own: int = OWN_STEM) -> str:
+    """The one place a name an arrival makes is cut to length: stem + ending, at most MAX_NAME bytes (UTF-8) even with a
+    ' (9999)' added by _new_file. The stem is cut to `own` characters (None: not cut that way), then further, a whole
+    character at a time, until it fits. The ending (' email.pdf', '.png') is never cut, unless it alone can't fit."""
+    room = MAX_NAME - NUMBER_ROOM
+    while len(ending.encode("utf-8")) > room - 1:       # an absurd ending: its front is kept, so the name still can be written
+        ending = ending[:-1]
+    stem = stem[:own] if own else stem
+    while stem and len((stem + ending).encode("utf-8")) > room:
+        stem = stem[:-1]
+    return (stem.rstrip(" ._") or "arrival") + ending
+
+
+def _made_name(name: str, tail: str = "", ext: str = None) -> str:
+    """The name of a file made from the file `name`: its own stem (cut), then `tail` (' email', ' transcript') and the ending
+    (the file's own ending unless ext says another, like '.pdf')."""
+    stem, own_ext = os.path.splitext(_safe(name))
+    return _fit(stem[:OWN_STEM] + tail, own_ext if ext is None else ext, own=None)
+
+
+def _attachment_name(mail_name: str, att_name: str) -> str:
+    """'<the email's stem> attachment <the attachment's stem><its ending>', each stem cut to about 60 characters."""
+    stem, ext = os.path.splitext(att_name)
+    return _fit(f"{os.path.splitext(_safe(mail_name))[0][:OWN_STEM]} attachment {stem[:OWN_STEM]}", ext, own=None)
+
+
 # ------------------------------------------------------------------------------------------------ into the tray
 def _clean_up(trail: dict) -> int:
     """Remove the files one failed arrival made (and the day's arrivals folder, if it made that and it is now empty).
@@ -507,16 +538,17 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
     if kept is None:                                   # from outside the case folder: the original is copied in first
         os.makedirs(folder, exist_ok=True)
         with open(real, "rb") as f:
-            original = make_file(os.path.join(folder, _safe(name)), f.read())
+            original = make_file(os.path.join(folder, _made_name(name)), f.read())
         if sha256_file(original) != sha:
             raise ArepoError(f"The copy of {name} doesn't match the original. Check the disk; nothing was added.")
     src = (source or "").strip()
     made, in_tray, not_taken = [], [], []
 
-    def save_pdf(markup: str, stem: str, what: str, src: str, src_sha: str) -> str:
-        data, maker = page_to_pdf(markup, stem)
+    def save_pdf(markup: str, file_name: str, what: str, src: str, src_sha: str) -> str:
+        """file_name is the name the PDF is to have (already cut to length by _made_name)."""
+        data, maker = page_to_pdf(markup, os.path.splitext(file_name)[0])
         os.makedirs(folder, exist_ok=True)
-        out = make_file(os.path.join(folder, _safe(stem) + ".pdf"), data)
+        out = make_file(os.path.join(folder, file_name), data)
         # The file it was made from, with its fingerprint, so filing away can take that file with it (R109).
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
@@ -541,17 +573,17 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         by = (transcribed_by or "").strip()
         if not by:
             raise ArepoError("Say who or what made the transcript (a person, or the program and its model). Nothing was added.")
-        pdf = save_pdf(transcript_page(original, sha, transcript, by), os.path.splitext(name)[0] + " transcript", f"the recording {name}",
+        pdf = save_pdf(transcript_page(original, sha, transcript, by), _made_name(name, " transcript", ".pdf"), f"the recording {name}",
                        original, sha)
         tray(pdf, (src + "; " if src else "") + f"transcript of the recording {name} (sha256 {sha[:16]}…), made by {by}")
     elif ext in MAIL_EXT:
         subject = msg.get("Subject") or "email"
-        pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}", original, sha)
+        pdf = save_pdf(mail_page(msg, name, sha, atts), _made_name(name, " email", ".pdf"), f"the email {name}", original, sha)
         said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"
         tray(pdf, said)
         for a in atts:
             os.makedirs(folder, exist_ok=True)
-            saved = make_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"])
+            saved = make_file(os.path.join(folder, _attachment_name(name, a["name"])), a["data"])
             aext = os.path.splitext(a["name"])[1].lower()
             asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
             if a["mail"]:
@@ -562,7 +594,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                 try:
                     page = (web_page(a["data"], a["name"], a["sha256"]) if aext in WEB_EXT
                             else text_page(a["data"], a["name"], a["sha256"], "the attachment"))
-                    tray(save_pdf(page, os.path.splitext(os.path.basename(saved))[0], a["name"], saved, a["sha256"]), asaid)
+                    tray(save_pdf(page, _fit(os.path.splitext(os.path.basename(saved))[0], ".pdf", own=None), a["name"], saved, a["sha256"]), asaid)
                 except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
                     keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}")
             else:
@@ -572,7 +604,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         with open(original, "rb") as f:
             data = f.read()
         markup = web_page(data, name, sha) if ext in WEB_EXT else text_page(data, name, sha)
-        pdf = save_pdf(markup, os.path.splitext(name)[0], f"the {'web page' if ext in WEB_EXT else 'file'} {name}", original, sha)
+        pdf = save_pdf(markup, _made_name(name, "", ".pdf"), f"the {'web page' if ext in WEB_EXT else 'file'} {name}", original, sha)
         tray(pdf, (src + "; " if src else "") + f"made from {name} (sha256 {sha[:16]}…)")
     # Every document the arrival makes goes into the tray with the arrival's own log entry, in one go: if anything fails,
     # none of it is in the record (the files made on disk stay, new and unread).
