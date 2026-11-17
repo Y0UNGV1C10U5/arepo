@@ -325,14 +325,23 @@ def _where(root: str, path: str) -> str:
     return path if rel.startswith("..") else rel
 
 
+def _said_place(con, place, docs: list):
+    """Where an earlier arrival is said to be, unless a document it became is out of view (R101): then only its number and that it was
+    taken out of view, never its place in the case folder, which holds its file name."""
+    from .hidden import is_hidden
+    gone = [d for d in docs if is_hidden(con, d)]
+    return f"{', '.join(gone)} (taken out of view)" if gone else place
+
+
 def _copy_of(con, root: str, ext: str, sha: str):
     """(where the earlier one is, the ids of the documents it became) if this very file, by fingerprint, is already in the
     record: a PDF or picture as a document, anything else as an earlier arrival that put documents in the tray. Else None."""
     if ext in AS_IS:
         rows = con.execute("SELECT doc_id, file_path FROM documents WHERE sha256 = ? OR held_sha256 = ? ORDER BY doc_id", (sha, sha)).fetchall()
-        return (_where(root, rows[0]["file_path"] or ""), [r["doc_id"] for r in rows]) if rows else None
+        docs = [r["doc_id"] for r in rows]
+        return (_said_place(con, _where(root, rows[0]["file_path"] or ""), docs), docs) if rows else None
     was = _arrived_before(con, sha)
-    return (was.get("original"), list(was["in_tray"])) if was else None
+    return (_said_place(con, was.get("original"), list(was["in_tray"])), list(was["in_tray"])) if was else None
 
 
 def _same_message(con, mid: str, content: str):
@@ -529,9 +538,9 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
     if was is None and mid:                       # the same message in other bytes (another mailbox's copy)
         same, differs = _same_message(con, mid, content)
         if same:
-            was, how = (same.get("original"), list(same["in_tray"])), "by its Message-ID and content"
+            was, how = (_said_place(con, same.get("original"), list(same["in_tray"])), list(same["in_tray"])), "by its Message-ID and content"
         elif differs:
-            same_id = differs.get("original")     # same Message-ID, other content: it goes in, flagged
+            same_id = _said_place(con, differs.get("original"), list(differs["in_tray"]))     # same Message-ID, other content: it goes in, flagged
     if was:
         return _log_copy(con, who, root, real, sha, was[0], was[1], how,
                          {"message_id": mid, "content_sha256": content} if ext in MAIL_EXT else {})
@@ -822,8 +831,9 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
             if same_here:
                 return {**out, "what": "copy", "how": "by its Message-ID and content", "earlier": same_here}
         else:
-            return {**out, "what": "copy", "how": "by its Message-ID and content", "earlier": same.get("original")}
-        flagged = (differs or {}).get("original") or next((r for c, r in before if c != content), None)
+            return {**out, "what": "copy", "how": "by its Message-ID and content",
+                    "earlier": _said_place(con, same.get("original"), list(same["in_tray"]))}
+        flagged = (_said_place(con, differs.get("original"), list(differs["in_tray"])) if differs else None) or next((r for c, r in before if c != content), None)
     longest = []
     if ext in MAIL_EXT:
         longest.append(_made_name(name, " email", ".pdf"))
