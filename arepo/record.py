@@ -198,9 +198,12 @@ def open_page(con: sqlite3.Connection, ref: str) -> dict:
            "page": p["page_num"], "of": d["page_total"], "document_sha256": d["sha256"], "legacy_ref": p["legacy_ref"],
            "source_card": source_card(con, d["doc_id"])}
     out["looks"] = []
+    from .intake import replaced_looks
+    replaced = replaced_looks(con, p["page_id"])
     for r in con.execute("SELECT * FROM page_reviews WHERE page_id = ? ORDER BY review_id", (p["page_id"],)):
-        out["looks"].append({k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
-                                                 "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")})
+        out["looks"].append({**{k: r[k] for k in ("review_id", "eyes_on_date", "eyes_on_note", "page_type_seen", "marks_present", "mark_status",
+                                                  "flag", "tool_limitation", "disagreement_note", "bank_ref", "bank_ref_kind", "reviewer")},
+                             "replaced_by": replaced.get(r["review_id"])})      # a machine look a person's or an AI's look replaced (R120): kept, and says so
     def entry(bank_id):
         b = con.execute("SELECT bank_id, kind, title, grade FROM bank WHERE bank_id = ?", (bank_id,)).fetchone()
         return {"open_with": "open_bank", "id": b["bank_id"], "kind": b["kind"], "title": b["title"],
