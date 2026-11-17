@@ -392,7 +392,7 @@ def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sa
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(old)
-    assert "version 10" in migrate(old, who="test")
+    assert "version 11" in migrate(old, who="test")
     assert _same_as_fresh(old, tmp_path)
     con = connect(old)
     assert _blocking(con) == 0
@@ -414,7 +414,7 @@ def test_a_version_4_database_is_brought_up_to_5_with_every_note_version_kept(sa
 
 def test_a_version_3_database_like_sonics_is_brought_up_to_5_and_moved_in(lanes_db, tmp_path):
     old = make_old_db(lanes_db, str(tmp_path / "v3.db"), "3")
-    assert "version 10" in migrate(old, who="test")
+    assert "version 11" in migrate(old, who="test")
     assert _same_as_fresh(old, tmp_path)
     con = connect(old)
     assert _blocking(con) == 0
