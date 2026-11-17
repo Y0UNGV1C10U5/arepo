@@ -86,3 +86,18 @@ def test_an_arrived_unread_document_goes_out_of_view_and_comes_back_as_it_was(la
     assert any(d.get("doc_id") == doc_id for d in inbox_left(con, look_for_missing=False)["items"])
     assert run_check(connect(lanes_db))[1] == 0
     assert _tree(folder) == {**files, **{k: v for k, v in _tree(folder).items() if k not in files}}  # only reports may be new
+
+
+def test_the_mail_matcher_does_not_read_a_document_that_is_out_of_view(lanes_db):
+    """The matcher reads documents' words to find an email already in the record; what is out of view isn't read."""
+    from arepo.mailmatch import match_inbox_mail
+    from tests.test_mailmatch import SUBJECT, _doc, _mail, _page, _put, _rows
+    con = connect(lanes_db)
+    move_in(con, who="Andy")
+    d = _doc(con, 1)
+    _page(con, 1, d, "a printout.pdf", f"Printed page.\nSubject: {SUBJECT}\nSent: 2026-11-10 09:15", link="name")
+    _put(os.path.dirname(lanes_db), "Inbox/one.eml", _mail(SUBJECT))
+    assert _rows(os.path.dirname(lanes_db), match_inbox_mail(con)["report"])[0]["grade"] == "strong"
+    take_out(con, [d], who="Andy", why="Andy asked for it to go out of view: it was a duplicate.", preview_sha256=preview(con, [d])["preview_sha256"])
+    row = _rows(os.path.dirname(lanes_db), match_inbox_mail(con)["report"])[0]
+    assert row["grade"] == "none" and d not in str(row)
