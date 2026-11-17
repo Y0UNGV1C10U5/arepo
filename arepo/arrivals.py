@@ -19,6 +19,7 @@ import email
 import email.policy
 import hashlib
 import html
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unicodedata
 
 from .db import ArepoError, audit, begin_write, now, sha256_file
@@ -617,3 +619,124 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
 def _ext_for(content_type: str) -> str:
     import mimetypes
     return mimetypes.guess_extension(content_type or "") or ""
+
+
+# ------------------------------------------------------------------------------------------------ the whole Inbox at once (R116)
+WORKING = re.compile(r"^\d{4}-\d{2}-\d{2} (arrivals|intake)$")      # Arepo's own working folders in the Inbox
+STILL_ARRIVING = 120                                                # seconds: a file changed this recently may still be being written
+MAX_FAILURES = 3
+GROUPS = ("same_file", "office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
+
+
+def _group(why: str) -> str:
+    """Which kind of refusal a plain-English ArepoError message is."""
+    for key, words in (("office_file", ("office file",)), ("recording", ("is a recording",)), ("unreadable_kind", ("intake can't read",)),
+                       ("name_used", ("same name",)), ("same_file", ("same file",)),
+                       ("no_maker", ("make PDFs", "pdftotext", "lost the lines"))):
+        if any(w in why for w in words):
+            return key
+    return "other"
+
+
+def _in_working_folder(rel: str) -> bool:
+    return any(WORKING.match(part) for part in rel.split("/")[:-1])
+
+
+def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True) -> dict:
+    """Put every file waiting in the case folder's Inbox (the ones the record doesn't know) in the tray, one arrival at a time,
+    with no AI. Each is its own arrival, exactly as 'arrive' does it. One that can't go in is noted with why and the rest go on;
+    an unexpected failure is rolled back and noted, and after 3 the run stops. Files in Arepo's own working folders
+    ('<date> arrivals', '<date> intake') are never taken in again, and a file changed in the last 2 minutes is left to finish
+    arriving. The counts hold no file names; the full detail, one row per file, is a new csv in Outputs/ (not in a dry run, which
+    changes nothing). Run it again and it takes only what is still waiting."""
+    import csv
+    import datetime
+    from .drafts import case_folder, confined
+    from .filing import inbox_left
+    who = (who or "").strip()
+    if not who:
+        raise ArepoError("Say who is putting it in the tray: a person's name, or the AI's.")
+    root = case_folder(con)
+    stamp = datetime.datetime.now()
+    source = (source or "").strip() or (f"found in the case folder's Inbox and put in the tray by 'arepo arrive-inbox' on "
+                                        f"{stamp.strftime('%Y-%m-%d %H:%M')}")
+    files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
+    counts = {"looked_at": len(files), "taken": 0, "documents": 0, **{g: 0 for g in GROUPS}, "left_alone": 0, "still_arriving": 0,
+              "failed": 0, "not_tried": 0, "stopped_early": False}
+    rows, failures, tried, clock = [], 0, 0, time.time()
+
+    def row(rel, outcome, ids="", reason=""):
+        rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason})
+
+    for rel in files:
+        if _in_working_folder(rel):
+            counts["left_alone"] += 1
+            row(rel, "left alone", reason="in one of Arepo's own working folders; never taken in again by this step")
+            continue
+        try:
+            age = clock - os.stat(os.path.join(root, *rel.split("/"))).st_mtime
+        except OSError:
+            age = None
+        if age is not None and 0 <= age <= STILL_ARRIVING:
+            counts["still_arriving"] += 1
+            row(rel, "still arriving", reason="changed in the last 2 minutes; run it again later")
+            continue
+        ext = os.path.splitext(rel)[1].lower()
+        if dry_run:
+            if ext in OFFICE_EXT or (ext in SOUND_EXT) or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
+                counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
+            else:
+                counts["would_try"] = counts.get("would_try", 0) + 1
+            continue
+        if counts["stopped_early"] or (limit is not None and tried >= limit):
+            counts["not_tried"] += 1
+            row(rel, "not tried", reason="the run stopped before this one" if counts["stopped_early"] else "over the limit; run it again for the rest")
+            continue
+        tried += 1
+        try:
+            res = arrive(con, rel, who=who, source=source)
+        except ArepoError as e:
+            if con.in_transaction:
+                con.rollback()
+            counts[_group(str(e))] += 1
+            row(rel, "refused", reason=str(e))
+            continue
+        except Exception as e:                      # not something Arepo expected: undo any half-written arrival and carry on
+            if con.in_transaction:
+                con.rollback()
+            counts["failed"] += 1
+            failures += 1
+            row(rel, "failed", reason=f"{type(e).__name__}: {e}"[:300])
+            if failures >= MAX_FAILURES:
+                counts["stopped_early"] = True
+            continue
+        ids = [d["doc_id"] for d in res["in_tray"]]
+        if ids:
+            counts["taken"] += 1
+            counts["documents"] += len(ids)
+            row(rel, "taken", " ".join(ids), "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"]))
+        else:
+            why = (res["not_taken"] or [{"why": "nothing went in the tray"}])[0]["why"]
+            counts[_group(why)] += 1
+            row(rel, "refused", reason=why)
+    path = None
+    if report and not dry_run:
+        out = os.path.join(root, "Outputs")
+        confined(con, os.path.join(out, "x"))
+        os.makedirs(out, exist_ok=True)
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=["file", "outcome", "document ids", "reason"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+        path = os.path.relpath(_new_file(os.path.join(out, f"arrive-inbox {stamp.strftime('%Y-%m-%d %H%M')}.csv"),
+                                         buf.getvalue().encode("utf-8"), con), root).replace(os.sep, "/")
+    refused = sum(counts[g] for g in GROUPS)
+    if dry_run:
+        msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts.get('would_try', 0)}; "
+               f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
+               f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['still_arriving']} still arriving.")
+    else:
+        msg = (f"Looked at {counts['looked_at']} files. {counts['taken']} arrivals put {counts['documents']} documents in the tray; "
+               f"{refused} refused, {counts['failed']} failed, {counts['left_alone']} left alone, {counts['still_arriving']} still arriving, "
+               f"{counts['not_tried']} not tried." + (f" Stopped early after {MAX_FAILURES} unexpected failures." if counts["stopped_early"] else ""))
+    return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg}
