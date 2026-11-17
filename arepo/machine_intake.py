@@ -28,7 +28,7 @@ import threading
 import time
 from collections import Counter
 
-from . import intake
+from . import arrivals, intake
 from .arrivals import _alive, _db_file
 from .db import ArepoError, now
 from .drafts import case_folder, confined
@@ -43,6 +43,11 @@ LOCK_WAIT = 5                   # ...this many seconds apart (a test sets this t
 PROGRESS_EVERY = 25
 LOCKED_SAID = ("Stopped: another program is writing to the record (it was locked, and still was after {n} more tries). Nothing was lost and "
                "no document was marked as failed. Run it again when no Hillside chat is working.")
+# Andy's blanket rule, 18 November 2026 ("images ignored ... text in the record not images"): a picture that came attached to an email and
+# is waiting in the tray (the tray step made documents of them until that day) is NOT taken in. It is left in the tray, never started,
+# and counted. A picture that arrived on its own is taken in like anything else. arrivals.PICTURES switched on takes them all.
+PICTURE_LEFT = ("a picture attached to an email: not taken in (Andy's rule of 18 November 2026: images ignored, text in the record). "
+                "It waits in the tray until it is taken out of view, or taken in by hand.")
 COLUMNS = ["document id", "outcome", "pages", "lowest match", "filed as", "reason"]
 SHARE = re.compile(r"share (\d+) of every 100 words\.$")
 NO_WORDS = "By machine only: no words were found on the page by any of its readings, so there was nothing to compare."
@@ -128,6 +133,12 @@ def _waiting_documents(con, who: str) -> dict:
             unfiled.append(doc_id)
     own_open, theirs, unfiled = (sorted(x, key=_doc_number) for x in (own_open, theirs, unfiled))
     return {"own_open": own_open, "own_unfiled": unfiled, "waiting": waiting, "left_alone": theirs, "mine": own_open + waiting}
+
+
+def _attached_picture(con, root: str, doc_id: str) -> bool:
+    """Is this waiting document a picture file that came as an email's attachment?"""
+    name = intake._doc(con, doc_id)["file_name"] or ""
+    return os.path.splitext(name)[1].lower() in arrivals.IMAGE_EXT and _plan(con, root, doc_id)["role"] == "attachment"
 
 
 # ------------------------------------------------------------------------------------- the title, kind and day it is filed under
@@ -358,9 +369,13 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
     path = None
     try:
         found = _waiting_documents(con, who)
+        pictures = [] if arrivals.PICTURES else [d for d in found["waiting"] if _attached_picture(con, root, d)]
+        if pictures:
+            found["waiting"] = [d for d in found["waiting"] if d not in pictures]
+            found["mine"] = found["own_open"] + found["waiting"]
         todo, theirs = found["mine"], found["left_alone"]
         counts = {"documents_looked_at": len(todo), "complete_but_still_in_inbox_found": len(found["own_unfiled"]), "filed_late": 0, "taken_in": 0, "pages": 0, "filed": 0, "not_filed": 0, "low_match_pages": 0, "left_part_way": 0,
-                  "left_alone_started_by_someone_else": len(theirs), "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
+                  "left_alone_started_by_someone_else": len(theirs), "pictures_left_in_tray": len(pictures), "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
                   "stopped_early": False, "database_locked": False}
         rows, remembered = {}, _failed_before(memory)
         remember, unexpected, tried = dict(remembered), 0, 0
@@ -374,6 +389,8 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
 
         for doc_id in theirs:
             row(doc_id, "left alone", pages_of(doc_id), reason="its intake was started by someone else (a person or an AI); this step never touches it")
+        for doc_id in pictures:
+            row(doc_id, "left in the tray", reason=PICTURE_LEFT)
         if dry_run:
             counts.update({"would_be_emails_own_pages": 0, "would_be_attachments": 0, "would_be_other": 0, "would_finish_part_way": len(found["own_open"]),
                            "would_file_complete_but_in_inbox": len(found["own_unfiled"])})
@@ -554,17 +571,19 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
     c = counts
     alone = (f"{c['left_alone_started_by_someone_else']} left alone because a person or an AI started them"
              if c["left_alone_started_by_someone_else"] else "")
+    n = c["pictures_left_in_tray"]
+    pics = f" {n} picture{'' if n == 1 else 's'} attached to an email left in the tray, not taken in." if n else ""
     if dry_run:
         msg = (f"Dry run, nothing changed: {c['documents_looked_at']} documents would be taken in ({c['would_be_emails_own_pages']} emails' own pages, "
                f"{c['would_be_attachments']} attachments, {c['would_be_other']} others; {c['would_finish_part_way']} already part-way from an earlier run of "
-               f"this step); {c['left_alone_started_by_someone_else']} would be left alone because a person or an AI started them.")
+               f"this step); {c['left_alone_started_by_someone_else']} would be left alone because a person or an AI started them.{pics}")
     elif c["documents_looked_at"] == 0:
-        msg = "Nothing was waiting in the tray for this step, so nothing was done." + (f" {alone[0].upper() + alone[1:]}." if alone else "")
+        msg = "Nothing was waiting in the tray for this step, so nothing was done." + (f" {alone[0].upper() + alone[1:]}." if alone else "") + pics
     else:
         msg = (f"Looked at {c['documents_looked_at']} documents. {c['taken_in']} taken in ({c['pages']} pages), {c['filed']} filed out of the Inbox, "
                f"{c['not_filed']} taken in but not filed, {c['low_match_pages']} pages with a low match (under {LOW_MATCH} in 100) listed for a person "
                f"to look at later, {c['left_part_way']} left part-way, {c['refused']} refused, {c['failed']} failed, {c['failed_before']} failed before "
                f"and not retried, {c['not_tried']} not tried" + (f", {alone}" if alone else "") + "."
-               + (" Stopped early." if c["stopped_early"] else "")
+               + pics + (" Stopped early." if c["stopped_early"] else "")
                + (" " + LOCKED_SAID.format(n=LOCK_RETRIES) if c["database_locked"] else "") + (f" {note}" if note else ""))
     return {"counts": c, "report": path, "stopped_early": c["stopped_early"], "dry_run": dry_run, "message": msg, "note": note}

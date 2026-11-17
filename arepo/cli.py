@@ -591,7 +591,9 @@ def cmd_arrive(a):
 
 
 def cmd_intake_by_machine(a):
+    from . import arrivals
     from .machine_intake import LOW_MATCH, WHO, machine_intake
+    arrivals.PICTURES = arrivals.PICTURES or a.pictures
     res = machine_intake(connect(a.db), who=a.who or WHO, limit=a.limit, dry_run=a.dry_run, retry=a.retry,
                          progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
@@ -600,13 +602,15 @@ def cmd_intake_by_machine(a):
         for line in (f"Documents it would take in: {c['documents_looked_at']}.", f"Emails' own pages: {c['would_be_emails_own_pages']}.",
                      f"Attachments: {c['would_be_attachments']}.", f"Others (files that arrived on their own): {c['would_be_other']}.",
                      f"Already part-way from an earlier run of this step: {c['would_finish_part_way']}.",
-                     f"Left alone, started by a person or an AI: {c['left_alone_started_by_someone_else']}."):
+                     f"Left alone, started by a person or an AI: {c['left_alone_started_by_someone_else']}.",
+                     f"Pictures attached to emails, left in the tray and not taken in: {c['pictures_left_in_tray']}."):
             print(line)
         return 0
     for line in (f"Documents looked at: {c['documents_looked_at']}.", f"Documents taken in: {c['taken_in']}.", f"Pages: {c['pages']}.",
                  f"Filed: {c['filed']} (of them {c['filed_late']} taken in by an earlier run and still in the Inbox).", f"Not filed: {c['not_filed']}.",
                  f"Low match pages: {c['low_match_pages']} (under {LOW_MATCH} in 100; listed in the report).",
                  f"Left part-way: {c['left_part_way']}.", f"Left alone, started by a person or an AI: {c['left_alone_started_by_someone_else']}.",
+                 f"Pictures attached to emails, left in the tray and not taken in: {c['pictures_left_in_tray']}.",
                  f"Refused by intake: {c['refused']}.", f"Failed: {c['failed']}. Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.",
                  f"Documents in the record: {c['documents_complete_before']} before, {c['documents_complete_after']} after."):
         print(line)
@@ -1319,6 +1323,8 @@ def main(argv=None):
     s.add_argument("--limit", type=int, default=None, help="Take in only this many documents; run it again for the rest.")
     s.add_argument("--retry", action="store_true", help="Try again the documents that failed on an earlier run (they are otherwise left until they change).")
     s.add_argument("--dry-run", action="store_true", help="Say what a real run would do, with counts; change nothing and write no report.")
+    s.add_argument("--pictures", action="store_true", help="also take in a picture that came attached to an email. Without it such a picture "
+                   "is left waiting in the tray and not taken in")
     s.set_defaults(fn=cmd_intake_by_machine)
 
     s = sub.add_parser("match-inbox-mail", help="Say which emails waiting in the Inbox the record may already hold in another form (a printout, "

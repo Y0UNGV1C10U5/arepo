@@ -737,3 +737,49 @@ def test_the_page_type_comes_from_the_kind_of_file_and_the_text_is_not_read_befo
         "WHERE r.intake_doc IS NOT NULL")}
     assert sorted(types.values()) == ["native_text", "native_text", "scan"]
     assert [n for n, t in types.items() if t == "scan"][0].startswith("scanned notice")
+
+
+# ------------------------------------------------------------------------- pictures attached to emails (the builder's own test)
+def _big_png(seed):
+    import random
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (120, 120), random.Random(seed).randbytes(120 * 120 * 3)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _with_a_picture_in_the_tray(db):
+    """One made-up email whose picture attachment went into the tray as a document (as the tray step did before 18 November 2026),
+    and one picture that arrived on its own."""
+    folder = os.path.dirname(db)
+    _put(folder, "Inbox/mail p.eml", _mail("Fence photo", "Fri, 13 Nov 2026 10:00:00 -0800", "The photo of the mended fence is attached to this note.",
+                                           ("fence.png", _big_png("fence"), ("image", "png"))))
+    _put(folder, "Inbox/own photo.png", _big_png("own"))
+    con = connect(db)
+    assert arrive_inbox(con, who="Test", report=False)["counts"]["documents"] == 3          # the email's page, its picture, the lone picture
+    return con, folder
+
+
+def test_a_picture_attached_to_an_email_is_left_in_the_tray_and_a_picture_on_its_own_is_taken_in(lanes_db, monkeypatch):
+    con, folder = _with_a_picture_in_the_tray(lanes_db)
+    monkeypatch.setattr(arrivals, "PICTURES", False)                                        # Andy's rule, as it is live
+    dry = take_in(con, who=WHO, dry_run=True)["counts"]
+    assert dry["documents_looked_at"] == 2 and dry["pictures_left_in_tray"] == 1
+    res = take_in(con, who=WHO)
+    c = res["counts"]
+    assert (c["documents_looked_at"], c["taken_in"], c["pictures_left_in_tray"], c["failed"], c["not_tried"]) == (2, 2, 1, 0, 0), res["message"]
+    assert "1 picture attached to an email left in the tray" in res["message"]
+    waiting = intake.tray(con)["waiting"]
+    assert len(waiting) == 1 and waiting[0]["file_name"].endswith("fence.png")                   # still waiting, never started
+    assert intake._intake(con, waiting[0]["doc_id"]) is None
+    left = [r for r in _rows(folder, res["report"]) if r["outcome"] == "left in the tray"]
+    assert len(left) == 1 and "picture attached to an email" in left[0]["reason"]
+    assert run_check(con)[1] == 0
+    again = take_in(con, who=WHO)["counts"]
+    assert again["documents_looked_at"] == 0 and again["pictures_left_in_tray"] == 1 and again["taken_in"] == 0
+
+
+def test_with_the_pictures_switch_on_a_picture_attached_to_an_email_is_taken_in(lanes_db):
+    con, folder = _with_a_picture_in_the_tray(lanes_db)                                     # the switch is on in these tests (conftest)
+    c = take_in(con, who=WHO)["counts"]
+    assert (c["taken_in"], c["pictures_left_in_tray"]) == (3, 0) and intake.tray(con)["waiting"] == []
