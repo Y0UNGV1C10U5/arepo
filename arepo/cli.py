@@ -886,8 +886,11 @@ def _db_arg(s):
 
 
 def cmd_take_out_preview(a):
-    from .hidden import preview
-    p = preview(connect(a.db), a.ids)
+    from .hidden import is_hidden, preview
+    con = connect(a.db)
+    if a.ids and all(is_hidden(con, i) for i in a.ids):       # already out of view: what would be asked next is erasing it for good
+        return _erase_preview(con, a.ids)
+    p = preview(con, a.ids)
     for i in p["items"]:
         print(f"{i['id']}: {i['kind']}")
         print("  its own rows: " + (", ".join(f"{n} in {t}" for t, n in i["rows"].items()) or "none") + f"; {i['searchable_rows']} in search")
@@ -900,9 +903,49 @@ def cmd_take_out_preview(a):
     return 0
 
 
+def _erase_preview(con, ids):
+    from .erase import preview
+    p = preview(con, ids)
+    print("ERASE FOR GOOD. This is what erasing would take; nothing has been changed.")
+    for i in p["items"]:
+        print(f"{i['id']}: {i['kind']}")
+        print("  its own rows: " + (", ".join(f"{n} in {t}" for t, n in i["rows"].items()) or "none") + f"; {i['searchable_rows']} in search; {i['log_lines']} of its own log lines would lose their words")
+        for r in i["rests_on_it"]:
+            print(f"  rests on it ({r['side']}): {r['id']} ({r['kind']}): {r['how']}")
+        for f in i["files"]:
+            print(f"  Arepo's own file, {'there' if f['there'] else 'not there'}, would be deleted: {f['place']}")
+        for o in i["originals"]:
+            print(f"  your original, {'there' if o['there'] else 'not there'}, left alone unless you name it with --and-originals: {o['place']}")
+    if p["mentioned_in"]:
+        print("  other things whose words mention it (not changed): " + ", ".join(p["mentioned_in"]))
+    held = [b for b in p["backups_detail"] if b["may_hold_it"]]
+    print(f"  backups that may still hold it (never deleted): {', '.join(b['name'] for b in held) or 'none found'}")
+    if p["blocked_by"]:
+        print("  CAN'T BE ERASED YET, because these rest on it (include them in the same command, out of view too): "
+              + ", ".join(f"{b['id']} ({b['how']})" for b in p["blocked_by"]))
+    print(p["what_happens"])
+    print(f"Preview fingerprint: {p['preview_sha256']}")
+    return 0
+
+
+def cmd_finish_take_out(a):
+    from .erase import finish
+    print(finish(connect(a.db))["message"])
+    return 0
+
+
 def cmd_take_out(a):
     from .hidden import take_out
     con = connect(a.db)
+    if a.erase:
+        from .erase import erase
+        r = erase(con, a.ids, who=a.who, why=a.why, preview_sha256=a.preview or "", and_originals=a.and_originals or [])
+        print(r["message"])
+        if r.get("originals_erased"):
+            print("Your originals erased as well, because they were named: " + ", ".join(r["originals_erased"]))
+        return 0
+    if a.and_originals:
+        raise ArepoError("--and-originals only goes with --erase. Nothing was changed.")
     print(take_out(con, a.ids, who=a.who, why=a.why, preview_sha256=a.preview or "")["message"])
     return 0
 
@@ -1167,7 +1210,15 @@ def main(argv=None):
     s.add_argument("--who", required=True, help="The case's owner: nobody else can take anything out.")
     s.add_argument("--why", required=True, help="A few words in your own words, kept with the change for good: never the thing's own words.")
     s.add_argument("--preview", default=None, help="The fingerprint `arepo take-out-preview` gave for exactly these, still matching the record.")
+    s.add_argument("--erase", action="store_true", help="Erase for good what is ALREADY out of view: its words, every version and Arepo's own copies "
+                   "of its files are deleted and can't be brought back; the log keeps only a line saying what kind of thing was erased, when and why.")
+    s.add_argument("--and-originals", nargs="+", default=None, metavar="PLACE",
+                   help="With --erase: also erase these of your own original files (each must be one the preview listed). Otherwise they are left alone.")
     s.set_defaults(fn=cmd_take_out)
+
+    s = sub.add_parser("finish-take-out", help="Finish an erase that was stopped part-way: put its files back if nothing was erased, or finish the clean-up if it was.")
+    _db_arg(s)
+    s.set_defaults(fn=cmd_finish_take_out)
 
     s = sub.add_parser("bring-back", help="Bring something that is out of view back into view, on the owner's word only.")
     _db_arg(s)

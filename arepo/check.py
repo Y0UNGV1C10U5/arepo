@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import Counter
 
-from .db import held_file_sha, verify_audit
+from .db import held_file_sha, retired_ids, verify_audit
 
 SECT = re.compile(r"(6\.\d+[A-Za-z]?(?:\.\d+)?)")
 
@@ -39,38 +39,34 @@ def _logged(con: sqlite3.Connection) -> dict:
            "note_links": set(), "lane_links": set(), "hung": [], "front_changes": {}, "taken_out": {}}
     lane_actions = {f"{ln.name}-{x}": ln.name for ln in lanes.LANES for x in ("add", "edit")}
     bulk = {"notes-from-legacy": "note", **{a: ln.name for a, ln in lanes.BULK_ACTIONS.items()}}
-    for action, obj, detail in con.execute("SELECT action, object_id, detail_json FROM audit ORDER BY seq"):
+    from .erase import audit_details
+    for action, obj, d in audit_details(con):
         if action in ("note-add", "note-edit") or action in lane_actions:
-            d = json.loads(detail)
             key = (lane_actions.get(action, "note"), obj, d.get("version"))
             out["versions"][key], out["stamps"][key] = d.get("sha256"), d.get("stamp")
             out["note_links"] |= {(obj, t) for t in d.get("links") or []}
         elif action in bulk:
-            d = json.loads(detail)
             for rid, sha in (d.get("sha256") or {}).items():
                 key = (bulk[action], rid, 1)
                 out["versions"][key], out["stamps"][key] = sha, (d.get("stamps") or {}).get(rid)
         elif action == "settle":
-            d = json.loads(detail)
             out["statements"][obj], out["statement_stamps"][obj] = d.get("sha256"), d.get("stamp")
         elif action == "draft-file":
-            d = json.loads(detail)
             out["files"][(obj, d.get("file_no"))], out["file_stamps"][(obj, d.get("file_no"))] = d.get("sha256"), d.get("stamp")
         elif action == "note-link":
-            out["note_links"] |= {(obj, t) for t in json.loads(detail).get("targets") or []}
+            out["note_links"] |= {(obj, t) for t in d.get("targets") or []}
         elif action == "hang-theories":
-            for nid, targets in (json.loads(detail).get("by_front_column") or {}).items():
+            for nid, targets in (d.get("by_front_column") or {}).items():
                 out["note_links"] |= {(nid, t) for t in targets}
         elif action in ("evidence-link", "lane-link"):
-            out["lane_links"] |= {(obj, t) for t in json.loads(detail).get("targets") or []}
+            out["lane_links"] |= {(obj, t) for t in d.get("targets") or []}
         elif action == "front-link":
-            d = json.loads(detail)
             out["hung"] += [(obj, t) for t in d.get("hung") or []]
             out["lane_links"] |= {(obj, t) for t in d.get("rests_on") or []}
         elif action in ("take-out", "bring-back"):
-            out["taken_out"].update({int(seq): sha for seq, sha in (json.loads(detail).get("changes") or {}).items()})
+            out["taken_out"].update({int(seq): sha for seq, sha in (d.get("changes") or {}).items()})
         elif action in ("take-off", "front-back"):
-            out["front_changes"].update({int(seq): sha for seq, sha in (json.loads(detail).get("changes") or {}).items()})
+            out["front_changes"].update({int(seq): sha for seq, sha in (d.get("changes") or {}).items()})
     # Something hung on a front is a link from it: a note's in note_links, an evidence item's in lane_links (a draft's is its front).
     notes = {r[0] for r in con.execute("SELECT note_id FROM notes")}
     items = {r[0] for r in con.execute("SELECT item_id FROM evidence_wanted")}
@@ -161,7 +157,9 @@ def _kept_beside_the_record(con: sqlite3.Connection, files: bool):
             altered.append(what)
     altered += [f"change {seq} to what is out of view (gone)" for seq in sorted(set(log["taken_out"]) - {r["seq"] for r in outs})]
     counts["taken_out_changes"] = len(outs)
-    counts["out_of_view"] = con.execute("SELECT count(*) FROM taken_out_now").fetchone()[0]
+    counts["out_of_view"] = con.execute("SELECT count(*) FROM taken_out t WHERE t.change = 'out of view' AND t.seq = "
+                                        "(SELECT max(seq) FROM taken_out WHERE item_id = t.item_id)").fetchone()[0]
+    counts["erased"] = con.execute("SELECT count(*) FROM taken_out WHERE change = 'erased'").fetchone()[0]
     draft_files = con.execute("SELECT * FROM draft_files ORDER BY draft_id, file_no").fetchall()
     gone_or_changed = []
     for r in draft_files:
@@ -180,6 +178,9 @@ def _kept_beside_the_record(con: sqlite3.Connection, files: bool):
             if sha != r["sha256"]:
                 gone_or_changed.append(f"{r['draft_id']} file {r['file_no']} ({'missing' if sha is None else 'changed'} at {on_disk(con, r['file_path'])})")
     counts["statements"] = len(statements)
+    erased = retired_ids(con)         # what Andy erased for good is gone on purpose: the take-out line says so (design B4.7)
+    if erased:
+        altered = [a for a in altered if not any(t in erased for t in re.findall(r"[A-Za-z0-9_.\-]+", a))]
     return altered, counts, draft_files, gone_or_changed
 
 
@@ -547,6 +548,17 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         n = kept["out_of_view"]
         say(f"  ✓ {n} {'thing' if n == 1 else 'things'} out of view on Andy's word, each kept whole, with {kept['taken_out_changes']} "
             f"{'change' if kept['taken_out_changes'] == 1 else 'changes'} (taking out and bringing back) as the log made them.")
+    reported["things_erased"] = kept["erased"]
+    from . import erase as _erase
+    erase_bad = _erase.problems(con, files)
+    reported["erase_problems"] = len(erase_bad)
+    if erase_bad:
+        blocking += len(erase_bad)
+        say(f"  ✗ Erasing for good: {'; '.join(erase_bad[:6])}.")
+    elif kept["erased"]:
+        n = kept["erased"]
+        say(f"  ✓ {n} {'thing' if n == 1 else 'things'} erased for good on Andy's word: each has its take-out row and its line in the log, nothing "
+            "of it is left in any table or in search, and the log's blanked lines are proved by their place in the chain.")
     reported["draft_files_missing_or_changed"] = len(gone_or_changed)
     if files and draft_files:
         if gone_or_changed:
@@ -677,7 +689,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
                f" · received not looked at {received} · open items {n_items} · working notes {n_notes}"
                f" · fronts {n_fronts} · evidence still to come {reported['evidence_still_to_come']} · drafts {reported['drafts']}"
-               + (f" · files checked {len(held)}" if files else " · files not checked"))
+               + (f" · files checked {len(held)}" if files else " · files not checked")
+               + (f" · taken out: {kept['out_of_view']} out of view, {kept['erased']} erased" if kept["erased"] else ""))
     last = con.execute("SELECT seq, at, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
     if last:
         reported["log_fingerprint"] = {"entry": last[0], "at": last[1], "hash": last[2]}

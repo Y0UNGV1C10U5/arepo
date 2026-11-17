@@ -106,8 +106,11 @@ def problems(con: sqlite3.Connection) -> dict:
         latest[(kind, oid)] = sha
         by_seq[seq].append([kind, oid, sha])
     vouched = {}
-    for seq, detail in con.execute("SELECT seq, detail_json FROM audit WHERE detail_json LIKE '%\"prints_sha256\"%'"):
-        d = json.loads(detail)
+    from .db import placeholder_of, retired_ids
+    from .erase import carried_map
+    carried = carried_map(con)
+    for seq, detail in con.execute("SELECT seq, detail_json FROM audit WHERE detail_json LIKE '%\"prints_sha256\"%' OR detail_json LIKE '{\"taken out\":%'"):
+        d = carried.get(seq, {}) if placeholder_of(detail) is not None else json.loads(detail)    # a blanked line still vouches
         if "prints_sha256" in d:
             vouched[seq] = (d.get("prints"), d["prints_sha256"])
     for seq in sorted(set(by_seq) | set(vouched)):
@@ -116,6 +119,7 @@ def problems(con: sqlite3.Connection) -> dict:
             out["prints"].append(f"{len(rows)} fingerprints claim log entry {seq}, which vouches for none")
         elif vouched[seq] != (len(rows), _sha(rows)):
             out["prints"].append(f"the fingerprints log entry {seq} vouches for ({vouched[seq][0]}) aren't the ones kept ({len(rows)})")
+    erased = retired_ids(con)
     for kind in KINDS:
         now_ = current(con, kind)
         for oid, sha in sorted(now_.items()):
@@ -124,5 +128,5 @@ def problems(con: sqlite3.Connection) -> dict:
                 out["unvouched"].append(f"{kind} {oid}")
             elif was != sha:
                 out["changed"].append(f"{kind} {oid}")
-        out["gone"] += [f"{k} {o}" for (k, o) in sorted(latest) if k == kind and o not in now_]
+        out["gone"] += [f"{k} {o}" for (k, o) in sorted(latest) if k == kind and o not in now_ and o not in erased]   # erased on Andy's word
     return out
