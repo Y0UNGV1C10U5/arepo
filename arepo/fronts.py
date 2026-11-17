@@ -16,6 +16,7 @@ import sqlite3
 
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, get_meta, next_id
+from .hidden import is_hidden, not_hidden
 from .labels import with_labels
 from .lanes import FRONT, clean
 
@@ -190,13 +191,14 @@ def _on_front(con, front_id: str) -> dict:
     """Everything hanging off a front now (what was taken off it is listed apart, by _taken_off)."""
     notes = with_labels(con, [dict(r) for r in con.execute(
         "SELECT n.note_id, n.kind, n.status, n.title, n.next_move, n.changed_at FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
-        "WHERE l.target_id = ? ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))], "note_id")
+        "WHERE l.target_id = ? AND " + not_hidden("n.note_id") + " ORDER BY n.kind, CAST(substr(n.note_id, 2) AS INTEGER)", (front_id,))], "note_id")
     evidence = with_labels(con, [dict(r) for r in con.execute(
         "SELECT e.item_id, e.state, e.title, e.settled_by FROM evidence_wanted e JOIN lane_links_now l ON l.from_id = e.item_id "
-        "WHERE l.target_id = ? ORDER BY e.place", (front_id,))], "item_id")
-    drafts = [dict(r) for r in con.execute("SELECT draft_id, kind, status, title FROM drafts WHERE front_id = ? ORDER BY draft_id", (front_id,))]
+        "WHERE l.target_id = ? AND " + not_hidden("e.item_id") + " ORDER BY e.place", (front_id,))], "item_id")
+    drafts = [dict(r) for r in con.execute("SELECT draft_id, kind, status, title FROM drafts WHERE front_id = ? AND " + not_hidden("draft_id")
+                                           + " ORDER BY draft_id", (front_id,))]
     from .notes import what_is
-    rests = [{"id": r[0], "is": what_is(con, r[0]) or "missing"}
+    rests = [{"id": r[0], "is": "(taken out of view)" if is_hidden(con, r[0]) else what_is(con, r[0]) or "missing"}
              for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ? ORDER BY added_at, target_id", (front_id,))]
     return {"notes": notes, "evidence_wanted": evidence, "drafts": drafts, "rests_on": rests}
 
@@ -216,11 +218,11 @@ def _taken_off(con, front_id: str) -> list:
     taken off (or moved to another front) is told by the version of the draft that did it."""
     from .notes import what_is
     out = [{"id": r["item_id"], "is": what_is(con, r["item_id"]) or "missing", "at": r["changed_at"], "by": r["changed_by"], "why": r["why"]}
-           for r in con.execute("SELECT * FROM front_changes c WHERE front_id = ? AND change = 'taken off' AND seq = "
+           for r in con.execute("SELECT * FROM front_changes c WHERE front_id = ? AND change = 'taken off' AND " + not_hidden("item_id") + " AND seq = "
                                 "(SELECT max(seq) FROM front_changes WHERE front_id = c.front_id AND item_id = c.item_id) ORDER BY seq",
                                 (front_id,))]
     for d in con.execute("SELECT draft_id, front_id FROM drafts WHERE (front_id IS NULL OR front_id != ?) AND draft_id IN "
-                         "(SELECT draft_id FROM draft_versions WHERE front_id = ?) ORDER BY draft_id", (front_id, front_id)):
+                         "(SELECT draft_id FROM draft_versions WHERE front_id = ?) AND " + not_hidden("draft_id") + " ORDER BY draft_id", (front_id, front_id)):
         v = con.execute("SELECT * FROM draft_versions WHERE draft_id = ? AND version > (SELECT max(version) FROM draft_versions "
                         "WHERE draft_id = ? AND front_id = ?) ORDER BY version LIMIT 1", (d[0], d[0], front_id)).fetchone()
         out.append({"id": d[0], "is": "draft", "at": v["changed_at"], "by": v["changed_by"], "why": v["why"],
@@ -300,7 +302,7 @@ def open_front(con: sqlite3.Connection, front_id: str, history: bool = False) ->
 
 def list_fronts(con: sqlite3.Connection) -> dict:
     top, fronts = [], []
-    for f in con.execute("SELECT * FROM fronts ORDER BY kind = 'front', place"):
+    for f in con.execute("SELECT * FROM fronts WHERE " + not_hidden("front_id") + " ORDER BY kind = 'front', place"):
         if f["kind"] == "top of lane":
             top.append({"front_id": f["front_id"], "title": f["title"], "version": f["version"], "changed_at": f["changed_at"]})
             continue
@@ -308,12 +310,12 @@ def list_fronts(con: sqlite3.Connection) -> dict:
         q = lambda sql: con.execute(sql, (fid,)).fetchone()[0]
         fronts.append({"front_id": fid, "title": f["title"], "state": f["state"], "aim": f["aim"], "version": f["version"],
                        "changed_at": f["changed_at"],
-                       "live_notes": q("SELECT count(*) FROM notes n JOIN note_links_now l ON l.note_id = n.note_id WHERE l.target_id = ? AND n.status IN ('open','working')"),
+                       "live_notes": q("SELECT count(*) FROM notes n JOIN note_links_now l ON l.note_id = n.note_id WHERE l.target_id = ? AND n.status IN ('open','working') AND " + not_hidden("n.note_id")),
                        "live_next_steps": q("SELECT count(*) FROM notes n JOIN note_links_now l ON l.note_id = n.note_id WHERE l.target_id = ? "
-                                            "AND n.kind = 'next step' AND n.status IN ('open','working')"),
+                                            "AND n.kind = 'next step' AND n.status IN ('open','working') AND " + not_hidden("n.note_id")),
                        "evidence_still_wanted": q("SELECT count(*) FROM evidence_wanted e JOIN lane_links_now l ON l.from_id = e.item_id "
-                                                  "WHERE l.target_id = ? AND e.state IN ('not held','asked for','not sorted')"),
-                       "drafts": q("SELECT count(*) FROM drafts WHERE front_id = ?")})
+                                                  "WHERE l.target_id = ? AND e.state IN ('not held','asked for','not sorted') AND " + not_hidden("e.item_id")),
+                       "drafts": q("SELECT count(*) FROM drafts WHERE front_id = ? AND " + not_hidden("draft_id"))})
     return {"top_of_lane": top, "fronts": fronts,
             "note": "The strategy lane. The top of the lane applies to every front. Open a front to read it and see what hangs off it."}
 
@@ -324,7 +326,7 @@ def fronts_now(con: sqlite3.Connection, include_closed: bool = False) -> dict:
     listed = list_fronts(con)
     counts = {f["front_id"]: f for f in listed["fronts"]}
     top, fronts, left_out = [], [], []
-    for f in con.execute("SELECT * FROM fronts ORDER BY kind = 'front', place"):
+    for f in con.execute("SELECT * FROM fronts WHERE " + not_hidden("front_id") + " ORDER BY kind = 'front', place"):
         row = {"front_id": f["front_id"], "title": f["title"], "version": f["version"], "changed_at": f["changed_at"],
                "position": f["position"]}
         if f["kind"] == "top of lane":

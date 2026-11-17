@@ -11,6 +11,7 @@ import sqlite3
 
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, next_id, now
+from .hidden import not_hidden
 
 RULING_STATUSES = ("in force", "superseded", "waiting on Andy")
 DECISION_STATUSES = ("open", "answered", "dropped")
@@ -139,8 +140,8 @@ def open_ruling(con: sqlite3.Connection, ruling_id: str, history: bool = False) 
 def list_rulings(con: sqlite3.Connection, status: str = None) -> dict:
     if status is not None and status not in RULING_STATUSES:
         raise ArepoError(f"A ruling's status is one of: {', '.join(RULING_STATUSES)}.")
-    rows = con.execute("SELECT ruling_id, title, status, ruled_on, superseded_by, changed_at FROM rulings"
-                       + (" WHERE status = ?" if status else "") + " ORDER BY CAST(substr(ruling_id, 3) AS INTEGER)",
+    rows = con.execute("SELECT ruling_id, title, status, ruled_on, superseded_by, changed_at FROM rulings WHERE " + not_hidden("ruling_id")
+                       + (" AND status = ?" if status else "") + " ORDER BY CAST(substr(ruling_id, 3) AS INTEGER)",
                        (status,) if status else ()).fetchall()
     items = [{**dict(r), "fronts": _fronts_of(con, r["ruling_id"])} for r in rows]
     counts = {s: sum(1 for r in items if r["status"] == s) for s in RULING_STATUSES}
@@ -244,8 +245,8 @@ def open_decision(con: sqlite3.Connection, decision_id: str, history: bool = Fal
 def list_decisions(con: sqlite3.Connection, status: str = "open") -> dict:
     if status not in DECISION_STATUSES + ("all",):
         raise ArepoError(f"Status is one of: {', '.join(DECISION_STATUSES)}, or all.")
-    rows = con.execute("SELECT decision_id, question, blocks, status, answer, asked_on, changed_at FROM decisions"
-                       + ("" if status == "all" else " WHERE status = ?") + " ORDER BY CAST(substr(decision_id, 2) AS INTEGER)",
+    rows = con.execute("SELECT decision_id, question, blocks, status, answer, asked_on, changed_at FROM decisions WHERE " + not_hidden("decision_id")
+                       + ("" if status == "all" else " AND status = ?") + " ORDER BY CAST(substr(decision_id, 2) AS INTEGER)",
                        () if status == "all" else (status,)).fetchall()
     items = [{**dict(r), "fronts": _fronts_of(con, r["decision_id"])} for r in rows]
     return {"count": len(items), "status": status, "items": items, "what_this_is": "Decisions waiting on Andy. " + NOT_A_FACT}
@@ -253,7 +254,7 @@ def list_decisions(con: sqlite3.Connection, status: str = "open") -> dict:
 
 def _fronts_of(con, row_id: str) -> list:
     return [r[0] for r in con.execute("SELECT l.target_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id "
-                                      "WHERE l.from_id = ? ORDER BY l.target_id", (row_id,))]
+                                      "WHERE l.from_id = ? AND " + not_hidden("l.target_id") + " ORDER BY l.target_id", (row_id,))]
 
 
 # ------------------------------------------------------------------------------------------------------- dependencies
@@ -347,7 +348,7 @@ def end_dependency(con: sqlite3.Connection, *, from_id: str, kind: str, on_id: s
 
 
 def dependencies(con: sqlite3.Connection, item_id: str = None) -> dict:
-    sql = "SELECT * FROM depends WHERE ended_at IS NULL"
+    sql = "SELECT * FROM depends WHERE ended_at IS NULL AND " + not_hidden("from_id") + " AND " + not_hidden("on_id")
     args = ()
     if item_id:
         sql += " AND (from_id = ? OR on_id = ?)"
@@ -358,7 +359,7 @@ def dependencies(con: sqlite3.Connection, item_id: str = None) -> dict:
 
 def _edges(con) -> dict:
     out = {}
-    for r in con.execute("SELECT from_id, kind, on_id FROM depends WHERE ended_at IS NULL"):
+    for r in con.execute("SELECT from_id, kind, on_id FROM depends WHERE ended_at IS NULL AND " + not_hidden("from_id") + " AND " + not_hidden("on_id")):
         out.setdefault(r["from_id"], []).append((r["kind"], r["on_id"]))
     return out
 
@@ -464,9 +465,9 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
     today = today_in(con, as_of)
     zones = case_zones(con)
     fronts = []
-    for f in con.execute("SELECT * FROM fronts WHERE kind = 'front' AND state IN ('active', 'paused') ORDER BY place"):
+    for f in con.execute("SELECT * FROM fronts WHERE kind = 'front' AND state IN ('active', 'paused') AND " + not_hidden("front_id") + " ORDER BY place"):
         fid = f["front_id"]
-        on = [r[0] for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ?", (fid,))]
+        on = [r[0] for r in con.execute("SELECT target_id FROM lane_links_now WHERE from_id = ? AND " + not_hidden("target_id"), (fid,))]
         clocks = []
         for cid in on:
             c = con.execute(f"SELECT * FROM clocks WHERE clock_id = ? AND {LIVE}", (cid,)).fetchone()
@@ -487,20 +488,20 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
         clocks.sort(key=lambda x: (x.pop("sort"), x["clock_id"]))
         steps = [dict(r) for r in con.execute(
             "SELECT n.note_id, n.title, n.next_move, n.status FROM notes n JOIN note_links_now l ON l.note_id = n.note_id "
-            "WHERE l.target_id = ? AND n.kind = 'next step' AND n.status IN ('open','working') ORDER BY n.note_id", (fid,))]
+            "WHERE l.target_id = ? AND n.kind = 'next step' AND n.status IN ('open','working') AND " + not_hidden("n.note_id") + " ORDER BY n.note_id", (fid,))]
         owed = [dict(r) for r in con.execute(
             "SELECT d.decision_id, d.question, d.blocks FROM decisions d JOIN lane_links_now l ON l.from_id = d.decision_id "
-            "WHERE l.target_id = ? AND d.status = 'open' ORDER BY d.decision_id", (fid,))]
+            "WHERE l.target_id = ? AND d.status = 'open' AND " + not_hidden("d.decision_id") + " ORDER BY d.decision_id", (fid,))]
         rulings = [dict(r) for r in con.execute(
             "SELECT r.ruling_id, r.title, r.status FROM rulings r JOIN lane_links_now l ON l.from_id = r.ruling_id "
-            "WHERE l.target_id = ? AND r.status != 'superseded' ORDER BY r.ruling_id", (fid,))]
-        papers = [dict(r) for r in con.execute("SELECT draft_id, title, kind, status FROM drafts WHERE front_id = ? ORDER BY draft_id", (fid,))]
+            "WHERE l.target_id = ? AND r.status != 'superseded' AND " + not_hidden("r.ruling_id") + " ORDER BY r.ruling_id", (fid,))]
+        papers = [dict(r) for r in con.execute("SELECT draft_id, title, kind, status FROM drafts WHERE front_id = ? AND " + not_hidden("draft_id") + " ORDER BY draft_id", (fid,))]
         contra = [dict(r) for r in con.execute(
             "SELECT d_id, title, side FROM contradictions WHERE status = 'open' AND d_id IN (%s) ORDER BY d_id"
             % ",".join("?" * len(on)), on)] if on else []
         waits = []
         for subject in [fid] + [c["clock_id"] for c in clocks] + [o["decision_id"] for o in owed]:
-            for r in con.execute("SELECT kind, on_id, why FROM depends WHERE from_id = ? AND ended_at IS NULL", (subject,)):
+            for r in con.execute("SELECT kind, on_id, why FROM depends WHERE from_id = ? AND ended_at IS NULL AND " + not_hidden("on_id"), (subject,)):
                 waits.append({"item": subject, "kind": r["kind"], "on": r["on_id"], "why": r["why"]})
         missing = [w for k, w in (("aim", "its aim"), ("win_if", "what would win it"), ("lose_if", "what would lose it")) if not f[k]]
         fronts.append({"front_id": fid, "title": f["title"], "state": f["state"], "aim": f["aim"] or "not written",
@@ -509,11 +510,11 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
                        "live_next_steps": steps, "waits_on": waits, "decisions_owed": owed, "rulings": rulings,
                        "papers": papers, "open_contradictions": contra,
                        **({"not_written_yet": missing} if missing else {})})
-    loose_q = [dict(r) for r in con.execute("SELECT decision_id, question, blocks FROM decisions WHERE status = 'open' AND decision_id NOT IN "
+    loose_q = [dict(r) for r in con.execute("SELECT decision_id, question, blocks FROM decisions WHERE status = 'open' AND " + not_hidden("decision_id") + " AND decision_id NOT IN "
                                             "(SELECT from_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id) ORDER BY decision_id")]
-    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, status FROM rulings WHERE status != 'superseded' AND ruling_id NOT IN "
+    loose_r = [dict(r) for r in con.execute("SELECT ruling_id, title, status FROM rulings WHERE status != 'superseded' AND " + not_hidden("ruling_id") + " AND ruling_id NOT IN "
                                             "(SELECT from_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id) ORDER BY ruling_id")]
-    unhung = [r[0] for r in con.execute(f"SELECT clock_id FROM clocks WHERE {LIVE} AND clock_id NOT IN "
+    unhung = [r[0] for r in con.execute(f"SELECT clock_id FROM clocks WHERE {LIVE} AND {not_hidden('clock_id')} AND clock_id NOT IN "
                                         "(SELECT target_id FROM lane_links_now l JOIN fronts f ON f.front_id = l.from_id) ORDER BY clock_id")]
     # Each ruling's own words, once: a ruling governing three fronts is listed on each by name, and its words are here
     # (the outside review's B8: the words are what an answer has to follow).

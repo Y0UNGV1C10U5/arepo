@@ -25,6 +25,7 @@ from . import waiting as _waiting
 from .review import review as _review
 from .check import run_check
 from .db import ArepoError, connect, get_meta
+from .hidden import not_hidden
 from .search import search as _search
 
 RULES = """You are connected to an Arepo case record, its workbench and the lanes beside it. Rules of engagement:
@@ -440,7 +441,7 @@ def build_server(db_path: str) -> MCPServer:
     def list_proposals(status: str = "pending", kind: Optional[str] = None, offset: int = 0) -> dict:
         def _l(con):
             return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
-                    for r in con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
+                    for r in con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) AND " + not_hidden("proposal_id") + " ORDER BY proposed_at",
                                          (status, kind, kind))]
         return _page(run(_l), offset, "list_proposals")
 

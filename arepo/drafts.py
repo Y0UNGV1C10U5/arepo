@@ -14,6 +14,7 @@ import sqlite3
 
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, next_id, now, sha256_file
+from .hidden import not_hidden, refuse_if_hidden
 from .lanes import DRAFT, clean
 
 KINDS = ("motion", "letter", "stipulation", "pleading", "discovery set", "proposed order", "brief", "other", "not sorted")
@@ -296,6 +297,7 @@ def add_draft_file(con: sqlite3.Connection, draft_id: str, *, file_path: str, wh
     status, kind, front or title in the same new version of the draft. On a paper marked sent, served or filed, or one
     being marked so, that records what Andy did, so it needs his yes (ticked); so does moving the draft to another front."""
     who, why = lanes.who_why(who, why, "recording the file")
+    refuse_if_hidden(con, draft_id)
     status = status.strip().lower() if status else None
     kind = kind.strip().lower() if kind else None
     _check(kind, status)
@@ -334,6 +336,7 @@ def update_draft(con: sqlite3.Connection, draft_id: str, *, who: str, why: str, 
     Marking it sent, served or filed, taking that off, or changing which file such a paper is about records what Andy did, so
     those need his yes (ticked); so does moving it to another front, which takes it off the one it's on."""
     who, why = lanes.who_why(who, why, "changing the draft")
+    refuse_if_hidden(con, draft_id)
     kind = kind.strip().lower() if kind else None
     status = status.strip().lower() if status else None
     _check(kind, status)
@@ -382,7 +385,7 @@ def open_draft(con: sqlite3.Connection, draft_id: str, history: bool = False) ->
 
 def list_drafts(con: sqlite3.Connection, status=None, front=None) -> dict:
     sql = ("SELECT d.draft_id, d.title, d.kind, d.status, d.front_id, d.current_file, d.changed_at, "
-           "(SELECT count(*) FROM draft_files f WHERE f.draft_id = d.draft_id) AS files FROM drafts d WHERE 1=1")
+           "(SELECT count(*) FROM draft_files f WHERE f.draft_id = d.draft_id) AS files FROM drafts d WHERE " + not_hidden("d.draft_id"))
     args = []
     if status:
         _check(None, status.strip().lower())
@@ -390,7 +393,7 @@ def list_drafts(con: sqlite3.Connection, status=None, front=None) -> dict:
     if front:
         sql += " AND d.front_id = ?"; args.append(front)
     rows = [dict(r) for r in con.execute(sql + " ORDER BY CAST(substr(d.draft_id, 3) AS INTEGER)", args)]
-    counts = {s: c for s, c in con.execute("SELECT status, count(*) FROM drafts GROUP BY status")}
+    counts = {s: c for s, c in con.execute("SELECT status, count(*) FROM drafts WHERE " + not_hidden("draft_id") + " GROUP BY status")}
     return {"counts": counts, "drafts": rows, "note": "Drafts and filings, each with every version kept. Open one to see its files and history."}
 
 

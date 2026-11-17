@@ -87,12 +87,13 @@ def _fts_query(q: str) -> str:
 def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
     """Return hits as dicts: kind, id, title, snippet, note. Never the full text. A query that is exactly an id (K6, D71,
     C108, FR3, RU2, Q4, F0112, N27) comes first, as an exact hit, whatever its kind."""
+    from .hidden import is_hidden
     from .notes import described, what_is
     exact = []
     q = (query or "").strip()
     if re.fullmatch(r"[A-Za-z]{1,4}\d[\w.\-]*", q):
         for cand in dict.fromkeys((q, q.upper())):
-            kind = what_is(con, cand)
+            kind = None if is_hidden(con, cand) else what_is(con, cand)
             if kind:
                 exact = [{"kind": kind, "id": cand, "title": f"{described(kind)} with this number", "snippet": "",
                           "note": "exact id: open it with open_by_number to read it"}]
@@ -110,7 +111,7 @@ def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
     args.append(max(1, min(int(limit), 100)))
     out = []
     for r in con.execute(sql, args):
-        if exact and r["object_id"] == exact[0]["id"]:
+        if exact and r["object_id"] == exact[0]["id"] or is_hidden(con, r["object_id"]):
             continue
         out.append({"kind": r["kind"], "id": r["object_id"], "title": r["title"], "snippet": r["snip"], "note": LABELS.get(r["kind"], NOT_A_READ)})
     return exact + out

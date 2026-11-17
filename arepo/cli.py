@@ -219,7 +219,8 @@ def cmd_open(a):
 
 def cmd_proposals(a):
     con = connect(a.db)
-    rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) ORDER BY proposed_at",
+    from .hidden import not_hidden
+    rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) AND " + not_hidden("proposal_id") + " ORDER BY proposed_at",
                        (a.status, a.kind, a.kind)).fetchall()
     if not rows:
         print(f"No {a.status} proposals" + (f" for a {a.kind}." if a.kind else "."))
