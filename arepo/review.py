@@ -170,7 +170,7 @@ def new_in_record(con, corpus: Corpus, limit: int = 10) -> dict:
                 matches.append({"watcher": w["id"], "watcher_is": w["what"], "watcher_title": w["title"], "new": it["id"], "new_is": it["what"],
                                 "new_title": it["title"], "score": round(share * 10, 2),
                                 "why": "shares the words " + ", ".join(shared[:5])})
-    matches.sort(key=lambda m: -m["score"])
+    matches.sort(key=lambda m: (-m["score"], m["watcher"], m["new"]))      # a tie is settled by the numbers, never by the order the rows came in
     return {"count": len(matches), "matches": matches[:limit]}
 
 
@@ -199,7 +199,7 @@ def bears_on_document(con, doc_id: str, limit: int = 10) -> dict:
         if len(shared) >= 3 and share >= 0.15:
             matches.append({"open_item": w["id"], "is": w["what"], "title": w["title"], "score": round(share * 10, 2),
                             "why": "shares the words " + ", ".join(shared[:5])})
-    matches.sort(key=lambda m: -m["score"])
+    matches.sort(key=lambda m: (-m["score"], m["open_item"]))
     return {"count": len(matches), "matches": matches[:limit],
             "what_this_is": "Open work this document may bear on, found by the code. Judge each one by opening the page; it's a pointer, not a finding."}
 
@@ -212,7 +212,7 @@ def duplicates(con, corpus: Corpus, limit: int = 10) -> dict:
     common = max(5, int(0.2 * corpus.n))
     vecs = []
     for nid, kind, title, toks in notes:
-        v = {t: corpus.idf(t) for t in toks if corpus.df.get(t, 0) <= common}
+        v = {t: corpus.idf(t) for t in sorted(toks) if corpus.df.get(t, 0) <= common}      # sorted: a set's order follows the hash seed
         norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
         vecs.append((nid, kind, title, v, norm))
     by_word = {}
@@ -235,7 +235,7 @@ def duplicates(con, corpus: Corpus, limit: int = 10) -> dict:
             shared = sorted((t for t in A[3] if t in B[3]), key=lambda t: (-corpus.idf(t), t))[:5]
             found.append({"notes": [A[0], B[0]], "kinds": [A[1], B[1]], "titles": [A[2], B[2]], "alike": round(cos, 2),
                           "shared_words": shared})
-    found.sort(key=lambda f: -f["alike"])
+    found.sort(key=lambda f: (-f["alike"], f["notes"]))
     return {"count": len(found), "pairs": found[:limit]}
 
 
