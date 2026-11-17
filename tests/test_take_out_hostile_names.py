@@ -161,3 +161,40 @@ def test_a3_confirm_does_not_list_or_confirm_a_hidden_document_held_by_name_only
     assert c.execute("SELECT held_how FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == "name, not yet confirmed"
 
 
+def _red_case(case):
+    con, db, folder = case
+    pdf = _pdf(os.path.join(folder, "Inbox", f"{NAME} check.pdf"), "A made-up document")
+    _old(pdf)
+    doc = arrive(con, "Inbox/" + os.path.basename(pdf), who="Hermes")["in_tray"][0]["doc_id"]
+    return con, db, folder, pdf, doc
+
+
+def test_a_clean_record_check_prints_no_hidden_file_name_and_still_counts_what_is_out_of_view(case):
+    con, db, folder, pdf, doc = _red_case(case)
+    _hide(con, doc)
+    text, blocking, summ = run_check(connect(db))
+    assert blocking == 0 and NAME not in (text + json.dumps(summ, default=str)).lower(), text
+    rc, out = cli(db, "check")
+    assert NAME not in out.lower() and "out of view" in out.lower()
+
+
+def test_a_red_record_check_names_the_hidden_documents_file_and_number_where_the_problem_is(case):
+    """What a red check prints (documented, not fixed): when a hidden document's file is gone or changed, the check line names the
+    document's number AND its file name and place. By design (the check names the file that needs fixing)."""
+    con, db, folder, pdf, doc = _red_case(case)
+    _hide(con, doc)
+    open(pdf, "ab").write(b"changed after it arrived")
+    text, blocking, summ = run_check(connect(db))
+    assert blocking > 0
+    lines = [l for l in text.splitlines() if NAME in l.lower()]
+    assert lines and any(doc in l for l in lines), text
+    print("A RED CHECK PRINTS:", lines)
+
+
+@pytest.mark.xfail(strict=True, reason="a red check still prints a hidden document's file name; the reviewer says by design: decision for Andy")
+def test_ideal_a_red_record_check_would_name_a_hidden_document_by_number_only(case):
+    con, db, folder, pdf, doc = _red_case(case)
+    _hide(con, doc)
+    open(pdf, "ab").write(b"changed after it arrived")
+    text, blocking, summ = run_check(connect(db))
+    assert blocking > 0 and NAME not in text.lower()
