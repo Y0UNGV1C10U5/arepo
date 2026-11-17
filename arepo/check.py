@@ -415,7 +415,25 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                      + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []] if rel and sha]
         bad_orig = [f"{rel} ({'missing' if s is None else 'changed'})" for rel, sha in made
                     for s in [held_file_sha(os.path.join(root, *rel.split("/")))] if s != sha]
+        # every file the file-away entries put somewhere (the document and each companion: a recording's transcript text, an
+        # attachment kept beside an email) is at its newest place with its fingerprint; the ones checked above, and the held
+        # documents section 7 checks, aren't counted twice (the outside review of 17 November 2026, finding 5)
+        seen = {(os.path.join(root, *rel.split("/")), sha) for rel, sha in made}
+        seen |= {(r["held_at"], r["held_sha256"]) for r in held if r["held_sha256"]}
+        filed_with, filed_places = [], set()
+        for (start, sha), place in moves(con).items():
+            full = os.path.join(root, *place.split("/"))
+            if (place, sha) not in filed_places and (full, sha) not in seen:
+                filed_places.add((place, sha))
+                filed_with.append((place, sha))
+        bad_filed = [f"{place} ({'missing' if s is None else 'changed'})" for place, sha in filed_with
+                     for s in [held_file_sha(os.path.join(root, *place.split("/")))] if s != sha]
+        reported["filed_companions_missing_or_changed"] = len(bad_filed)
         reported["kept_pictures_and_originals_problems"] = len(bad_pics) + len(bad_orig)
+        if bad_filed:
+            blocking += len(bad_filed)
+            say(f"  ✗ {len(bad_filed)} of the {len(filed_with)} other files filing away put in Filed/ (a recording's transcript text, an attachment kept "
+                "beside an email) are missing or changed: " + ", ".join(bad_filed[:6]) + ".")
         if bad_pics or bad_orig:
             blocking += len(bad_pics) + len(bad_orig)
             if bad_pics:
@@ -426,6 +444,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         else:
             say(f"  ✓ All {len(pics)} page pictures looks were made from, and all {len(made)} originals and copies arrivals were made from, "
                 "are where the record says, and unchanged.")
+        if filed_with and not bad_filed:
+            say(f"  ✓ All {len(filed_with)} other files filing away put in Filed/ are where the log put them, and unchanged.")
 
     # 9. every intake finished: its files took their place
     stuck = [k[len("intake:"):] for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'intake:%'") if not json.loads(v).get("finished")]

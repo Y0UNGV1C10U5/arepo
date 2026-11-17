@@ -532,3 +532,62 @@ def test_a_file_moved_by_hand_is_found_by_its_fingerprint_and_only_reported(case
     assert row["missing"] is True and row["same_file_at"] == ["Filed/Other/moved by hand.pdf"]
     assert con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == held      # report only
     assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n
+
+
+# ------------------------------------------------------------- the record check covers every file filed with a document (R114)
+def _filed_recording(lanes_db, monkeypatch):
+    from arepo.filing import file_away
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    r = file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    return con, folder, doc
+
+
+def _damage(path, how):
+    if how == "deleted":
+        os.remove(path)
+    else:
+        with open(path, "ab") as f:
+            f.write(b" changed after filing")
+
+
+@pytest.mark.parametrize("how", ["deleted", "changed"])
+def test_the_check_goes_red_when_a_filed_transcript_text_is_deleted_or_changed(lanes_db, monkeypatch, how):
+    con, folder, _ = _filed_recording(lanes_db, monkeypatch)
+    assert run_check(con)[1] == 0
+    path = [p for p in _files_in(os.path.join(folder, "Filed")) if p.endswith(" transcript.txt")]
+    assert len(path) == 1
+    _damage(os.path.join(folder, "Filed", path[0]), how)
+    text, blocking, summ = run_check(con)
+    assert blocking >= 1 and path[0].rsplit("/", 1)[-1] in text, text
+
+
+@needs_a_maker
+@pytest.mark.parametrize("how", ["deleted", "changed"])
+def test_the_check_goes_red_when_a_filed_skipped_attachment_is_deleted_or_changed(lanes_db, how):
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away
+    folder = os.path.dirname(lanes_db)
+    _email(folder)
+    con = connect(lanes_db)
+    mail, photo, notes = [d["doc_id"] for d in arrive(con, "Inbox/boiler.eml", who="Hermes", source="emailed by the manager")["in_tray"]]
+    _take_in(con, mail)
+    file_away(con, mail, kind="letters", title="Email about the boiler", date="2026-11-10", who="Hermes")
+    assert run_check(con)[1] == 0
+    path = [p for p in _files_in(os.path.join(folder, "Filed")) if p.endswith(" attachment letter.docx")]
+    assert len(path) == 1
+    _damage(os.path.join(folder, "Filed", path[0]), how)
+    text, blocking, summ = run_check(con)
+    assert blocking >= 1 and path[0].rsplit("/", 1)[-1] in text, text
+
+
+def test_a_refiled_documents_companions_are_checked_at_their_newest_place_only(lanes_db, monkeypatch):
+    from arepo.filing import file_away
+    con, folder, doc = _filed_recording(lanes_db, monkeypatch)
+    file_away(con, doc, kind="letters", title="Call with the landlord", date="2026-11-02", who="Hermes")
+    text, blocking, summ = run_check(con)
+    assert blocking == 0, text
+    path = [p for p in _files_in(os.path.join(folder, "Filed")) if p.endswith(" transcript.txt")]
+    os.remove(os.path.join(folder, "Filed", path[0]))
+    text, blocking, summ = run_check(con)
+    assert blocking == 1 and summ["filed_companions_missing_or_changed"] == 1, text
