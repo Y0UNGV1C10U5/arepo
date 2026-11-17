@@ -821,14 +821,15 @@ def finish(con, doc_id: str, *, who: str, kind: str = None, title: str = None, d
     if not (kind or title):
         not_filed = "No kind and title were given, so it stays in the Inbox: file it with file_away."
     else:
-        from .filing import file_away
+        from .filing import FilingStuck, file_away
         try:
             filed = file_away(con, d["doc_id"], kind=kind, title=title, date=date, who=who)
         except Exception as e:          # intake is complete whatever happens here; the filing waits
             if con.in_transaction:
                 con.rollback()
             why = str(e) if isinstance(e, ArepoError) else f"Filing it failed ({type(e).__name__}: {e})."
-            not_filed = f"{why} It stays in the Inbox: file it with file_away once that's sorted."
+            not_filed = (f"{why} Sort those files out by hand first; it can then be filed with file_away." if isinstance(e, FilingStuck)
+                         else f"{why} It stays in the Inbox: file it with file_away once that's sorted.")
     filing = f"FILED: {filed['from']} → {filed['to']}" if filed else f"NOT FILED: {not_filed}"
     return {"doc_id": d["doc_id"], "lines": lines, "filing": filing, "stamps": stamps, "bears_on": bears, "filed": filed,
             "not_filed": not_filed,

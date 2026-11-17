@@ -139,8 +139,17 @@ def _rename_noreplace(src: str, dest: str) -> None:
         raise
 
 
+class FilingStuck(ArepoError):
+    """A move went wrong and some files could not be put back: .stuck lists each as 'where it is (was where it came from)'."""
+
+    def __init__(self, message: str, stuck: list):
+        super().__init__(message)
+        self.stuck = list(stuck)
+
+
 def _move(src: str, dest: str, sha: str) -> None:
-    """Move one file, never over anything, and check it is the same file at its new place."""
+    """Move one file, never over anything, and check it is the same file at its new place. If its fingerprint can't be read
+    there, or differs, it goes back (never over anything) before this says so."""
     taken = f"There's already a file at {dest}; nothing is ever written over. Nothing was moved."
     if os.path.lexists(dest):
         raise ArepoError(taken)
@@ -150,26 +159,31 @@ def _move(src: str, dest: str, sha: str) -> None:
         raise ArepoError(taken) from None
     except OSError as e:
         raise ArepoError(f"{os.path.basename(src)} couldn't be moved ({e.strerror or e}). Nothing was moved.") from None
-    if sha256_file(dest) != sha:
+    try:
+        problem = None if sha256_file(dest) == sha else "didn't arrive whole at its new place (its fingerprint differs)"
+    except OSError as e:
+        problem = f"couldn't be read at its new place ({e.strerror or e})"
+    if problem:
         try:
             _rename_noreplace(dest, src)
         except OSError:
-            raise ArepoError(f"{os.path.basename(src)} didn't arrive whole at its new place (its fingerprint differs), and it couldn't be "
-                             f"put back: it is at {dest} (was {src}). Check the disk, and move it back by hand.") from None
-        raise ArepoError(f"{os.path.basename(src)} didn't arrive whole at its new place (its fingerprint differs), so it was "
-                         "put back. Check the disk. Nothing was moved.")
+            raise FilingStuck(f"{os.path.basename(src)} {problem}, and it couldn't be put back: it is at {dest} (was {src}). "
+                              "Check the disk, and move it back by hand.", [f"{dest} (was {src})"]) from None
+        raise ArepoError(f"{os.path.basename(src)} {problem}, so it was put back. Check the disk. Nothing was moved.")
 
 
-def _put_back(moved: list) -> None:
-    stuck = []
+def _put_back(moved: list, also: list = ()) -> None:
+    """Put each moved file back (never over anything). Raises FilingStuck naming each that couldn't go (and those in 'also',
+    already known to be stuck); nothing if all went back."""
+    stuck = list(also)
     for src, dest in reversed(moved):
         try:
             _rename_noreplace(dest, src)          # refuses if anything is at the old place
         except OSError:
             stuck.append(f"{dest} (was {src})")
     if stuck:
-        raise ArepoError("The record couldn't be written, and these files couldn't be put back where they were: "
-                         + "; ".join(stuck) + ". The record still says their old places: move them back by hand.")
+        raise FilingStuck("The filing failed (the record is unchanged), and these files couldn't be put back where they were: "
+                          + "; ".join(stuck) + ". The record still says their old places: move them back by hand.", stuck)
 
 
 def moves(con) -> dict:
@@ -399,9 +413,9 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
                       "companions": [{"from": _rel(root, p), "to": _rel(root, to), "sha256": got} for p, to, got in plan]}
             vouch(con, [("document", doc_id)], who, "file-away", doc_id, detail)
             con.commit()
-        except BaseException:
+        except BaseException as e:
             con.rollback()
-            _put_back(moved)
+            _put_back(moved, e.stuck if isinstance(e, FilingStuck) else [])
             raise
     except Exception:
         if con.in_transaction:
