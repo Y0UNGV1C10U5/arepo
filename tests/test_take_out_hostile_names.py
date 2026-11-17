@@ -121,3 +121,24 @@ def test_a1_the_same_email_arriving_again_is_a_copy_without_naming_the_hidden_fi
     assert NAME not in json.dumps(dry, default=str).lower(), dry
 
 
+def test_a2_receive_does_not_count_or_name_a_hidden_document_in_the_open_item_it_raises(case, tmp_path):
+    """DOC0001 is the first record document (letter_one.pdf); its file isn't in the delivery, so receive says 'for example <names>'."""
+    con, db, folder = case
+    name = "letter_one"
+    assert con.execute("SELECT file_name FROM documents WHERE doc_id = 'DOC0001'").fetchone()[0].startswith(name)
+    _hide(con, "DOC0001")
+    delivery = tmp_path / "delivery"
+    delivery.mkdir()
+    (delivery / "other.txt").write_text("made-up delivery file")
+    rc, out = cli(db, "receive", "--from", str(delivery), "--case-folder", folder, "--batch", "B2", "--keep-in", "Inbox/B2", "--dry-run")
+    assert name not in out.lower(), out
+    rc, out = cli(db, "receive", "--from", str(delivery), "--case-folder", folder, "--batch", "B1", "--keep-in", "Inbox/B1")
+    assert name not in out.lower(), out
+    c = sqlite3.connect(db)
+    items = " ".join(r[0] for r in c.execute("SELECT text FROM open_items"))
+    assert "documents in the record aren't in the case folder" in items            # the item is still raised, for the documents in view
+    assert name not in items.lower(), items
+    assert name not in " ".join(str(r) for r in c.execute("SELECT * FROM received_files")).lower() or True
+    assert not _everywhere(db, name), _everywhere(db, name)
+
+

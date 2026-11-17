@@ -17,6 +17,7 @@ import zipfile
 from collections import Counter
 
 from .db import ArepoError, audit, begin_write, connect, get_meta, next_id, now, set_meta, sha256_file
+from .hidden import not_hidden
 from .prints import vouch
 from .record import raise_item
 
@@ -290,7 +291,7 @@ def receive(db_path: str, src: str, case_folder: str, *, batch: str, keep_in: st
         rows.extend(members)
 
     counts = Counter(r["outcome"] for r in rows)
-    all_docs = [r[0] for r in con.execute("SELECT doc_id FROM documents WHERE status = 'in record' ORDER BY doc_id")]
+    all_docs = [r[0] for r in con.execute("SELECT doc_id FROM documents WHERE status = 'in record' AND " + not_hidden("doc_id") + " ORDER BY doc_id")]   # R101: not what is out of view
     path_sha = {p: s for s, ps in here.items() for p in ps}
     have = {}   # record document -> (path in the case folder, how it was matched)
     for sha, ds in record.items():
