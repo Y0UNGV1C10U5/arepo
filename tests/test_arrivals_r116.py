@@ -659,3 +659,88 @@ def test_the_command_takes_a_hold_list_and_says_how_many_were_held_back(lanes_db
     assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--hold", hold]) == 0
     assert "Held back (listed as strong matches), left in the Inbox: 1." in capsys.readouterr().out.splitlines()
     assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--hold", hold + ".nope"]) != 0
+
+
+# ------------------------------------------------------------------------------- item 5: two safety points
+def test_a_different_file_saved_under_the_name_of_a_logged_copy_is_tried_not_passed_over(lanes_db):
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    folder = os.path.dirname(lanes_db)
+    con = connect(lanes_db)
+    _aged(_put_pdf(folder, "Inbox/served.pdf"))
+    arrive(con, "Inbox/served.pdf", who="Hermes")
+    for name in ("copy one.pdf", "copy two.pdf"):
+        _aged(_put_pdf(folder, f"Inbox/{name}"))
+    first = arrive_inbox(con, who="Hermes")["counts"]
+    assert (first["copies"], first["taken"], first["looked_at"]) == (2, 0, 2)
+    quiet = arrive_inbox(con, who="Hermes")["counts"]                                  # a real copy stays passed over
+    assert (quiet["looked_at"], quiet["taken"], quiet["copies"]) == (0, 0, 0)
+    _aged(_put_pdf(folder, "Inbox/copy two.pdf", b"%PDF-1.4 made up, quite a different file"))      # another file, under a copy's name
+    again = arrive_inbox(con, who="Hermes")["counts"]
+    assert (again["looked_at"], again["taken"], again["documents"], again["copies"]) == (1, 1, 1, 0)
+    assert con.execute("SELECT count(*) FROM documents WHERE file_name = 'copy two.pdf'").fetchone()[0] == 1
+    assert arrive_inbox(con, who="Hermes")["counts"]["looked_at"] == 0 and run_check(con)[1] == 0
+
+
+def _two_files(folder):
+    for n in ("a", "b", "c"):
+        _aged(_put_pdf(folder, f"Inbox/{n}.pdf", f"%PDF-1.4 made up {n}".encode()))
+
+
+def test_a_locked_record_is_retried_and_not_counted_as_the_files_failure(lanes_db, monkeypatch):
+    import sqlite3
+    from arepo.arrivals import arrive_inbox
+    folder = os.path.dirname(lanes_db)
+    _two_files(folder)
+    monkeypatch.setattr(arrivals, "LOCK_WAIT", 0)
+    real, calls = arrivals.arrive, []
+
+    def sometimes_locked(con, rel, **k):
+        calls.append(rel)
+        if rel == "Inbox/b.pdf" and calls.count(rel) <= 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real(con, rel, **k)
+    monkeypatch.setattr(arrivals, "arrive", sometimes_locked)
+    res = arrive_inbox(connect(lanes_db), who="Hermes")
+    c = res["counts"]
+    assert (c["taken"], c["failed"], c["stopped_early"]) == (3, 0, False) and calls.count("Inbox/b.pdf") == 3
+    assert not os.path.exists(lanes_db + ".arrive-inbox-failed.json")
+
+
+@pytest.mark.parametrize("words", ["database is locked", "database table is busy", "The Database Is LOCKED"])
+def test_a_record_that_stays_locked_stops_the_run_at_once_and_says_why(lanes_db, monkeypatch, words):
+    import sqlite3
+    from arepo.arrivals import arrive_inbox
+    folder = os.path.dirname(lanes_db)
+    _two_files(folder)
+    monkeypatch.setattr(arrivals, "LOCK_WAIT", 0)
+    calls = []
+
+    def always_locked(con, rel, **k):
+        calls.append(rel)
+        raise sqlite3.OperationalError(words)
+    monkeypatch.setattr(arrivals, "arrive", always_locked)
+    con = connect(lanes_db)
+    res = arrive_inbox(con, who="Hermes")
+    c = res["counts"]
+    assert res["stopped_early"] is True and c["stopped_early"] is True and (c["failed"], c["taken"], c["not_tried"]) == (0, 0, 3)
+    assert calls == ["Inbox/a.pdf"] * 4                                  # the first try and 3 more, on that one file only
+    assert "another program is writing to the record" in res["message"] and "no Hillside chat is working" in res["message"]
+    assert not con.in_transaction and not os.path.exists(lanes_db + ".arrive-inbox-failed.json")      # no file is remembered as having failed
+    assert not os.path.exists(lanes_db + ".arrive-inbox.lock")
+    rows = _report_rows(folder, res["report"])
+    assert {r["outcome"] for r in rows.values()} == {"not tried"} and "locked" in rows["Inbox/a.pdf"]["reason"]
+
+
+def test_another_database_error_is_still_that_files_failure(lanes_db, monkeypatch):
+    import sqlite3
+    from arepo.arrivals import arrive_inbox
+    folder = os.path.dirname(lanes_db)
+    _two_files(folder)
+    monkeypatch.setattr(arrivals, "LOCK_WAIT", 0)
+
+    def broken(con, rel, **k):
+        raise sqlite3.OperationalError("no such table: nothing")
+    monkeypatch.setattr(arrivals, "arrive", broken)
+    c = arrive_inbox(connect(lanes_db), who="Hermes")["counts"]
+    assert c["failed"] == 3 and c["stopped_early"] is True
