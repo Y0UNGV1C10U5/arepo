@@ -585,3 +585,77 @@ def test_the_command_prints_the_flagged_count_and_the_attachments_kept_beside(la
     out = capsys.readouterr().out.splitlines()
     assert "Flagged (taken, but the same Message-ID as an earlier arrival with other content): 1." in out
     assert any(l.startswith("Attachments kept beside their email: ") and "forwarded email 1" in l and "office file 1" in l for l in out)
+
+
+# ------------------------------------------------------------------------------- item 4: hold back listed files
+def _hold_file(folder, rows, name="match.csv", header=("file", "grade", "candidate documents")):
+    import csv
+    p = Path(folder).parent / name
+    with open(p, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    return str(p)
+
+
+def test_files_the_hold_list_grades_strong_are_not_tried_and_the_rest_are(lanes_db, stand_in, tmp_path):
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    hold = _hold_file(folder, [["Inbox/b1.eml", "strong", "DOC0001"], ["Inbox/text.eml", "weak", "DOC0002"], ["Inbox/plain.pdf", "", ""],
+                               ["Inbox/not there.eml", "strong", "DOC0003"]])
+    con = connect(lanes_db)
+    res = arrive_inbox(con, who="Hermes", hold=hold)
+    c = res["counts"]
+    assert c["held_back"] == 1 and c["taken"] == 7 and c["flagged"] == 0          # b1 held back, so b2 is no longer the odd one out
+    rows = _report_rows(folder, res["report"])
+    assert rows["Inbox/b1.eml"]["outcome"] == "held back" and rows["Inbox/b1.eml"]["document ids"] == ""
+    assert rows["Inbox/b1.eml"]["reason"] == ("may already be in the record in another form (see the match report); "
+                                              "left in the Inbox for Andy to settle")
+    assert rows["Inbox/text.eml"]["outcome"] == "taken" and "match grade: weak" in rows["Inbox/text.eml"]["reason"]
+    assert rows["Inbox/plain.pdf"]["outcome"] == "taken" and "match grade" not in rows["Inbox/plain.pdf"]["reason"]
+    assert os.path.isfile(os.path.join(folder, "Inbox", "b1.eml")) and "b1" not in " ".join(os.listdir(os.path.join(folder, "Inbox", f"{arrivals.now()[:10]} arrivals")))
+    assert "1 held back" in res["message"] and "b1" not in res["message"] and run_check(con)[1] == 0
+    again = arrive_inbox(con, who="Hermes", hold=hold)["counts"]                     # still held on the next run, never tried
+    assert again["held_back"] == 1 and again["taken"] == 0
+
+
+def test_the_dry_run_honours_the_hold_list(lanes_db, stand_in, tmp_path):
+    from arepo.arrivals import arrive_inbox
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    hold = _hold_file(folder, [["Inbox/b1.eml", "strong", ""], ["Inbox/office.eml", "possible", ""]])
+    con = connect(lanes_db)
+    dry = arrive_inbox(con, who="Hermes", dry_run=True, hold=hold)
+    real = arrive_inbox(con, who="Hermes", hold=hold)["counts"]
+    for key in ("held_back", "taken", "documents", "copies", "flagged", "kept_beside"):
+        assert dry["counts"][key] == real[key], key
+    rows = {r["file"]: r for r in dry["rows"]}
+    assert dry["counts"]["held_back"] == 1 and rows["Inbox/b1.eml"]["outcome"] == "held back"
+    assert "match grade: possible" in rows["Inbox/office.eml"]["reason"]
+
+
+@pytest.mark.parametrize("what", ["missing", "no_file_column", "no_grade_column", "empty"])
+def test_a_hold_list_that_cannot_be_used_stops_the_run_before_anything_is_done(lanes_db, stand_in, tmp_path, what):
+    from arepo.arrivals import arrive_inbox
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    hold = {"missing": str(Path(folder).parent / "no such list.csv"),
+            "no_file_column": _hold_file(folder, [["strong", "x"]], header=("grade", "candidate documents")),
+            "no_grade_column": _hold_file(folder, [["Inbox/b1.eml", "x"]], header=("file", "candidate documents")),
+            "empty": _hold_file(folder, [], header=())}[what]
+    con = connect(lanes_db)
+    before, docs = _tree(folder), con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    with pytest.raises(ArepoError, match="hold list.*Nothing was done"):
+        arrive_inbox(con, who="Hermes", hold=hold)
+    assert _tree(folder) == before and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+    assert not os.path.exists(lanes_db + ".arrive-inbox.lock")
+
+
+def test_the_command_takes_a_hold_list_and_says_how_many_were_held_back(lanes_db, stand_in, tmp_path, capsys):
+    from arepo import cli
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    hold = _hold_file(folder, [["Inbox/b1.eml", "strong", ""]])
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--dry-run", "--hold", hold]) == 0
+    assert "Held back (listed as strong matches): 1." in capsys.readouterr().out.splitlines()
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--hold", hold]) == 0
+    assert "Held back (listed as strong matches), left in the Inbox: 1." in capsys.readouterr().out.splitlines()
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--hold", hold + ".nope"]) != 0
