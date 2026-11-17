@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 
-from .db import ArepoError, audit, begin_write, now
+from .db import ArepoError, audit, begin_write, now, retired_ids
 from .prints import vouch
 
 IMPORTED_NOTE = "Carried over from the old record. Not yet re-ticked in Arepo, so treat it as provisional."
@@ -492,7 +492,8 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
     payload = json.loads(p["payload_json"])
     n = con.execute("SELECT count(*) FROM facts").fetchone()[0]
     fid = f"F{n + 1:04d}"
-    while con.execute("SELECT 1 FROM facts WHERE fact_id = ?", (fid,)).fetchone():
+    gone = retired_ids(con)         # a number that was erased for good is never given out again (R101)
+    while fid in gone or con.execute("SELECT 1 FROM facts WHERE fact_id = ?", (fid,)).fetchone():
         n += 1
         fid = f"F{n + 1:04d}"
     start, end, prec = parse_date(payload["date_text"])
