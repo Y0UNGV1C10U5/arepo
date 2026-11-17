@@ -1095,3 +1095,21 @@ def test_a_whole_folder_copied_onto_a_folder_already_in_the_case_folder_is_refus
     got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
     wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
     assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)
+
+
+def test_no_target_directory_and_backup_dont_hide_a_copy_over_case_files(world):
+    """Claude's second review of 17 November 2026, problem 9: with -T (--no-target-directory) the destination is where the
+    copy lands, so `cp -rT FOLDER CASE/Inbox/scans` writes into the folder already there; and `ln -b` (--backup) replaces
+    a case file without -f, moving the old one aside."""
+    ask, case = world["ask"], world["case"]
+    (case / "Inbox" / "scans").mkdir(parents=True, exist_ok=True)
+    (case / "Inbox" / "scans" / "page 1.pdf").write_bytes(b"%PDF the one already there")
+    (case / "Inbox" / "letter.pdf").write_bytes(b"%PDF the one already there")
+    block = [f'cp -rT /tmp/scans "{case}/Inbox/scans"', f'cp -r --no-target-directory /tmp/scans "{case}/Inbox/scans"',
+             f'cp -aT /tmp/scans "{case}/Inbox/scans"', f'cp -T /tmp/letter.pdf "{case}/Inbox/letter.pdf"',
+             f'ln -sb /tmp/x "{case}/Inbox/letter.pdf"', f'ln -s --backup /tmp/x "{case}/Inbox/letter.pdf"',
+             f'ln -s --backup=numbered /tmp/x "{case}/Inbox/letter.pdf"']
+    go = [f'cp -rT /tmp/scans "{case}/Inbox/scans new"', f'cp -T /tmp/new.pdf "{case}/Inbox/new.pdf"']
+    got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
+    wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
+    assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)

@@ -542,10 +542,13 @@ class Shell:
             if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
                 self._destroy(files, "rsync")
             sources, dest = (files, t) if t else (files[:-1], files[-1] if len(files) > 1 else None)
-            if dest and (prog != "ln" or "f" in letters or "--force" in longs):
+            # ln replaces what is at the link's name with -f, and with -b (--backup), which moves the old file aside first.
+            if dest and (prog != "ln" or letters & set("fb") or longs & {"--force", "--backup"}):
                 whole = ((prog == "cp" and (letters & set("rRa") or longs & {"--recursive", "--archive"})) or
                          (prog == "rsync" and (letters & set("ra") or longs & {"--recursive", "--archive"})))
-                self._lands(dest, sources, prog, whole=bool(whole))
+                # -T (--no-target-directory): the destination itself is where it lands, never a name inside it
+                exact = prog != "rsync" and not t and ("T" in letters or "--no-target-directory" in longs)
+                self._lands(dest, sources, prog, whole=bool(whole), exact=exact)
         elif prog == "link":
             self._shortcut(prog, args)
         elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
@@ -684,16 +687,16 @@ class Shell:
         elif os.path.exists(p):
             self.blocks.append(_KEEP)
 
-    def _lands(self, dest: str, sources: list[str], how: str, whole: bool = False) -> None:
+    def _lands(self, dest: str, sources: list[str], how: str, whole: bool = False, exact: bool = False) -> None:
         """Files copied or moved to dest: into a case folder each keeps its own name, so each namesake there is judged.
         whole: a copy of whole folders (cp -r, rsync -a). One that lands on a folder already in the case folder, with files
         in it, would write over any namesake inside, which can't be seen from here: refused (Claude's review of
-        17 November 2026, problem 2)."""
+        17 November 2026, problem 2). exact: -T was given, so dest itself is where it lands (his second review, problem 9)."""
         d = self.path(dest)
         if d and os.path.isdir(d) and self.s.in_case(d):
             for src in sources:
                 name = os.path.basename(src.rstrip("/"))
-                onto_itself = name in ("", ".") or (how == "rsync" and src.endswith("/"))    # the folder's contents land in dest
+                onto_itself = exact or name in ("", ".") or (how == "rsync" and src.endswith("/"))    # the folder's contents land in dest
                 land = d if onto_itself else os.path.join(d, name)
                 if whole and os.path.isdir(land) and _holds_files(land):
                     self.blocks.append(_ONTO_FOLDER)
