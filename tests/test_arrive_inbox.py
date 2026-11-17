@@ -100,7 +100,7 @@ def test_a_mixed_inbox_goes_in_the_tray_in_one_go(lanes_db, tmp_path):
     waiting_before = len(tray(con)["waiting"])
     before = _snapshot(folder)
     t0 = time.perf_counter()
-    res = arrive_inbox(con, who="Hermes")
+    res = arrive_inbox(con, folders=True, who="Hermes")
     took = time.perf_counter() - t0
     print(f"\nARRIVE-INBOX: {took:.1f} s for 6 arrivals ({took / 6:.1f} s each)")
     c = res["counts"]
@@ -147,13 +147,16 @@ def before_names(before, prefix):
 def test_running_it_again_takes_nothing_new(lanes_db, tmp_path):
     folder = _mixed(lanes_db, tmp_path)
     con = connect(lanes_db)
-    arrive_inbox(con, who="Hermes")
+    arrive_inbox(con, folders=True, who="Hermes")
     docs = con.execute("SELECT count(*) FROM documents").fetchone()[0]
-    again = arrive_inbox(con, who="Hermes")
+    again = arrive_inbox(con, folders=True, who="Hermes")
     c = again["counts"]
     assert c["taken"] == 0 and c["documents"] == 0 and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
-    # the refused ones are refused again; the same email's copy is still the same file
-    assert c["office_file"] == 1 and c["recording"] == 1 and c["copies"] == 1 and c["failed"] == 0
+    # the refused ones are refused again. The same email's copy was written down as a copy by the first run (the arrival fixes,
+    # R116), so the Inbox listing no longer calls it a file the record doesn't know and this run doesn't look at it again.
+    assert c["office_file"] == 1 and c["recording"] == 1 and c["copies"] == 0 and c["failed"] == 0
+    from arepo.filing import inbox_left
+    assert inbox_left(con, look_for_missing=False)["counts"].get("copies") == 1
     assert run_check(con)[1] == 0
     assert len(os.listdir(os.path.join(folder, "Outputs"))) == 2             # a new report each time, never over the first
 
@@ -165,7 +168,7 @@ def test_a_dry_run_changes_nothing(lanes_db, tmp_path):
     before = _snapshot(folder)
     audit_before = con.execute("SELECT count(*) FROM audit").fetchone()[0]
     docs_before = con.execute("SELECT count(*) FROM documents").fetchone()[0]
-    res = arrive_inbox(con, who="Hermes", dry_run=True)
+    res = arrive_inbox(con, folders=True, who="Hermes", dry_run=True)
     c = res["counts"]
     assert c["looked_at"] == 11 and c["would_try"] == 7 and c["office_file"] == 1 and c["recording"] == 1
     assert c["left_alone"] == 1 and c["still_arriving"] == 1 and res["report"] is None and res["dry_run"] is True
@@ -178,13 +181,13 @@ def test_a_dry_run_changes_nothing(lanes_db, tmp_path):
 def test_limit_stops_after_that_many_and_the_rest_are_not_tried(lanes_db, tmp_path):
     folder = _mixed(lanes_db, tmp_path)
     con = connect(lanes_db)
-    res = arrive_inbox(con, who="Hermes", limit=2)
+    res = arrive_inbox(con, folders=True, who="Hermes", limit=2)
     c = res["counts"]
     # 9 files are tried in name order ("My sorted/thing.txt", then "a made-up letter.pdf"... are first); two are tried, seven wait
     assert c["taken"] + c["copies"] + c["office_file"] + c["recording"] == 2 and c["not_tried"] == 7 and c["stopped_early"] is False
     rows = _rows(folder, res["report"])
     assert sum(r["outcome"] == "not tried" for r in rows) == 7
-    more = arrive_inbox(con, who="Hermes")                                  # carrying on later finishes the job
+    more = arrive_inbox(con, folders=True, who="Hermes")                                  # carrying on later finishes the job
     assert more["counts"]["not_tried"] == 0 and run_check(con)[1] == 0
     assert more["counts"]["taken"] + c["taken"] == 6
 
@@ -200,7 +203,7 @@ def test_one_unexpected_failure_does_not_stop_the_rest_and_three_do(lanes_db, tm
             raise RuntimeError("the PDF program fell over")
         return real(markup, name)
     monkeypatch.setattr(arrivals, "page_to_pdf", boom)
-    res = arrive_inbox(con, who="Hermes")
+    res = arrive_inbox(con, folders=True, who="Hermes")
     c = res["counts"]
     assert c["failed"] == 1 and c["taken"] == 5 and c["stopped_early"] is False and c["not_tried"] == 0
     rows = {r["file"]: r for r in _rows(folder, res["report"])}
@@ -210,7 +213,7 @@ def test_one_unexpected_failure_does_not_stop_the_rest_and_three_do(lanes_db, tm
     for i in range(5):
         _put(folder, f"Inbox/z{i}.txt", f"made-up words number {i}")
     monkeypatch.setattr(arrivals, "page_to_pdf", lambda markup, name: (_ for _ in ()).throw(RuntimeError("fell over")))
-    res = arrive_inbox(con, who="Hermes")
+    res = arrive_inbox(con, folders=True, who="Hermes")
     c = res["counts"]
     assert c["failed"] == 3 and c["stopped_early"] is True and c["not_tried"] == 2 and c["failed_before"] == 1 and res["report"]
     assert _rows(folder, res["report"])[-1]["outcome"] == "not tried"
@@ -404,3 +407,30 @@ def _mail_with(data, filename, maintype, subtype):
     m.add_attachment(data, maintype=maintype, subtype=subtype, **({"filename": filename} if maintype != "message" else {}),
                      **({} if maintype != "message" else {}))
     return bytes(m)
+
+
+
+# ------------------------------------------------------- folders inside the Inbox are left alone unless asked for (Hermes)
+@needs_a_maker
+def test_files_in_a_folder_inside_the_inbox_are_left_alone_unless_folders_is_asked_for(lanes_db, tmp_path, capsys):
+    """Andy, 17 November 2026 (card fjq0qr): the one-go step leaves the folders in the Inbox alone. Whether the record knows a
+    folder as a delivery or not, a file inside any folder in the Inbox isn't taken; only files loose at the top are."""
+    from arepo import cli
+    folder = _mixed(lanes_db, tmp_path)
+    _put(folder, "Inbox/MADE-UP BACKUP/deeper/old mail.eml", _mail("An old made-up email"))
+    con = connect(lanes_db)
+    dry = arrive_inbox(con, who="Hermes", dry_run=True)["counts"]
+    assert (dry["in_a_folder"], dry["folders_left_alone"]) == (2, 2)
+    res = arrive_inbox(con, who="Hermes")
+    c = res["counts"]
+    assert (c["in_a_folder"], c["folders_left_alone"], c["taken"], c["adds_up"]) == (2, 2, 5, True)
+    assert "2 files in 2 folders inside the Inbox left alone" in res["message"] and "My sorted" not in res["message"]
+    by = {r["file"]: r for r in _rows(folder, res["report"])}
+    for rel in ("Inbox/My sorted/thing.txt", "Inbox/MADE-UP BACKUP/deeper/old mail.eml"):
+        assert by[rel]["outcome"] == "left alone" and "folder inside the Inbox" in by[rel]["reason"] and "--folders" in by[rel]["reason"]
+        assert os.path.isfile(os.path.join(folder, *rel.split("/")))
+    assert not any("old mail" in w["file_name"] or "thing" in w["file_name"] for w in tray(con)["waiting"])
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--folders"]) == 0       # asked for: they go in
+    out = capsys.readouterr().out
+    assert "Taken: 2 arrivals" in out and "In folders inside the Inbox, left alone: 0" in out
+    assert run_check(connect(lanes_db))[1] == 0

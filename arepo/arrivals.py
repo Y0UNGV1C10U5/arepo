@@ -526,7 +526,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
     def keep(saved: str, a: dict, why: str):
         """An attachment saved beside the email that doesn't go in the tray: listed with its reason, and its fingerprint is logged."""
         not_taken.append({"file": os.path.basename(saved), "why": why})
-        kept_beside.append({"file": os.path.basename(saved), "sha256": a["sha256"]})
+        kept_beside.append({"file": os.path.basename(saved), "at": saved, "sha256": a["sha256"]})
 
     def tray(file_path: str, said: str):
         pending.append((file_path, said))      # into the tray at the end, all together (the outside review's C18)
@@ -562,7 +562,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                 try:
                     page = (web_page(a["data"], a["name"], a["sha256"]) if aext in WEB_EXT
                             else text_page(a["data"], a["name"], a["sha256"], "the attachment"))
-                    tray(save_pdf(page, os.path.splitext(saved)[0], a["name"], saved, a["sha256"]), asaid)
+                    tray(save_pdf(page, os.path.splitext(os.path.basename(saved))[0], a["name"], saved, a["sha256"]), asaid)
                 except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
                     keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}")
             else:
@@ -596,7 +596,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
             if same_id:
                 logged["same_message_id_as"] = same_id
         if kept_beside:                 # each attachment kept beside the email, with its fingerprint (a forwarded email's included)
-            logged["kept_beside"] = kept_beside
+            logged["kept_beside"] = [{**k, "at": rel(k["at"])} for k in kept_beside]     # 'at': where it is, so the check finds it
         if ext in SOUND_EXT and os.path.realpath(transcript).startswith(case_folder(con) + os.sep):
             logged["transcript"] = {"file": rel(transcript), "sha256": sha256_file(transcript)}   # kept with the recording (R109)
         audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None, logged)
@@ -697,13 +697,15 @@ def _failed_before(path: str) -> dict:
 
 
 def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_run: bool = False, report: bool = True,
-                 retry: bool = False, progress=None) -> dict:
+                 retry: bool = False, progress=None, folders: bool = False) -> dict:
     """Put every file waiting in the case folder's Inbox (the ones the record doesn't know) in the tray, one arrival at a time,
     with no AI. Each is its own arrival, exactly as 'arrive' does it. One that can't go in is noted with why and the rest go on;
     a copy of a file already in the record is counted as a copy, not a refusal. An unexpected failure (or no PDF maker working)
     is rolled back, noted, remembered beside the record and not tried again unless retry=True; after 3 unexpected failures the
     run stops. Files in Arepo's own working folders ('<date> arrivals', '<date> intake') are never taken in again, and a file
-    changed in the last 2 minutes is left to finish arriving. Only one run at a time (a lock file beside the record). Works in
+    changed in the last 2 minutes is left to finish arriving. Only files loose at the top of the Inbox are taken: a file
+    inside any folder there is left alone and counted, whether or not the record knows the folder as a delivery, unless
+    folders=True (Andy, 17 November 2026: the folders in the Inbox are left alone). Only one run at a time (a lock file beside the record). Works in
     batches of 50, calling progress(line) after each. A stop (Ctrl-C or SIGTERM) finishes the report and lets go of the lock.
     The counts hold no file names; the full detail, one row per file, is a new csv in Outputs/ (not in a dry run, which changes
     nothing). Run it again and it takes only what is still waiting."""
@@ -729,7 +731,9 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
     try:
         files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
         counts = {"looked_at": len(files), "taken": 0, "documents": 0, "copies": 0, **{g: 0 for g in GROUPS}, "left_alone": 0,
-                  "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False}
+                  "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False,
+                  "in_a_folder": 0, "folders_left_alone": 0}
+        in_folders = set()
         if dry_run:
             counts["would_try"] = 0
         else:
@@ -759,6 +763,12 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
             if _in_working_folder(rel):
                 counts["left_alone"] += 1
                 return row(rel, "left alone", reason="in one of Arepo's own working folders; never taken in again by this step")
+            if not folders and rel.count("/") > 1:      # Inbox/<a folder>/...: not loose at the top
+                counts["in_a_folder"] += 1
+                in_folders.add(rel.split("/")[1])
+                counts["folders_left_alone"] = len(in_folders)
+                return row(rel, "left alone", reason="in a folder inside the Inbox; this step takes only files loose at the top of "
+                                                     "the Inbox (use --folders to take these too)")
             if st and 0 <= state["clock"] - st.st_mtime <= STILL_ARRIVING:
                 counts["still_arriving"] += 1
                 return row(rel, "still arriving", reason="changed in the last 2 minutes; run it again later")
@@ -864,12 +874,14 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
     if dry_run:
         msg = (f"Dry run, nothing changed: {counts['looked_at']} files in the Inbox the record doesn't know. Would try {counts['would_try']}; "
                f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
-               f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['still_arriving']} still arriving; "
+               f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['in_a_folder']} files in "
+               f"{counts['folders_left_alone']} folders inside the Inbox left alone; {counts['still_arriving']} still arriving; "
                f"{counts['failed_before']} failed before and would not be retried.")
     else:
         msg = (f"Looked at {counts['looked_at']} files. {counts['taken']} arrivals put {counts['documents']} documents in the tray; "
                f"{counts['copies']} copies of files already in the record, {refused} refused, {counts['failed']} failed, {counts['failed_before']} failed "
-               f"before and not retried, {counts['left_alone']} left alone, {counts['still_arriving']} still arriving, {counts['not_tried']} not tried."
+               f"before and not retried, {counts['left_alone']} left alone, {counts['in_a_folder']} files in {counts['folders_left_alone']} folders "
+               f"inside the Inbox left alone, {counts['still_arriving']} still arriving, {counts['not_tried']} not tried."
                + (" Stopped early." if counts["stopped_early"] else "") + (f" {note}" if note else "")
                + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))

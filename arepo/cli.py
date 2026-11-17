@@ -590,7 +590,7 @@ def cmd_arrive(a):
 
 def cmd_arrive_inbox(a):
     from .arrivals import arrive_inbox
-    res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry,
+    res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
                        progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
     if a.dry_run:
@@ -601,6 +601,8 @@ def cmd_arrive_inbox(a):
     print(f"Copies of files already in the record: {c['copies']}.")
     print(f"Refused: office files {c['office_file']}, recordings without a transcript {c['recording']}, unknown kinds {c['unreadable_kind']}, "
           f"name used before {c['name_used']}, no PDF maker {c['no_maker']}, other {c['other']}.")
+    print(f"In folders inside the Inbox, left alone: {c['in_a_folder']} files in {c['folders_left_alone']} folders"
+          + (" (use --folders to take these too)." if c["in_a_folder"] else "."))
     print(f"Left alone (Arepo's working folders): {c['left_alone']}. Still arriving: {c['still_arriving']}. Failed: {c['failed']}. "
           f"Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.")
     print(f"Documents in the record: {c['documents_before']} before, {c['documents_after']} after; {c['documents']} put in the tray.")
@@ -722,11 +724,14 @@ def cmd_inbox_left(a):
                 print(f"         with it: {c}")
         elif r["what"] == "not in the record":
             print(f"   ---  {r['file']}  (the record doesn't know it)" + (f"; the same file as {r['same_file_as']}" if r.get("same_file_as") else ""))
+        elif r["what"] == "a copy of a file already in the record":
+            print(f"   ---  {r['file']}  (a copy of a file already in the record: {', '.join(r.get('copy_of') or []) or 'no document'})")
         else:
             print(f"   ---  {r['folder']}/  (delivery '{r['batch']}', {r['files']} files, left alone)")
     c = res["counts"]
     print(f"{c['documents']} documents ({c['taken_in_not_filed']} taken in, not filed), {c['not_in_the_record']} files the record "
-          f"doesn't know, {c['delivery_folders']} delivery folders. {res['note']}")
+          f"doesn't know, {c['delivery_folders']} delivery folders"
+          + (f", {c['copies']} copies of files already in the record" if c.get("copies") else "") + f". {res['note']}")
     return 0
 
 
@@ -1232,6 +1237,8 @@ def main(argv=None):
     s.add_argument("--limit", type=int, default=None, help="Try only this many files; run it again for the rest.")
     s.add_argument("--retry", action="store_true", help="Try again the files that failed on an earlier run (they are otherwise left until they change).")
     s.add_argument("--dry-run", action="store_true", help="Say what would be tried and what would be refused; change nothing.")
+    s.add_argument("--folders", action="store_true", help="also take files inside folders in the Inbox. Without it only files loose at "
+                   "the top of the Inbox are taken, and every folder there is left alone")
     s.set_defaults(fn=cmd_arrive_inbox)
 
     s = sub.add_parser("inbox-left", help="What's still in the case folder's Inbox, by record document, with the files the record doesn't know "

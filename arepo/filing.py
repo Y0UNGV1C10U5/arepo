@@ -451,8 +451,10 @@ def _companions(con, root: str, d) -> list:
                 add(m.get("file"), m.get("sha256"), "beside")
                 add(m.get("from_file"), m.get("from_sha256"), "beside")
         beside = posixpath.dirname(made[0]["file"]) if made else posixpath.dirname(a.get("original") or "")
+        kept = {k.get("file"): k for k in a.get("kept_beside") or []}      # newer arrivals log where each is, with its fingerprint
         for n in a.get("not_taken") or []:
-            add(posixpath.join(beside, n) if beside else n, None, "beside")
+            k = kept.get(n) or {}
+            add(k.get("at") or (posixpath.join(beside, n) if beside else n), k.get("sha256"), "beside")
     return [c for c in out if c[0].startswith(INBOX + "/")]
 
 

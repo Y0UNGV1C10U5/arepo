@@ -427,7 +427,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
             if not d.get("in_tray") and not d.get("made"):      # a copy of something already in the record put nothing in the tray: its file
                 continue                                        # may be moved or removed by the owner without the check going red (R116)
             made += [(now_at.get((rel, sha), rel), sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
-                     + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []] if rel and sha]
+                     + [(m.get("file"), m.get("sha256")) for m in d.get("made") or []]
+                     + [(k.get("at"), k.get("sha256")) for k in d.get("kept_beside") or []] if rel and sha]
         bad_orig = [f"{rel} ({'missing' if s is None else 'changed'})" for rel, sha in made
                     for s in [held_file_sha(os.path.join(root, *rel.split("/")))] if s != sha]
         # every file the file-away entries put somewhere (the document and each companion: a recording's transcript text, an

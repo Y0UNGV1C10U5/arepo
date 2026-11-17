@@ -336,3 +336,55 @@ def test_delivery_headers_and_line_endings_do_not_change_the_content_fingerprint
     crlf = base.replace(b"\n", b"\r\n")
     assert fingerprint(base) == fingerprint(other) == fingerprint(crlf)
     assert fingerprint(base) != fingerprint(base.replace(b"Hi", b"Ho"))
+
+
+# ------------------------------------------------------------------------- loose ends the helper named (Hermes, 17 November)
+def test_the_inbox_left_command_prints_a_copy_row(lanes_db, capsys):
+    from arepo import cli
+    folder = os.path.dirname(lanes_db)
+    _put_pdf(folder, "Inbox/served.pdf")
+    con = connect(lanes_db)
+    first = arrive(con, "Inbox/served.pdf", who="Hermes")["in_tray"][0]["doc_id"]
+    _put_pdf(folder, "Inbox/served again.pdf")
+    arrive(con, "Inbox/served again.pdf", who="Hermes")
+    con.close()
+    assert cli.main(["inbox-left", "--db", lanes_db]) == 0
+    out = capsys.readouterr().out
+    assert f"Inbox/served again.pdf  (a copy of a file already in the record: {first})" in out and "1 copies" in out
+
+
+def test_an_attachment_kept_beside_an_email_is_logged_with_where_it_is_checked_and_known(lanes_db, stand_in):
+    """A forwarded email or an office file saved beside its email: the log says where it is, the record check notices if it
+    is changed or gone, and the Inbox listing doesn't call it a file the record doesn't know."""
+    from arepo.check import run_check
+    from arepo.filing import inbox_left
+    folder = os.path.dirname(lanes_db)
+    inner = email.message.EmailMessage()
+    inner["Subject"], inner["From"], inner["To"] = "The inner made-up message", "a@example.com", "b@example.com"
+    inner.set_content("Inner words.")
+    _mail(folder, attachments=[lambda m: m.add_attachment(inner)])
+    con = connect(lanes_db)
+    res = arrive(con, "Inbox/msg.eml", who="Hermes")
+    (kept,) = [l for l in _logs(con) if l.get("kept_beside")][-1]["kept_beside"]
+    assert kept["at"].startswith("Inbox/") and kept["at"].endswith(kept["file"]) and len(kept["sha256"]) == 64
+    full = os.path.join(folder, *kept["at"].split("/"))
+    assert sha256_file(full) == kept["sha256"] and run_check(con)[1] == 0
+    left = inbox_left(con)
+    assert kept["at"] not in [r["file"] for r in left["items"] if r["what"] == "not in the record"]
+    doc = next(r for r in left["items"] if r.get("doc_id") == res["in_tray"][0]["doc_id"])
+    assert kept["at"] in doc.get("goes_with", [])
+    os.chmod(full, 0o644)
+    with open(full, "ab") as f:
+        f.write(b"changed")
+    text, blocking, _ = run_check(con)
+    assert blocking >= 1 and kept["at"] in text
+
+
+def test_an_attachment_made_into_a_pdf_gets_a_short_name_of_its_own(lanes_db, stand_in):
+    folder = os.path.dirname(lanes_db)
+    _mail(folder, attachments=[_text_att("notes.txt", "Made-up words in a text file.")])
+    con = connect(lanes_db)
+    arrive(con, "Inbox/msg.eml", who="Hermes")
+    made = [os.path.basename(m["file"]) for l in _logs(con) for m in l.get("made") or []]
+    assert any(n.endswith("notes.pdf") for n in made), made
+    assert not any("home" in n or "scratch" in n or len(n) > 80 for n in made), made
