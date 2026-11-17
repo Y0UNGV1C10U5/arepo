@@ -63,6 +63,7 @@ TICKS = frozenset({
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit",
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
+    "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",

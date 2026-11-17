@@ -1113,3 +1113,23 @@ def test_no_target_directory_and_backup_dont_hide_a_copy_over_case_files(world):
     got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
     wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
     assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)
+
+
+def test_taking_in_by_machine_is_andys_alone(world):
+    """R120: 'arepo intake-by-machine' takes in the whole tray with nobody looking at a page, on Andy's rule. It asks first in every
+    form (the dry run too: the guard has no cleaner way to tell it apart), and is refused when nobody would be asked."""
+    ask, case = world["ask"], world["case"]
+    for cmd in (f'arepo intake-by-machine --db "{case}/CASE.db"',
+                f'arepo intake-by-machine --db "{case}/CASE.db" --who "Arepo by machine" --limit 5',
+                f'arepo intake-by-machine --db "{case}/CASE.db" --dry-run',
+                f'/home/x/APPS/arepo/.venv/bin/arepo intake-by-machine --db "{case}/CASE.db"',
+                f'python3 -m arepo.cli intake-by-machine --db "{case}/CASE.db"',
+                "cd /tmp && sudo -u me arepo intake-by-machine",
+                "bash -c 'arepo intake-by-machine --dry-run'"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "case record" in a["message"] and "intake-by-machine" in a["message"] and a["rule_key"].startswith("record-guard-"), cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block", cmd
+    assert action(ask("terminal", {"command": "arepo intake-by-machine 'unclosed"}, env={"HERMES_YOLO_MODE": "1"})) == "block"   # read by its plain words
+    assert action(ask("terminal", {"command": "arepo tray"})) == "go"                 # the plain tray listing is still a read
+    assert action(ask("terminal", {"command": "arepo intake-by-machine --db /tmp/other.db"})) == "block"      # and only into the plug's record
