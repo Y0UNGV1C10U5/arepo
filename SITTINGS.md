@@ -884,3 +884,9 @@ in the main profile, under Claude's baton brief of that date)
   (`Outputs/2026-11-18_after-the-switch_v1.md`).
 - Lesson: the read-only record view was down all night because its start script read a folded settings value as one line
   (SETUP-LOG 450). Anything that reads the record's name from the settings joins folded lines.
+
+### Sitting 21, later: go-live v8 (18 November 2026, 7:05 to 9:50 am)
+- Live since 9:32 am: c5f8226 (take out of view and bring back, the guard reading inside wrapped commands, two intake-by-machine fixes), record format 10 in a new file beside the old one, rules SOUL v1.20. Forced past the quiet check on Andy's word.
+- Five tries. What stopped the first four, each before any restart: busy chats; two tables worded as SQLite words an added column (stage 1 v3); the review's shared-words list changing order run to run (stage 1 v4, one hash seed for both sides); a space Hermes leaves at the end of the folded settings line (go-live v8 v2). The made-up test records and settings had none of these: the real record has a history the fixtures lack.
+- Not done: the seed fix has no test of its own; 52 of the 182 older go-live tests fail since the merge (they build their record from the working copy, now format 10); erase is unreviewed.
+
