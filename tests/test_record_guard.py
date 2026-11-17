@@ -1059,3 +1059,39 @@ def test_a_copy_into_a_case_folder_named_with_target_directory_is_judged_however
     assert not wrong, f"{len(wrong)} of {len(answers)} let through:\n" + "\n".join(wrong)
     new = f'cp --target-directory="{case}/Inbox" /tmp/brand-new-name.pdf'       # a new name in the Inbox is still fine
     assert action(ask("terminal", {"command": new})) == "go"
+
+
+def test_force_and_bundled_options_dont_hide_a_copy_over_a_case_file(world):
+    """Claude's review of 17 November 2026, problem 1: -f was read as taking a value (true of rsync only), so `cp -f FILE
+    CASEFILE` lost its source and was never judged; `mv -f NEW Inbox/` was refused as if the Inbox were being moved; and
+    -t bundled after other letters (cp -vt FOLDER FILE) wasn't seen."""
+    ask, case = world["ask"], world["case"]
+    (case / "Inbox").mkdir(exist_ok=True)
+    (case / "Inbox" / "letter.pdf").write_bytes(b"%PDF the one already there")
+    block = [f'cp -f /tmp/letter.pdf "{case}/Inbox/letter.pdf"', f'cp -f /tmp/letter.pdf "{case}/Inbox/"',
+             f'cp -vt "{case}/Inbox" /tmp/letter.pdf', f'install -vt "{case}/Inbox" /tmp/letter.pdf',
+             f'ln -s -f /tmp/x "{case}/Inbox/letter.pdf"', f'ln --force -s /tmp/x "{case}/Inbox/letter.pdf"',
+             f'mv -f /tmp/letter.pdf "{case}/Inbox/"', f'mv -vf /tmp/letter.pdf "{case}/Inbox/letter.pdf"',
+             f'install -m 644 /tmp/letter.pdf "{case}/Inbox/letter.pdf"', f'cp -S .bak -f /tmp/letter.pdf "{case}/Inbox/"',
+             f'rsync -f "+ *" /tmp/letter.pdf "{case}/Inbox/letter.pdf"', f'rsync -e ssh /tmp/letter.pdf "{case}/Inbox/"']
+    go = [f'cp -f /tmp/new.pdf "{case}/Inbox/"', f'mv -f /tmp/new.pdf "{case}/Inbox/"', f'cp -at "{case}/Inbox" /tmp/new.pdf',
+          f'install -m 644 /tmp/new.pdf "{case}/Inbox/"', f'cp -v /tmp/new.pdf "{case}/Inbox/new.pdf"']
+    got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
+    wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
+    assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)
+
+
+def test_a_whole_folder_copied_onto_a_folder_already_in_the_case_folder_is_refused(world):
+    """Claude's review of 17 November 2026, problem 2: cp -r or rsync -a onto a folder that is already there writes over
+    any namesake inside it, and only the top name was judged."""
+    ask, case = world["ask"], world["case"]
+    (case / "Inbox" / "scans").mkdir(parents=True, exist_ok=True)
+    (case / "Inbox" / "scans" / "page 1.pdf").write_bytes(b"%PDF the one already there")
+    block = [f'cp -r /tmp/scans "{case}/Inbox/"', f'cp -a /tmp/scans "{case}/Inbox"', f'cp -R /tmp/scans/. "{case}/Inbox/scans/"',
+             f'cp --recursive -t "{case}/Inbox" /tmp/scans', f'rsync -a /tmp/scans/ "{case}/Inbox/scans/"',
+             f'rsync -r /tmp/scans "{case}/Inbox/"', f'rsync -av /tmp/scans/ "{case}/Inbox/"']
+    go = [f'cp -r /tmp/scans "{case}/Inbox/scans 2"', f'cp -r /tmp/other "{case}/Inbox/"', f'rsync -a /tmp/other "{case}/Inbox/"',
+          f'cp -a /tmp/new.pdf "{case}/Inbox/"', f'rsync -a /tmp/new.pdf "{case}/Inbox/scans/"']
+    got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
+    wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
+    assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)

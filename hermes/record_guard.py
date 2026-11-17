@@ -524,7 +524,7 @@ class Shell:
         if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
             self._destroy(args, prog)
         elif prog == "mv":
-            files, t = _operands(args), _into(args)
+            files, t, _, _ = _copy_parts("mv", args)
             if t:                                                # mv -t FOLDER files...: every file named is moved
                 self._destroy(files, "mv")
                 self._lands(t, files, "mv")
@@ -536,13 +536,16 @@ class Shell:
             self._shortcut(prog, args)
             # rsync's -t keeps times and takes no folder; for the others -t FOLDER, -tFOLDER, --target-directory FOLDER and
             # --target-directory=FOLDER all name where the files land (the outside review of 17 November 2026, finding 1).
-            files = _operands(args, plain=("-t",)) if prog == "rsync" else _operands(args)
+            # Each program's own options decide which words are files: -f takes a value for rsync only, and letters can be
+            # bundled (cp -vt FOLDER FILE). Claude's review of 17 November 2026, problem 1.
+            files, t, letters, longs = _copy_parts(prog, args)
             if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
                 self._destroy(files, "rsync")
-            t = None if prog == "rsync" else _into(args)
             sources, dest = (files, t) if t else (files[:-1], files[-1] if len(files) > 1 else None)
-            if dest and (prog != "ln" or any(a.startswith("-") and "f" in a for a in args if not a.startswith("--"))):
-                self._lands(dest, sources, prog)
+            if dest and (prog != "ln" or "f" in letters or "--force" in longs):
+                whole = ((prog == "cp" and (letters & set("rRa") or longs & {"--recursive", "--archive"})) or
+                         (prog == "rsync" and (letters & set("ra") or longs & {"--recursive", "--archive"})))
+                self._lands(dest, sources, prog, whole=bool(whole))
         elif prog == "link":
             self._shortcut(prog, args)
         elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
@@ -681,12 +684,21 @@ class Shell:
         elif os.path.exists(p):
             self.blocks.append(_KEEP)
 
-    def _lands(self, dest: str, sources: list[str], how: str) -> None:
-        """Files copied or moved to dest: into a case folder each keeps its own name, so each namesake there is judged."""
+    def _lands(self, dest: str, sources: list[str], how: str, whole: bool = False) -> None:
+        """Files copied or moved to dest: into a case folder each keeps its own name, so each namesake there is judged.
+        whole: a copy of whole folders (cp -r, rsync -a). One that lands on a folder already in the case folder, with files
+        in it, would write over any namesake inside, which can't be seen from here: refused (Claude's review of
+        17 November 2026, problem 2)."""
         d = self.path(dest)
         if d and os.path.isdir(d) and self.s.in_case(d):
             for src in sources:
-                self._overwrite(os.path.join(d, os.path.basename(src.rstrip("/"))), how)
+                name = os.path.basename(src.rstrip("/"))
+                onto_itself = name in ("", ".") or (how == "rsync" and src.endswith("/"))    # the folder's contents land in dest
+                land = d if onto_itself else os.path.join(d, name)
+                if whole and os.path.isdir(land) and _holds_files(land):
+                    self.blocks.append(_ONTO_FOLDER)
+                elif not onto_itself:
+                    self._overwrite(land, how)
         else:
             self._overwrite(dest, how)
 
@@ -751,6 +763,9 @@ _AREPO_DB_SET = ("Which database arepo opens is set by the profile (the box's AR
 
 _KEEP = ("Nothing in the case folder is deleted, moved or overwritten. Save your work as a new file "
          "(a new name, or a new version in the drafts lane) instead.")
+
+_ONTO_FOLDER = ("This copies a whole folder onto a folder that is already in the case folder, which would save over any file "
+                "of the same name inside it. Nothing in the case folder is overwritten: copy it into a new folder instead.")
 
 # Hermes's patch tool, in its other mode, names its files in the patch text (tools/patch_parser.py). Read a little more
 # loosely than Hermes reads them (any case, spaces before the stars), so nothing it would act on goes unjudged.
@@ -926,23 +941,62 @@ def _tar_extracts(args: list[str]) -> bool:
     return bool(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*", first)) or any(re.fullmatch(r"-[A-Za-z]*x[A-Za-z]*", a) for a in args)
 
 
-def _into(args: list[str]) -> str | None:
-    """The folder cp, mv, install or ln was told to put its files in, however the option is spelled."""
-    for i, a in enumerate(args):
-        if a == "--":
-            return None
-        if a in ("-t", "--target-directory"):
-            return args[i + 1] if i + 1 < len(args) else None
-        if a.startswith("--target-directory="):
-            return a.split("=", 1)[1]
-        if a.startswith("-t") and len(a) > 2:
-            return a[2:]
-    return None
+# Which options take a value, program by program: short letters, and long options whose value may be the next word.
+_COPY_TAKES = {
+    "cp": ("tS", {"--target-directory", "--suffix", "--sparse", "--no-preserve"}),
+    "mv": ("tS", {"--target-directory", "--suffix"}),
+    "ln": ("tS", {"--target-directory", "--suffix"}),
+    "install": ("tSmog", {"--target-directory", "--suffix", "--mode", "--owner", "--group", "--strip-program"}),
+    "rsync": ("efTBM", {"--rsh", "--filter", "--exclude", "--include", "--exclude-from", "--include-from", "--files-from",
+                        "--temp-dir", "--backup-dir", "--suffix", "--link-dest", "--compare-dest", "--copy-dest", "--log-file",
+                        "--partial-dir", "--max-size", "--min-size", "--bwlimit", "--chmod", "--chown", "--rsync-path",
+                        "--block-size", "--timeout", "--port", "--password-file", "--out-format", "--info", "--debug"}),
+}
 
 
-def _operands(args: list[str], plain: tuple = ()) -> list[str]:
+def _copy_parts(prog: str, args: list[str]) -> tuple[list[str], str | None, set, set]:
+    """What cp, mv, ln, install or rsync is told: (the files it names, the folder -t or --target-directory names (never
+    for rsync, whose -t keeps times), its short option letters, its long option names)."""
+    short, long_takes = _COPY_TAKES[prog]
+    ops, into, letters, longs = [], None, set(), set()
+    i, end = 0, False
+    while i < len(args):
+        a = args[i]
+        if end or not a.startswith("-") or a == "-":
+            ops.append(a)
+        elif a == "--":
+            end = True
+        elif a.startswith("--"):
+            name, eq, val = a.partition("=")
+            longs.add(name)
+            if name in long_takes and not eq:
+                val, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+            if name == "--target-directory" and prog != "rsync":
+                into = val
+        else:
+            for j, c in enumerate(a[1:], 1):
+                if c in short:                                  # takes a value: the rest of the word, or the next one
+                    val = a[j + 1:]
+                    if not val:
+                        val, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+                    if c == "t":
+                        into = val
+                    break
+                letters.add(c)
+        i += 1
+    return ops, into or None, letters, longs
+
+
+def _holds_files(folder: str) -> bool:
+    try:
+        return any(files for _, _, files in os.walk(folder))
+    except OSError:
+        return True
+
+
+def _operands(args: list[str]) -> list[str]:
     out, i, end = [], 0, False
-    takes_value = {"-t", "-S", "--suffix", "-m", "--mode", "-o", "-g", "--target-directory", "-e", "-f"} - set(plain)
+    takes_value = {"-t", "-S", "--suffix", "-m", "--mode", "-o", "-g", "--target-directory", "-e", "-f"}
     while i < len(args):
         a = args[i]
         if end or not a.startswith("-") or a == "-":
