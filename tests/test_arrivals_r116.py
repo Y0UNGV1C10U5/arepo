@@ -448,3 +448,108 @@ def test_the_copy_of_a_long_named_original_brought_in_from_outside_fits_too(lane
     con = connect(lanes_db)
     res = arrive(con, str(p), who="Hermes", allow_outside=True)
     assert res["in_tray"] and all(len(n.encode("utf-8")) <= 140 for n in _made_here(folder))
+
+
+# ------------------------------------------------------------------------------- item 2: a dry run that reads
+def _noisy_png_att(name):
+    def add(m):
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.frombytes("RGB", (120, 120), os.urandom(120 * 120 * 3)).save(buf, "PNG")
+        assert buf.tell() > 20000
+        m.add_attachment(buf.getvalue(), maintype="image", subtype="png", filename=name)
+    return add
+
+
+def _office_att(name):
+    return lambda m: m.add_attachment(b"PK made-up office bytes " + name.encode(), maintype="application",
+                                      subtype="octet-stream", filename=name)
+
+
+def _dry_inbox(folder, tmp_path):
+    """A made-up Inbox with one of everything the dry run must predict. Returns the folder."""
+    inner = _mail(tmp_path, name="inner.eml", subject="The forwarded inner subject", body="Inner words.", folder="elsewhere")
+    fwd = lambda m: m.add_attachment(email.message_from_bytes(inner.read_bytes(), policy=email.policy.default))
+    for name, kw in [
+        ("a1.eml", dict(subject="Boiler news", mid="<one@example.com>", extra={"Received": "from box-a by mail-a"})),
+        ("a2.eml", dict(subject="Boiler news", mid="<one@example.com>", extra={"Received": "from box-b by mail-b"})),   # another mailbox's copy
+        ("b1.eml", dict(subject="Rent news", mid="<two@example.com>", body="First words.")),
+        ("b2.eml", dict(subject="Rent news", mid="<two@example.com>", body="Other words, same Message-ID.")),
+        ("office.eml", dict(subject="A plan", attachments=[_office_att("plan.docx")])),
+        ("fwd.eml", dict(subject="Fwd: something", attachments=[fwd])),
+        ("pics.eml", dict(subject="Two pictures", attachments=[_png_att("logo.png", "red"), _noisy_png_att("big.png")])),
+        ("text.eml", dict(subject="With notes", attachments=[_text_att("notes.txt", "Made-up notes.\n")])),
+        ("known.eml", dict(subject="Already here", body="Words already in the record.")),
+    ]:
+        _aged(_mail(folder, name=name, **kw))
+    con = connect(os.path.join(folder, "lanes.db"))
+    arrive(con, "Inbox/known.eml", who="earlier")                                                    # in the record now
+    con.close()
+    _aged(Path(folder) / "Inbox" / "known.eml")
+    (Path(folder) / "Inbox" / "known again.eml").write_bytes((Path(folder) / "Inbox" / "known.eml").read_bytes())    # same bytes, other name
+    _aged(Path(folder) / "Inbox" / "known again.eml")
+    _aged(_put_pdf(folder, "Inbox/plain.pdf"))
+    _aged(_put_pdf(folder, "Inbox/letter.docx", b"PK a made-up word file"))
+    return folder
+
+
+def _file_hash(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_a_dry_run_reads_the_emails_and_changes_nothing(lanes_db, stand_in, tmp_path):
+    from arepo.arrivals import arrive_inbox
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    con = connect(lanes_db)
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db_before, tree_before = _file_hash(lanes_db), _tree(folder)
+    audit_before = con.execute("SELECT count(*) FROM audit").fetchone()[0]
+    res = arrive_inbox(con, who="Hermes", dry_run=True)
+    c = res["counts"]
+    assert _file_hash(lanes_db) == db_before and _tree(folder) == tree_before                       # nothing written anywhere
+    assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == audit_before and res["report"] is None
+    assert (c["emails"], c["other_files"], c["would_try"]) == (9, 1, 10)
+    assert (c["copies"], c["copies_by_fingerprint"], c["copies_by_message_id"], c["flagged"], c["no_message_id"]) == (2, 1, 1, 1, 5)
+    assert c["attachments"] == {"document": 2, "made_into_pdf": 1, "office_file": 1, "forwarded_email": 1, "other_kind": 0}
+    assert (c["small_pictures"], c["taken"], c["documents"], c["office_file"]) == (1, 8, 11, 1)
+    assert c["kept_beside"] == {"forwarded_email": 1, "office_file": 1, "other_kind": 0, "no_pdf": 0, "not_added": 0}
+    assert 20 < c["longest_name_bytes"] <= 140
+    rows = {r["file"]: r for r in res["rows"]}
+    assert set(res["rows"][0]) == {"file", "outcome", "reason"} and len(rows) == c["looked_at"]
+    assert rows["Inbox/a2.eml"]["outcome"] == "would be a copy" and "Message-ID" in rows["Inbox/a2.eml"]["reason"]
+    assert rows["Inbox/b2.eml"]["outcome"] == "would take, flagged" and "Inbox/b1.eml" in rows["Inbox/b2.eml"]["reason"]
+    assert rows["Inbox/known again.eml"]["outcome"] == "would be a copy" and "fingerprint" in rows["Inbox/known again.eml"]["reason"] and "Inbox/known.eml" in rows["Inbox/known again.eml"]["reason"]
+    assert rows["Inbox/letter.docx"]["outcome"] == "would refuse" and rows["Inbox/plain.pdf"]["outcome"] == "would take"
+    for word in ("a1.eml", "b2.eml", "plan.docx", "known.eml", "known again", "pics.eml", "notes.txt", "logo.png", "Inbox/"):
+        assert word not in res["message"]                                                           # the counts hold no names
+
+
+def test_what_the_dry_run_says_is_what_the_real_run_does(lanes_db, stand_in, tmp_path):
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    con = connect(lanes_db)
+    dry = arrive_inbox(con, who="Hermes", dry_run=True)["counts"]
+    made_before = set(_made_here(folder))
+    real = arrive_inbox(con, who="Hermes")["counts"]
+    for key in ("taken", "documents", "copies", "flagged", "kept_beside", "office_file", "recording", "unreadable_kind", "name_used",
+                "no_maker", "other", "failed", "looked_at"):
+        assert dry[key] == real[key], key
+    new_names = set(_made_here(folder)) - made_before
+    assert dry["longest_name_bytes"] == max(len(n.encode("utf-8")) for n in new_names)
+    assert real["flagged"] == 1 and real["kept_beside"]["forwarded_email"] == 1 and run_check(con)[1] == 0
+
+
+def test_the_dry_run_command_prints_the_counts_one_per_line(lanes_db, stand_in, tmp_path, capsys):
+    from arepo import cli
+    _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes", "--dry-run"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    for line in ("Emails: 9.", "Other files it would try: 1.", "Copies by fingerprint: 1.", "Copies by Message-ID and content: 1.",
+                 "Same Message-ID, different content (would be flagged): 1.", "Emails with no Message-ID: 5.",
+                 "Expected new documents: 11.", "Small pictures (under 20,000 bytes, usually signature logos): 1."):
+        assert line in out, line
+    assert any(l.startswith("Longest file name it would make: ") and l.endswith(" bytes.") for l in out)
+    assert any(l.startswith("Attachments by kind:") and "forwarded email 1" in l and "office file 1" in l for l in out)
