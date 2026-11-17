@@ -193,6 +193,16 @@ def test_a_notice_with_nothing_else_new_stays_silent_while_a_file_is_arriving(mo
     assert _look(mod, db, seen, T0) == []
 
 
+def test_a_file_stamped_with_a_future_time_is_not_held_back(mod, case):
+    """A file whose own time is ahead of the clock (a camera or a phone set wrong) isn't 'still arriving' until that time
+    comes: it is said now, once."""
+    db, folder, seen = case
+    _put(folder, "Inbox/from a camera.jpg", mtime=T0 + dt.timedelta(days=3))
+    out = _look(mod, db, seen, T0)
+    assert "  Inbox/from a camera.jpg" in out and not any("still arriving" in l for l in out)
+    assert _look(mod, db, seen, T0 + dt.timedelta(hours=1)) == []
+
+
 def test_an_old_seen_file_of_plain_sizes_is_read_without_repeat_notices(mod, case):
     db, folder, seen = case
     _put(folder, "Inbox/said.eml", b"1234567")

@@ -82,7 +82,7 @@ def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = No
             st = os.stat(os.path.join(root, *r["file"].split("/")))     # name, size and time only; the file is never opened
         except OSError:                     # gone between the listing and now: it isn't waiting
             continue
-        if now.timestamp() - st.st_mtime_ns / 1e9 < SETTLE:
+        if 0 <= now.timestamp() - st.st_mtime_ns / 1e9 < SETTLE:     # a time ahead of the clock isn't "just changed"
             arriving += 1                   # still being put there: not said, not remembered; said once on the first look after it settles
             continue
         unknown[r["file"]] = [st.st_size, st.st_mtime_ns]
