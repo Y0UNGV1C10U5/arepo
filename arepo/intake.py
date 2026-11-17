@@ -28,7 +28,7 @@ import tempfile
 import zipfile
 
 from . import sight
-from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
+from .db import ArepoError, audit, begin_write, canonical, highest_retired, next_id, now, retired_ids, sha256_file, stamp_sha
 from .drafts import case_folder, confined
 from .hidden import hidden_ids, not_hidden
 from .prints import vouch
@@ -279,6 +279,7 @@ def _next_stamps(con, n: int) -> list:
         tail = s[len(prefix):]
         if tail.isdigit():
             best = max(best, int(tail))
+    best = max(best, highest_retired(con, prefix))        # a page stamp that was erased for good is never given out again (R101)
     return [f"{prefix}{best + k:06d}" for k in range(1, n + 1)]
 
 
@@ -351,7 +352,8 @@ def start(con, doc_id: str, *, who: str) -> dict:
         for k, stamp in enumerate(stamps, start=1):
             con.execute("INSERT INTO pages(page_id, doc_id, page_num, stamp, bank_id, legacy_ref) VALUES (?,?,?,?,NULL,NULL)",
                         (next_id(con, "pages", "page_id", "PG", 6), d["doc_id"], k, stamp))
-        first = 1 + max([int(r[0][1:5]) for r in con.execute("SELECT bank_id FROM bank WHERE kind = 'ocr_file'")] or [0])
+        first = 1 + max([int(r[0][1:5]) for r in con.execute("SELECT bank_id FROM bank WHERE kind = 'ocr_file'")]
+                        + [int(r[1:5]) for r in retired_ids(con) if re.fullmatch(r"O\d{4}", r)] or [0])     # erased numbers are never given out again (R101)
         bank_file, t = f"O{first:04d}", now()
         con.execute("INSERT INTO bank(bank_id, kind, label, title, text, parent_id, line_start, line_end, legacy_ref, grade, page_num, added_at) "
                     "VALUES (?, 'ocr_file', ?, ?, '', NULL, NULL, NULL, ?, 'machine-read', NULL, ?)",
