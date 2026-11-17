@@ -676,9 +676,9 @@ def build_server(db_path: str) -> MCPServer:
                                                   title=title, body=body, add_links=add_links or []))
 
     # ------------------------------------------------------------------------------------------------------- intake
-    @tool(description="The intake tray: new documents waiting to be taken in (unread until then), and intakes in progress with how many pages are done.")
-    def intake_tray() -> dict:
-        return run(ik.tray)
+    @tool(description="The intake tray: new documents waiting to be taken in (unread until then), and intakes in progress with how many pages are done." + PAGED)
+    def intake_tray(offset: int = 0) -> dict:
+        return _page(run(ik.tray), offset, "intake_tray", "waiting")
 
     @tool(description="Put a new file in the tray as a document waiting for intake. file_path: a file already saved in the case folder (a path inside it, such as 'Inbox/2026-11-10/letter.pdf', is read from the case folder). source: where it came from (e.g. 'emailed by opposing counsel 10 Nov 2026'). filed_by: your name.")
     def add_document(file_path: str, filed_by: str, source: Optional[str] = None) -> dict:

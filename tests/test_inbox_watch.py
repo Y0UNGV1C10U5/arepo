@@ -329,3 +329,33 @@ def test_the_watch_reads_no_case_file_even_when_a_recorded_document_is_missing(m
     out = _look(mod, db, seen, T0)
     assert calls == []                                                          # nothing fingerprinted, nothing opened under the case folder
     assert "  Inbox/new one.eml" in out and not any("DOC9002" in l for l in out)
+
+
+# ------------------------------------------- an interrupted filing is said, once (Claude's second review, problem 8)
+def _plan(db, folder, minutes_old, doc="DOC0412"):
+    p = db + ".filing-plan.json"
+    src, dest = os.path.join(folder, "Inbox", "x.pdf"), os.path.join(folder, "Filed", "Court", f"2026-11-17 A notice ({doc}).pdf")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"doc_id": doc, "main": dest, "moves": [[src, dest, "0" * 64]]}, f)
+    import time
+    t = time.time() - minutes_old * 60
+    os.utime(p, (t, t))
+    return p
+
+
+def test_an_interrupted_filing_is_said_once_and_a_filing_in_progress_is_not(mod, case):
+    db, folder, seen = case
+    plan = _plan(db, folder, minutes_old=2)                                 # a filing running now: nothing to say
+    assert _look(mod, db, seen, T0) == []
+    _plan(db, folder, minutes_old=25)
+    out = _look(mod, db, seen, T0 + dt.timedelta(hours=1))
+    assert len(out) == 1 and out[0].startswith("INBOX WATCH: a filing was interrupted (DOC0412)")
+    assert "nothing can be filed away" in out[0] and "tell Hermes" in out[0]
+    assert _look(mod, db, seen, T0 + dt.timedelta(hours=2)) == []           # said once
+    _put(folder, "Inbox/new.eml")
+    out = _look(mod, db, seen, T0 + dt.timedelta(hours=3))                  # a new arrival's notice doesn't repeat it
+    assert out[0].startswith("INBOX WATCH: 1 new file") and not any("interrupted" in l for l in out)
+    os.remove(plan)
+    assert _look(mod, db, seen, T0 + dt.timedelta(hours=4)) == []
+    _plan(db, folder, minutes_old=25, doc="DOC0500")                        # another one, later: said
+    assert "DOC0500" in _look(mod, db, seen, T0 + dt.timedelta(hours=5))[0]

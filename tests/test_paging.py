@@ -124,3 +124,35 @@ def test_every_list_tool_says_it_comes_in_pages(sample_db):
     for tool, _, _ in PAGED:
         assert "offset" in json.dumps(tools[tool].input_schema), tool
         assert "comes in pages" in (tools[tool].description or ""), tool
+
+
+def test_a_tray_of_1200_documents_comes_in_pages_and_every_one_is_reached(sample_db):
+    """Claude's second review of 17 November 2026, problem 3: the tray came whole however long it was, so after hundreds of
+    emails are put in it Hermes would have shown a 1,500-character preview of it as if that were the tray."""
+    from arepo import plug
+    from arepo.db import connect
+    db, _ = sample_db
+    con = connect(db)
+    case_id = con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()[0]
+    said = "attachment 'a made-up attachment name.pdf' to the email 'A made-up subject line of ordinary length, re: something' "
+    for i in range(1200):
+        p = f"/made-up/Inbox/2026-11-17 arrivals/made-up email {i:04d}.pdf"
+        con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, added_at, status, held_at, held_how, "
+                    "source_location) VALUES (?,?,?,?,?,'2026-11-17','received',?,'copied in',?)",
+                    (f"DOC9{i:04d}", case_id, f"made-up email {i:04d}.pdf", p, f"{i:064d}", p, said + f"({i})"))
+    con.commit()
+    con.close()
+    srv = plug.build_server(db)
+    got, offset, pages = [], 0, 0
+    while offset is not None:
+        raw = _raw(srv, "intake_tray", offset=offset)
+        assert len(raw) <= plug.ANSWER_CHARS, (pages, len(raw))          # every page is one Hermes shows whole
+        answer = json.loads(raw)
+        page = answer["page"]
+        assert page["total"] >= 1200 and page["from"] == offset
+        got += [r["doc_id"] for r in answer["result"]["waiting"]]
+        offset, pages = page["next_offset"], pages + 1
+        assert pages <= 1200
+    assert pages >= 2 and {f"DOC9{i:04d}" for i in range(1200)} <= set(got) and len(got) == len(set(got))
+    tools = {t.name: t.description for t in asyncio.run(srv.list_tools())}
+    assert "offset=next_offset" in tools["intake_tray"]

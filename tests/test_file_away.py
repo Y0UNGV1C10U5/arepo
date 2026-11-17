@@ -81,7 +81,8 @@ def test_a_document_taken_in_is_filed_out_of_the_inbox_under_a_clear_name(case):
     d = json.loads(detail)
     assert action == "file-away" and obj == doc
     assert d["from"] == "Inbox/unnamed.pdf" and d["to"] == want and d["sha256"] == sha
-    assert set(d) <= {"from", "to", "sha256", "kind", "companions", "prints", "prints_sha256"}     # no document words
+    assert set(d) <= {"from", "to", "sha256", "kind", "companions", "prints", "prints_sha256", "left", "moved_by"}     # no document words
+    assert d["moved_by"] in ("renameat2", "link")                           # how it was moved, never what it says
     text, blocking, _ = run_check(con)
     assert blocking == 0, text
 
@@ -1339,3 +1340,28 @@ def test_the_command_line_finishes_an_interrupted_filing_without_a_document(lane
     assert run_check(con)[1] == 0
     from arepo.plug import build_server
     assert "finish_interrupted" not in {t.name for t in asyncio.run(build_server(db).list_tools())}     # not offered to the AI
+
+
+# ------------------------------------- the record remembers a file left in a delivery folder (Claude's second review, P7)
+def test_a_file_left_in_a_delivery_folder_is_in_the_log_and_stays_there_when_the_document_is_filed_again(lanes_db, monkeypatch, tmp_path):
+    from arepo import filing
+    con, folder, doc = _recording_with_transcript_in_a_delivery(lanes_db, monkeypatch, tmp_path)
+    inside = os.path.join(folder, "Inbox", "MADE-UP BACKUP", "call.txt")
+    want = [{"at": "Inbox/MADE-UP BACKUP/call.txt", "sha256": sha256_file(inside), "in": "Inbox/MADE-UP BACKUP"}]
+    _take_in(con, doc)
+    filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    first = json.loads(_log(con)[3])
+    assert first["left"] == want and first["moved_by"] in ("renameat2", "link")      # which move ran is on the record too
+    r = filing.file_away(con, doc, kind="evidence", title="Call with the manager's office", date="2026-11-01", who="Hermes")
+    again = json.loads(_log(con)[3])
+    assert again["to"] != first["to"] and again["left"] == want                   # carried forward to the newest entry
+    assert r["left_in_delivery"] == ["Inbox/MADE-UP BACKUP/call.txt"] and "Inbox/MADE-UP BACKUP/call.txt" in r["message"]
+    assert os.path.isfile(inside) and run_check(con)[1] == 0
+
+
+def test_a_filing_with_nothing_left_behind_has_no_left_list(case):
+    from arepo.filing import file_away
+    con, folder, doc = case
+    _take_in(con, doc)
+    file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    assert "left" not in json.loads(_log(con)[3])

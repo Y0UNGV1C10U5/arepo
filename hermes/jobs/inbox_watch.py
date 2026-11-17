@@ -8,7 +8,8 @@ modification time (os.stat). It opens no case file and reads no file contents; a
 missing is reported as missing but not searched for. A file changed in the last two minutes is still arriving: it
 isn't said or remembered yet, and is said once on the first look after it has settled. It takes nothing in and changes
 nothing in the case folder. What it has already said it remembers in the profile's own cache
-(cache/inbox_watch/seen.json), outside the case folder, saved only after the notice is printed. A delivery folder kept
+(cache/inbox_watch/seen.json), outside the case folder, saved only after the notice is printed. It also says, once, when
+a filing was cut short and hasn't been put right (Arepo's plan file, read through inbox_left). A delivery folder kept
 in the Inbox is left alone.
 
 Run it with the Python that has Arepo installed (the job's --interpreter). The database is the one the profile's
@@ -30,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clock_alarms import PROFILE, case_db  # noqa: E402  (the same database lookup)
 
 ZONE = ZoneInfo("Australia/Brisbane")
+STUCK = 600                                 # a filing plan older than this many seconds is an interrupted filing, not one running now
 SETTLE = 120                                # a file changed within this many seconds of now is still arriving: not said yet
 NAMES = 20                                  # at most this many names in one notice; the rest are counted, never dropped
 HOW = ("To take them in: open a chat from the Hillside project 'Intake (Sonnet 5.5)', say \"load intake\", "
@@ -112,7 +114,15 @@ def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = No
             wait += f" ({arriving} still arriving, not listed yet)"
         lines.append(f"{wait}, {tray} in the tray, not started, {going} part-way through intake.")
         lines.append(HOW)
-    return lines, {"looked_at": now.isoformat(), "files": unknown}
+    # A filing cut short more than ten minutes ago (a kill, a power cut) stops every later filing until it is put right:
+    # said once for each such filing. A younger plan is a filing running now.
+    plan = left.get("interrupted_filing") or {}
+    stuck = f"{plan.get('doc_id') or 'its plan can not be read'}|{plan.get('to') or ''}" if plan and plan.get("age_seconds", 0) > STUCK else None
+    if stuck and stuck != (None if first else seen.get("interrupted")):
+        lines.append(f"{'' if lines else 'INBOX WATCH: '}{'A' if lines else 'a'} filing was interrupted ({plan.get('doc_id') or 'its plan can not be read'}) "
+                     "and hasn't been put right. Until it is, nothing can be filed away. The next filing in Hillside puts the files "
+                     "back first; if Hillside says it can't, tell Hermes in the build chat.")
+    return lines, {"looked_at": now.isoformat(), "files": unknown, **({"interrupted": stuck} if stuck else {})}
 
 
 def remember(seen_path: Path, memory: dict) -> None:

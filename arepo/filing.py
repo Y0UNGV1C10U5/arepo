@@ -475,6 +475,14 @@ def _filed_with(con, root: str, doc_id: str, rel: str) -> list:
     return []
 
 
+def _left_with(con, doc_id: str) -> list:
+    """The files the last file-away of this document left where they were, in a delivery folder: [{'at', 'sha256', 'in'}]."""
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'file-away' AND object_id = ? ORDER BY seq DESC LIMIT 1",
+                                 (doc_id,)):
+        return list(json.loads(detail).get("left") or [])
+    return []
+
+
 def _companion_name(stem: str, rel: str, role: str, a_original: str, used: set) -> str:
     own = posixpath.basename(rel)
     if role == "original":
@@ -552,14 +560,16 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         filed_already, used, plan, missing = _taken_with(con, arrival.get("in_tray") or [doc_id]), {os.path.basename(dest)}, [], []
         a_original = arrival.get("original")
         old_stem = os.path.splitext(os.path.basename(src))[0]
-        left_in_delivery = []
+        # A file that goes with the document but sits in a delivery folder stays there, and the log says so, so the record
+        # still knows it goes with the document; a later filing carries that forward (Claude's second review, P7).
+        left_in_delivery = _left_with(con, doc_id) if again else []
         goes_with = ([(rel, sha_c, "filed") for rel, sha_c in _filed_with(con, root, doc_id, _rel(root, src))] if again
                      else _companions(con, root, d))
         for rel, want_c, role in goes_with:
             p = os.path.join(root, *rel.split("/"))
             in_delivery = _in_delivery(_rel(root, os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))), deliveries)
             if in_delivery and os.path.lexists(p):       # a delivery folder stays whole, its files too: this one stays where it is
-                left_in_delivery.append((rel, in_delivery))
+                left_in_delivery.append({"at": rel, "sha256": want_c or sha256_file(p), "in": in_delivery})
                 continue
             if role == "filed" and not os.path.lexists(p):
                 raise ArepoError(f"{rel}, filed with {doc_id}, isn't where the log put it. Nothing was moved; put it back first.")
@@ -595,6 +605,9 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             con.execute("UPDATE documents SET held_at = ?, held_sha256 = ? WHERE doc_id = ?", (dest, sha, doc_id))
             detail = {"from": _rel(root, src), "to": _rel(root, dest), "sha256": sha, "kind": k,
                       "companions": [{"from": _rel(root, p), "to": _rel(root, to), "sha256": got} for p, to, got in plan]}
+            if left_in_delivery:
+                detail["left"] = left_in_delivery
+            detail["moved_by"] = last_move_path         # which move ran here: the kernel's own no-replace rename, or the link
             vouch(con, [("document", doc_id)], who, "file-away", doc_id, detail)
             con.commit()
         except BaseException as e:
@@ -613,9 +626,10 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
     out["message"] = (f"{doc_id} is filed: {out['from']} → {out['to']} (the same file, by fingerprint)"
                       + (f", with {len(plan)} {'file' if len(plan) == 1 else 'files'} that go with it." if plan else "."))
     if left_in_delivery:
-        out["left_in_delivery"] = [rel for rel, _ in left_in_delivery]
+        out["left_in_delivery"] = [l["at"] for l in left_in_delivery]
         out["message"] += (" Left where it is, because delivery folders stay whole until Andy says: "
-                           + "; ".join(f"{rel} (in {folder}, '{deliveries[folder]}')" for rel, folder in left_in_delivery) + ".")
+                           + "; ".join(f"{l['at']} (in {l['in']}" + (f", '{deliveries[l['in']]}')" if l["in"] in deliveries else ")")
+                                       for l in left_in_delivery) + ".")
     if missing:
         out["not_found"] = missing
         out["message"] += f" Not found in the Inbox, so not moved: {', '.join(missing)}."
