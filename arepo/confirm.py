@@ -155,7 +155,7 @@ def confirm_by_content(db_path: str, *, who: str, apply: bool = True, workers: i
         raise ArepoError("Say who is running this; every confirmation is signed.")
     con = connect(db_path)
     try:
-        docs = con.execute("SELECT doc_id, file_name, page_total, held_at FROM documents WHERE held_how = 'name, not yet confirmed' ORDER BY doc_id").fetchall()
+        docs = con.execute("SELECT doc_id, file_name, page_total, held_at FROM documents WHERE held_how = 'name, not yet confirmed' AND doc_id NOT IN (SELECT item_id FROM hidden_now) ORDER BY doc_id").fetchall()
         results = []
         with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(workers) as pool:
             for d in docs:
@@ -230,7 +230,7 @@ def carry_signoffs(db_path: str, old_db_path: str, *, person: str = "Andy", appl
         raise ArepoError(f"{os.path.basename(old_db_path)} isn't a record of this case ({here[0] if here else 'no case'}), so its "
                          "sign-offs can't be carried here. Nothing was carried over.")
     waiting = {}
-    for r in con.execute("SELECT doc_id, held_sha256 FROM documents WHERE held_how = 'name, not yet confirmed' AND held_sha256 IS NOT NULL"):
+    for r in con.execute("SELECT doc_id, held_sha256 FROM documents WHERE held_how = 'name, not yet confirmed' AND held_sha256 IS NOT NULL AND doc_id NOT IN (SELECT item_id FROM hidden_now)"):
         waiting.setdefault(r["held_sha256"], []).append(r["doc_id"])
     carried, left = [], []
     for s in signed:

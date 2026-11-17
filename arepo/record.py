@@ -281,6 +281,8 @@ def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") 
     """A person signs off that the file the record holds for each document is the right one. Doesn't commit."""
     if not who.strip():
         raise ArepoError("Say who is confirming; every confirmation is signed.")
+    for d in doc_ids:
+        refuse_if_hidden(con, d)               # R101: nothing is signed off on a document that is out of view
     begin_write(con)
     done, skipped, files = [], [], {}
     for d in doc_ids:
