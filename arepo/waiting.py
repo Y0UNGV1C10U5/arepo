@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import sqlite3
 
+from .hidden import is_hidden, not_hidden
 from .proposals import SIDE_MEANS as SIDE_WORDS   # what each side means, in the words the person reads
 from .proposals import payload_sha
 
@@ -57,6 +58,8 @@ def _short_day(stamp: str) -> str:
 def plain(con: sqlite3.Connection, ref: str) -> str:
     """Something in the record or on the workbench, named in words a person knows, never by its number."""
     r = (ref or "").strip()
+    if is_hidden(con, r):
+        return "something taken out of view"
     one = lambda sql: con.execute(sql, (r,)).fetchone()
     row = one("SELECT p.page_num, d.file_name FROM pages p JOIN documents d USING(doc_id) WHERE p.stamp = ?")
     if row:
@@ -117,7 +120,7 @@ def _item(group: str, kind: str, ident: str, fp, lines: list, since: str = None,
 
 def _proposals(con) -> list:
     out = []
-    for p in con.execute("SELECT * FROM proposals WHERE status = 'pending' ORDER BY proposed_at, rowid"):
+    for p in con.execute("SELECT * FROM proposals WHERE status = 'pending' AND " + not_hidden("proposal_id") + " ORDER BY proposed_at, rowid"):
         d = json.loads(p["payload_json"])
         fp, since, by = payload_sha(p["payload_json"]), p["proposed_at"], p["proposed_by"]
         if p["kind"] == "change":
@@ -175,20 +178,20 @@ def _proposals(con) -> list:
 
 
 def _fronts_titles(con, row_id: str) -> str:
-    rows = con.execute("SELECT f.title FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id WHERE l.from_id = ? "
+    rows = con.execute("SELECT f.title FROM lane_links_now l JOIN fronts f ON f.front_id = l.target_id WHERE l.from_id = ? AND " + not_hidden("f.front_id") + " "
                        "ORDER BY f.front_id", (row_id,)).fetchall()
     return "; ".join(r[0] for r in rows)
 
 
 def _lanes(con) -> list:
     out = []
-    for r in con.execute("SELECT * FROM decisions WHERE status = 'open' ORDER BY changed_at, decision_id"):
+    for r in con.execute("SELECT * FROM decisions WHERE status = 'open' AND " + not_hidden("decision_id") + " ORDER BY changed_at, decision_id"):
         on = _fronts_titles(con, r["decision_id"])
         out.append(_item("questions", "decision", r["decision_id"], r["version"],
                          [f"{r['question']}", f"It holds up: {r['blocks']}" if r["blocks"] else None,
                           f"First asked: {r['asked_on']}" if r["asked_on"] else None, f"On: {on}" if on else None],
                          r["changed_at"], r["changed_by"]))
-    for r in con.execute("SELECT * FROM rulings WHERE status = 'waiting on Andy' ORDER BY changed_at, ruling_id"):
+    for r in con.execute("SELECT * FROM rulings WHERE status = 'waiting on Andy' AND " + not_hidden("ruling_id") + " ORDER BY changed_at, ruling_id"):
         made = ", ".join(x for x in (r["ruled_on"], r["source"]) if x)
         out.append(_item("rulings", "ruling", r["ruling_id"], r["version"],
                          [f"{_q(r['title'])}: {r['words']}", f"Made: {made}" if made else None],
@@ -199,23 +202,23 @@ def _lanes(con) -> list:
             "WHERE r.intake_doc IS NOT NULL AND r.contested_flag = 'yes' "
             "AND (r.mark_status = 'awaiting a second read' OR r.mark_status LIKE 'UNRESOLVED%') "
             "AND r.review_id = (SELECT max(x.review_id) FROM page_reviews x WHERE x.page_id = r.page_id AND x.intake_doc IS NOT NULL) "
-            "ORDER BY p.stamp"):
+            "AND " + not_hidden("p.stamp") + " ORDER BY p.stamp"):
         where = f"page {r['page_num']} of {r['file_name']}"
         lines = ([f"A mark on {where}, first read as {_q(r['mark_read_primary'])}: it needs your own reading, from its close-up."]
                  if r["mark_status"].startswith("awaiting") else
                  [f"A mark on {where} was read two ways, {_q(r['mark_read_primary'])} and {_q(r['mark_read_independent'])}: "
                   "which stands is your call, after comparing it with another instance of the same mark."])
         out.append(_item("marks", "mark", r["stamp"], r["review_id"], lines))
-    for r in con.execute("SELECT * FROM open_items WHERE status = 'open' ORDER BY raised_at, item_id"):
+    for r in con.execute("SELECT * FROM open_items WHERE status = 'open' AND " + not_hidden("item_id") + " ORDER BY raised_at, item_id"):
         out.append(_item("open items", "open item", r["item_id"], None,
                          [f"{r['text']}" + (f" ({r['area']})" if r["area"] else "")], r["raised_at"], r["raised_by"]))
     from .labels import label_of
     for r in con.execute("SELECT * FROM evidence_wanted WHERE state NOT IN ('held', 'not sorted') AND settled_by IS NOT NULL "
-                         "ORDER BY changed_at, item_id"):
+                         "AND " + not_hidden("item_id") + " ORDER BY changed_at, item_id"):
         out.append(_item("evidence settled", "evidence", r["item_id"], r["version"],
                          [_q(r["title"]), r["body"], f"Settled by: {plain(con, r['settled_by'])}"],
                          r["changed_at"], r["changed_by"], "it's marked held"))
-    for r in con.execute("SELECT * FROM evidence_wanted WHERE state = 'not sorted' ORDER BY place, item_id"):
+    for r in con.execute("SELECT * FROM evidence_wanted WHERE state = 'not sorted' AND " + not_hidden("item_id") + " ORDER BY place, item_id"):
         label = label_of(con, r["item_id"])
         out.append(_item("evidence unsorted", "evidence", r["item_id"], r["version"],
                          [_q(r["title"]), r["body"],
@@ -238,7 +241,7 @@ def waiting_on_you(con: sqlite3.Connection) -> dict:
         ns = [it["n"] for it in items if it["group"] == g]
         if ns:
             groups.append({"group": g, "title": title, "answer": answer, "count": len(ns), "first": ns[0], "last": ns[-1]})
-    carried = con.execute("SELECT count(*) FROM facts WHERE status = 'imported'").fetchone()[0]
+    carried = con.execute("SELECT count(*) FROM facts WHERE status = 'imported' AND " + not_hidden("fact_id")).fetchone()[0]
     return {"count": len(items), "groups": groups, "items": items, "facts_not_reticked": carried,
             "what_this_is": ("Everything waiting on the person, in plain words, numbered once. Yes or no answers a proposal (it's "
                              "ticked in or rejected), a ruling waiting on his word (yes puts it in force) and evidence that names "

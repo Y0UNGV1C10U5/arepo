@@ -67,6 +67,9 @@ def get(con: sqlite3.Connection, lane: Lane, row_id: str):
 
 
 def must_get(con, lane: Lane, row_id: str, looks_like: str):
+    """The row, or a plain refusal: there's none, or it was taken out of view (and then only that is said)."""
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, row_id)
     r = get(con, lane, row_id)
     if not r:
         raise ArepoError(f"There's no {lane.what} {row_id}. {looks_like}")
@@ -88,6 +91,8 @@ def insert(con: sqlite3.Connection, lane: Lane, row_id: str, values: dict, *, wh
 def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, who: str, why: str):
     """Add a version with the changes (only the keys given; None means 'leave as it is', CLEAR means 'empty it').
     Returns the new version number, or None when nothing would change."""
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, row_id)
     old = get(con, lane, row_id)
     new = {f: old[f] for f in lane.fields}
     for k, v in changes.items():

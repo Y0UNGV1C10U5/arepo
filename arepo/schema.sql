@@ -800,17 +800,24 @@ BEGIN SELECT RAISE(ABORT, 'A change to what is out of view is kept as it was rec
 CREATE VIEW IF NOT EXISTS taken_out_now AS
 SELECT t.item_id FROM taken_out t
 WHERE t.change != 'brought back' AND t.seq = (SELECT max(seq) FROM taken_out WHERE item_id = t.item_id);
--- Everything out of view: those, and what goes with a document (its pages by stamp and by page id, their banked words and its
--- machine-read file entry with that entry's own pages).
+-- Everything out of view: those, and what goes with a document: its pages (by stamp and by page id), the machine-read words of
+-- those pages and the machine-read file entry with its pages. (A page's words banked in the old appendix are the appendix's own
+-- and stay.)
 CREATE VIEW IF NOT EXISTS hidden_now AS
 SELECT item_id FROM taken_out_now
 UNION SELECT p.stamp FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now)
 UNION SELECT p.page_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now)
-UNION SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now) AND p.bank_id IS NOT NULL
-UNION SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now) AND i.bank_file IS NOT NULL
-UNION SELECT b.bank_id FROM bank b WHERE b.parent_id IN (
-  SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now) AND p.bank_id IS NOT NULL
-  UNION SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now) AND i.bank_file IS NOT NULL);
+UNION SELECT b.bank_id FROM bank b WHERE b.kind IN ('ocr_file', 'ocr_page') AND (
+  b.bank_id IN (SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now))
+  OR b.bank_id IN (SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now))
+  OR b.parent_id IN (SELECT i.bank_file FROM intakes i WHERE i.doc_id IN (SELECT item_id FROM taken_out_now))
+  OR b.parent_id IN (SELECT p.bank_id FROM pages p WHERE p.doc_id IN (SELECT item_id FROM taken_out_now)))
+-- the suggestion that made a fact, clock, letter or contradiction that is out of view, and changes suggested to one that is
+UNION SELECT from_proposal FROM clocks WHERE from_proposal IS NOT NULL AND clock_id IN (SELECT item_id FROM taken_out_now)
+UNION SELECT from_proposal FROM correspondence WHERE from_proposal IS NOT NULL AND corr_id IN (SELECT item_id FROM taken_out_now)
+UNION SELECT from_proposal FROM contradictions WHERE from_proposal IS NOT NULL AND d_id IN (SELECT item_id FROM taken_out_now)
+UNION SELECT a.object_id FROM audit a WHERE a.action = 'accept' AND json_extract(a.detail_json, '$.fact_id') IN (SELECT item_id FROM taken_out_now)
+UNION SELECT proposal_id FROM proposals WHERE kind = 'change' AND json_extract(payload_json, '$.row_id') IN (SELECT item_id FROM taken_out_now);
 
 -- Append-only log. Each row's hash covers the previous row's hash, so any edit breaks the chain.
 CREATE TABLE IF NOT EXISTS audit (

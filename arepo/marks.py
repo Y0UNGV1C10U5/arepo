@@ -19,6 +19,7 @@ import re
 
 from .db import ArepoError, audit, begin_write, next_id, now
 from .drafts import confined
+from .hidden import not_hidden
 
 GROUPS = {"signature": ("signature",), "stamp": ("stamp", "seal"), "handwriting": ("handwrit", "initial", "handwritten"),
           "tick": ("checkbox", "tick", "check box", "checkmark"), "circled token": ("circl",), "redaction": ("redact",)}
@@ -41,6 +42,8 @@ def groups_of(marks: str) -> set:
 def candidates(con, stamp: str, limit: int = 20) -> dict:
     """Pages elsewhere in the record whose looks record a mark of the same kind as the contested one: same document first,
     then pages whose file the record holds (so a close-up can be made), then the rest."""
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (stamp or "").strip())
     p = con.execute("SELECT p.*, d.file_name FROM pages p JOIN documents d USING(doc_id) WHERE p.stamp = ?", ((stamp or "").strip(),)).fetchone()
     if not p:
         raise ArepoError(f"There's no page stamped {stamp}.")
@@ -51,7 +54,8 @@ def candidates(con, stamp: str, limit: int = 20) -> dict:
                          "nothing to look for elsewhere.")
     found = {}
     for r in con.execute("SELECT r.marks_present, p.stamp, p.page_num, p.doc_id, d.file_name, d.held_at, d.file_path FROM page_reviews r "
-                         "JOIN pages p USING(page_id) JOIN documents d USING(doc_id) WHERE p.page_id != ? AND r.marks_present IS NOT NULL",
+                         "JOIN pages p USING(page_id) JOIN documents d USING(doc_id) WHERE p.page_id != ? AND r.marks_present IS NOT NULL AND "
+                         + not_hidden("p.stamp") + " AND " + not_hidden("p.doc_id"),
                          (p["page_id"],)):
         shared = groups_of(r["marks_present"]) & want
         if not shared or r["stamp"] in found:
@@ -169,6 +173,8 @@ def _close_up(con, stamp: str, box, who: str):
     """A close-up of a box on any page whose file the record holds (or the whole page, small, to find the mark), kept as a
     render. Logged; a page whose words are already banked prints RE-SCAN TRIPPED, as the module requires."""
     from .intake import LOOK_DPI, MARK_DPI, _kept, _new_file, _picture, _render_dir
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (stamp or "").strip())
     p = con.execute("SELECT * FROM pages WHERE stamp = ?", ((stamp or "").strip(),)).fetchone()
     if not p:
         raise ArepoError(f"There's no page stamped {stamp}.")

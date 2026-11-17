@@ -30,6 +30,7 @@ import zipfile
 from . import sight
 from .db import ArepoError, audit, begin_write, canonical, next_id, now, sha256_file, stamp_sha
 from .drafts import case_folder, confined
+from .hidden import hidden_ids, not_hidden
 from .prints import vouch
 
 PAGE_TYPES = ("native_text", "scan", "hybrid", "image_only", "blank")
@@ -71,7 +72,15 @@ def _who(who: str, doing: str) -> str:
     return who
 
 
+def _same_as(con, row) -> str:
+    """'DOC0007 (file name)' for the document a file's fingerprint matches: just its number when it was taken out of view."""
+    from .hidden import is_hidden
+    return row["doc_id"] if is_hidden(con, row["doc_id"]) else f"{row['doc_id']} ({row['file_name']})"
+
+
 def _doc(con, doc_id: str):
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (doc_id or "").strip())
     d = con.execute("SELECT * FROM documents WHERE doc_id = ?", ((doc_id or "").strip(),)).fetchone()
     if not d:
         raise ArepoError(f"There's no document {doc_id}. Documents look like DOC0412; 'arepo tray' lists the new ones.")
@@ -83,6 +92,8 @@ def _intake(con, doc_id: str):
 
 
 def _page(con, stamp: str):
+    from .hidden import refuse_if_hidden
+    refuse_if_hidden(con, (stamp or "").strip())
     p = con.execute("SELECT p.*, d.file_name FROM pages p JOIN documents d USING(doc_id) WHERE p.stamp = ?", ((stamp or "").strip(),)).fetchone()
     if not p:
         raise ArepoError(f"There's no page stamped {stamp}. 'arepo intake-status DOC…' lists a document's stamps.")
@@ -241,7 +252,7 @@ def add_document(con, path: str, *, who: str, allow_outside: bool = False, sourc
     sha = sha256_file(real)
     same = con.execute("SELECT doc_id, file_name FROM documents WHERE sha256 = ? OR held_sha256 = ?", (sha, sha)).fetchone()
     if same:
-        raise ArepoError(f"Stop: that's the same file as {same['doc_id']} ({same['file_name']}), by fingerprint. Nothing was added.")
+        raise ArepoError(f"Stop: that's the same file as {_same_as(con, same)}, by fingerprint. Nothing was added.")
     if kept is not None:
         first = con.execute("SELECT doc_id FROM documents WHERE file_path IN (?, ?)", (real, os.path.realpath(real))).fetchone()
         if first:           # a file that stays where it arrived can't take an earlier document's first place (R115)
@@ -294,7 +305,7 @@ def start(con, doc_id: str, *, who: str) -> dict:
         same = con.execute("SELECT doc_id, file_name FROM documents WHERE doc_id != ? AND (sha256 = ? OR held_sha256 = ?)",
                            (d["doc_id"], info["sha256"], info["sha256"])).fetchone()
         if same:
-            raise ArepoError(f"Stop: {d['file_name']} is the same file as {same['doc_id']} ({same['file_name']}), by fingerprint. "
+            raise ArepoError(f"Stop: {d['file_name']} is the same file as {_same_as(con, same)}, by fingerprint. "
                              "Nothing was started.")
         stamps = _next_stamps(con, info["pages"])
         for k, stamp in enumerate(stamps, start=1):
@@ -851,9 +862,9 @@ def finish(con, doc_id: str, *, who: str, kind: str = None, title: str = None, d
 def tray(con) -> dict:
     """What's waiting: documents that have arrived and not been started, and intakes in progress."""
     waiting = [dict(r) for r in con.execute("SELECT doc_id, file_name, source_location, added_at FROM documents d WHERE status = 'received' "
-                                            "AND NOT EXISTS (SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id) ORDER BY doc_id")]
+                                            "AND NOT EXISTS (SELECT 1 FROM intakes i WHERE i.doc_id = d.doc_id) AND " + not_hidden("d.doc_id") + " ORDER BY doc_id")]
     going = []
-    for it in con.execute("SELECT i.*, d.file_name FROM intakes i JOIN documents d USING(doc_id) WHERE i.status = 'open' ORDER BY i.doc_id"):
+    for it in con.execute("SELECT i.*, d.file_name FROM intakes i JOIN documents d USING(doc_id) WHERE i.status = 'open' AND " + not_hidden("i.doc_id") + " ORDER BY i.doc_id"):
         done = con.execute("SELECT count(DISTINCT page_id) FROM page_reviews WHERE intake_doc = ? AND disagreement_note IS NOT NULL",
                            (it["doc_id"],)).fetchone()[0]
         going.append({"doc_id": it["doc_id"], "file": it["file_name"], "pages": it["pages"], "pages_done": done})

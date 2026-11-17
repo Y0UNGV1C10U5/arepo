@@ -12,6 +12,7 @@ import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .db import ArepoError
+from .hidden import not_hidden
 
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 MONTH_WORD = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
@@ -173,7 +174,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
             raise ArepoError("Within how many days is a whole number from 0 to 3650.")
     # A window stays on the list until its last day has passed; its place in the order is its first day.
     rows = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND (due_date >= ? OR (kind = 'window' AND ends_on >= ?)) AND "
-                       + LIVE + " ORDER BY due_date, clock_id", (today.isoformat(), today.isoformat())).fetchall()
+                       + LIVE + " AND " + not_hidden("clock_id") + " ORDER BY due_date, clock_id", (today.isoformat(), today.isoformat())).fetchall()
     out = []
     for r in rows:
         days = max((dt.date.fromisoformat(r["due_date"]) - today).days, 0)
@@ -194,7 +195,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
     # A live clock whose day has passed hasn't been met, moved or vacated by a tick: it stays in sight as overdue rather
     # than dropping off (the outside review's C21). Those passed within OVERDUE_DAYS are listed; older ones are counted.
     passed = con.execute("SELECT * FROM clocks WHERE due_date IS NOT NULL AND due_date < ? AND NOT (COALESCE(kind, '') = 'window' AND COALESCE(ends_on, '') >= ?) AND "
-                         + LIVE + " ORDER BY due_date DESC, clock_id", (today.isoformat(), today.isoformat())).fetchall()
+                         + LIVE + " AND " + not_hidden("clock_id") + " ORDER BY due_date DESC, clock_id", (today.isoformat(), today.isoformat())).fetchall()
     overdue, older = [], 0
     for r in passed:
         last = dt.date.fromisoformat(r["ends_on"] if r["kind"] == "window" and r["ends_on"] else r["due_date"])
@@ -208,7 +209,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
     undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"],
                     **({"waits_for": r["condition_text"]} if r["condition_text"] else {}), **({"whose_move": r["owner"]} if r["owner"] else {}))
                for r in con.execute("SELECT clock_id, label, due_text, condition_text, owner FROM clocks WHERE due_date IS NULL AND "
-                                    + LIVE + " ORDER BY clock_id")]
+                                    + LIVE + " AND " + not_hidden("clock_id") + " ORDER BY clock_id")]
     return {"today": say_day(today), "first_zone": zone_label(zones[0]), "within_days": within_days, "clocks": out,
             "overdue": {"count": len(overdue), "items": overdue, "older_still_open": older,
                         "note": (f"Live clocks whose day passed in the last {OVERDUE_DAYS} days with no tick saying they were met, moved or "
