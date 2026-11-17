@@ -142,3 +142,22 @@ def test_a2_receive_does_not_count_or_name_a_hidden_document_in_the_open_item_it
     assert not _everywhere(db, name), _everywhere(db, name)
 
 
+def test_a3_confirm_does_not_list_or_confirm_a_hidden_document_held_by_name_only(case):
+    con, db, folder = case
+    pdf = _pdf(os.path.join(folder, "Inbox", f"{NAME} named.pdf"), "A made-up named document")
+    _old(pdf)
+    doc = arrive(con, "Inbox/" + os.path.basename(pdf), who="Hermes")["in_tray"][0]["doc_id"]
+    from conftest import force
+    force(con, "UPDATE documents SET held_how = 'name, not yet confirmed' WHERE doc_id = ?", (doc,))
+    _hide(con, doc)
+    for argv in (["confirm", "--list"], ["confirm"], ["confirm", "--by-content", "--dry-run", "--who", "Hermes"]):
+        rc, out = cli(db, *argv)
+        assert NAME not in out.lower() and doc not in out, (argv, out)
+    rc, out = cli(db, "confirm", doc, "--who", "Andy", "--note", "n")
+    assert NAME not in out.lower()
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT held_how FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == "name, not yet confirmed", "a hidden document was confirmed"
+    rc, out = cli(db, "confirm", "--all", "--who", "Andy", "--note", "n")
+    assert c.execute("SELECT held_how FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0] == "name, not yet confirmed"
+
+
