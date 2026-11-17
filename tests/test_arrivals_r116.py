@@ -553,3 +553,35 @@ def test_the_dry_run_command_prints_the_counts_one_per_line(lanes_db, stand_in, 
         assert line in out, line
     assert any(l.startswith("Longest file name it would make: ") and l.endswith(" bytes.") for l in out)
     assert any(l.startswith("Attachments by kind:") and "forwarded email 1" in l and "office file 1" in l for l in out)
+
+
+# ------------------------------------------------------------------------------- item 3: the flag shows in the report
+def _report_rows(folder, rel):
+    import csv
+    with open(os.path.join(folder, *rel.split("/")), newline="", encoding="utf-8") as f:
+        return {r["file"]: r for r in csv.DictReader(f)}
+
+
+def test_a_same_message_id_other_content_arrival_is_reported_as_taken_flagged_and_names_the_earlier_file(lanes_db, stand_in, tmp_path):
+    from arepo.arrivals import arrive_inbox
+    folder = _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    con = connect(lanes_db)
+    res = arrive_inbox(con, who="Hermes")
+    c = res["counts"]
+    assert c["flagged"] == 1 and c["taken"] == 8
+    rows = _report_rows(folder, res["report"])
+    assert rows["Inbox/b2.eml"]["outcome"] == "taken, flagged" and "Inbox/b1.eml" in rows["Inbox/b2.eml"]["reason"]
+    assert rows["Inbox/b2.eml"]["document ids"].startswith("DOC")
+    assert rows["Inbox/b1.eml"]["outcome"] == "taken" and [r["outcome"] for r in rows.values()].count("taken, flagged") == 1
+    assert c["kept_beside"] == {"forwarded_email": 1, "office_file": 1, "other_kind": 0, "no_pdf": 0, "not_added": 0}
+    assert "1 taken but flagged" in res["message"] and "2 attachments kept beside their email" in res["message"]
+    assert "forwarded email 1" in res["message"] and "Inbox/b1.eml" not in res["message"] and "plan.docx" not in res["message"]
+
+
+def test_the_command_prints_the_flagged_count_and_the_attachments_kept_beside(lanes_db, stand_in, tmp_path, capsys):
+    from arepo import cli
+    _dry_inbox(os.path.dirname(lanes_db), tmp_path)
+    assert cli.main(["arrive-inbox", "--db", lanes_db, "--who", "Hermes"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "Flagged (taken, but the same Message-ID as an earlier arrival with other content): 1." in out
+    assert any(l.startswith("Attachments kept beside their email: ") and "forwarded email 1" in l and "office file 1" in l for l in out)

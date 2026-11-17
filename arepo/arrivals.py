@@ -674,9 +674,16 @@ STILL_ARRIVING = 120                                                # seconds: a
 MAX_FAILURES = 3
 BATCH = 50
 SMALL_PICTURE = 20000                                              # bytes: a picture attachment under this is usually a signature logo
+KEPT_SAID = {"forwarded_email": "forwarded email", "office_file": "office file", "other_kind": "other kind", "no_pdf": "could not be made into a PDF",
+             "not_added": "not added by the tray"}
 KEPT = ("forwarded_email", "office_file", "other_kind", "no_pdf", "not_added")      # why an attachment stays beside its email
 GROUPS = ("office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
 COLUMNS = ["file", "outcome", "document ids", "reason"]
+
+
+def _kept_said(kept: dict) -> str:
+    """'forwarded email 1, office file 2, ...': the attachments kept beside their email, by reason. Numbers only."""
+    return ", ".join(f"{KEPT_SAID[k]} {kept[k]}" for k in KEPT)
 
 
 def _group(why: str) -> str:
@@ -973,7 +980,11 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 for k in kept:
                     counts["kept_beside"][k["group"]] += 1
                 counts["kept_beside"]["not_added"] += sum(1 for n in res["not_taken"] if n["file"] not in {k["file"] for k in kept})
-                return row(rel, "taken", " ".join(ids), "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"]))
+                left_out = "; ".join(f"{n['file']}: {n['why']}" for n in res["not_taken"])
+                if res.get("same_message_id_as"):
+                    return row(rel, "taken, flagged", " ".join(ids), f"same Message-ID as {res['same_message_id_as']} (an earlier arrival) but "
+                               "different content, so it went in as new" + (f"; {left_out}" if left_out else ""))
+                return row(rel, "taken", " ".join(ids), left_out)
             if res.get("copy_of") or any("same file" in n["why"] for n in res["not_taken"]):
                 counts["copies"] += 1
                 return row(rel, "copy", reason=f"the same file as one already in the record ({res['copy_of']})" if res.get("copy_of")
@@ -1038,6 +1049,9 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                f"{counts['copies']} copies of files already in the record, {refused} refused, {counts['failed']} failed, {counts['failed_before']} failed "
                f"before and not retried, {counts['left_alone']} left alone, {counts['in_a_folder']} files in {counts['folders_left_alone']} folders "
                f"inside the Inbox left alone, {counts['still_arriving']} still arriving, {counts['not_tried']} not tried."
+               + (f" {counts['flagged']} taken but flagged (same Message-ID as an earlier arrival, other content)." if counts["flagged"] else "")
+               + (f" {sum(counts['kept_beside'].values())} attachments kept beside their email ({_kept_said(counts['kept_beside'])})."
+                  if sum(counts["kept_beside"].values()) else "")
                + (" Stopped early." if counts["stopped_early"] else "") + (f" {note}" if note else "")
                + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
