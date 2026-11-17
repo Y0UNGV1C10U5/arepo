@@ -33,6 +33,7 @@ from .arrivals import _alive, _db_file
 from .db import ArepoError, now
 from .drafts import case_folder, confined
 from .filing import TITLE_CHARS, _arrival, file_away, plain_title
+from .hidden import hidden_ids
 
 WHO = "intake-by-machine (no AI, R120)"      # the one name this step goes under, on every step it takes; its own part-way intakes are the ones started under it
 NOTE = ("Taken in by machine with nobody looking at the picture, on Andy's rule of 18 November 2026 (text in the record, not images).")
@@ -124,15 +125,25 @@ def _waiting_documents(con, who: str) -> dict:
     """What this run has to do, each list oldest document id first: 'own_open' (this step's own part-way intakes: done before anything new),
     'own_unfiled' (its own complete documents still in the Inbox), 'waiting' (new documents in the tray), 'left_alone' (intakes someone
     else started). 'mine' is its own part-way ones and then the new ones."""
-    waiting = sorted((w["doc_id"] for w in intake.tray(con)["waiting"]), key=_doc_number)
-    own_open, theirs, unfiled = [], [], []
+    waiting = sorted((w["doc_id"] for w in intake.tray(con)["waiting"]), key=_doc_number)      # the tray never lists what is out of view
+    own_open, theirs, unfiled, out = [], [], [], []
+    gone = hidden_ids(con)          # R101: what Andy took out of view is never started, carried on or filed by this step
     for (doc_id,) in con.execute("SELECT doc_id FROM intakes WHERE status = 'open'").fetchall():
+        if doc_id in gone:
+            if _is_mine(con, doc_id, who):
+                out.append(doc_id)
+            continue
         (own_open if _is_mine(con, doc_id, who) else theirs).append(doc_id)
     for (doc_id,) in con.execute("SELECT doc_id FROM intakes WHERE status = 'complete' AND started_by = ?", (who,)).fetchall():
-        if _in_the_inbox(con, intake._doc(con, doc_id)):
+        if doc_id in gone:                              # intake's own reader refuses a hidden document, so it is read directly
+            d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            if d is not None and _in_the_inbox(con, d):
+                out.append(doc_id)
+        elif _in_the_inbox(con, intake._doc(con, doc_id)):
             unfiled.append(doc_id)
     own_open, theirs, unfiled = (sorted(x, key=_doc_number) for x in (own_open, theirs, unfiled))
-    return {"own_open": own_open, "own_unfiled": unfiled, "waiting": waiting, "left_alone": theirs, "mine": own_open + waiting}
+    return {"own_open": own_open, "own_unfiled": unfiled, "waiting": waiting, "left_alone": theirs, "mine": own_open + waiting,
+            "out_of_view": len(out)}
 
 
 def _attached_picture(con, root: str, doc_id: str) -> bool:
@@ -375,7 +386,7 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
             found["mine"] = found["own_open"] + found["waiting"]
         todo, theirs = found["mine"], found["left_alone"]
         counts = {"documents_looked_at": len(todo), "complete_but_still_in_inbox_found": len(found["own_unfiled"]), "filed_late": 0, "taken_in": 0, "pages": 0, "filed": 0, "not_filed": 0, "low_match_pages": 0, "left_part_way": 0,
-                  "left_alone_started_by_someone_else": len(theirs), "pictures_left_in_tray": len(pictures), "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
+                  "left_alone_started_by_someone_else": len(theirs), "pictures_left_in_tray": len(pictures), "out_of_view_left_alone": found["out_of_view"], "refused": 0, "failed": 0, "failed_before": 0, "not_tried": 0,
                   "stopped_early": False, "database_locked": False}
         rows, remembered = {}, _failed_before(memory)
         remember, unexpected, tried = dict(remembered), 0, 0
@@ -573,6 +584,8 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
              if c["left_alone_started_by_someone_else"] else "")
     n = c["pictures_left_in_tray"]
     pics = f" {n} picture{'' if n == 1 else 's'} attached to an email left in the tray, not taken in." if n else ""
+    if c["out_of_view_left_alone"]:
+        pics += f" {c['out_of_view_left_alone']} out of view, left alone."
     if dry_run:
         msg = (f"Dry run, nothing changed: {c['documents_looked_at']} documents would be taken in ({c['would_be_emails_own_pages']} emails' own pages, "
                f"{c['would_be_attachments']} attachments, {c['would_be_other']} others; {c['would_finish_part_way']} already part-way from an earlier run of "

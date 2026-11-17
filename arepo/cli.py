@@ -619,6 +619,7 @@ def cmd_intake_by_machine(a):
                  f"Low match pages: {c['low_match_pages']} (under {LOW_MATCH} in 100; listed in the report).",
                  f"Left part-way: {c['left_part_way']}.", f"Left alone, started by a person or an AI: {c['left_alone_started_by_someone_else']}.",
                  f"Pictures attached to emails, left in the tray and not taken in: {c['pictures_left_in_tray']}.",
+                 f"Out of view, left alone: {c['out_of_view_left_alone']}.",
                  f"Refused by intake: {c['refused']}.", f"Failed: {c['failed']}. Failed before, not retried: {c['failed_before']}. Not tried: {c['not_tried']}.",
                  f"Documents in the record: {c['documents_complete_before']} before, {c['documents_complete_after']} after."):
         print(line)
