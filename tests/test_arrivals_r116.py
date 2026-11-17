@@ -268,3 +268,71 @@ def test_the_check_does_not_go_red_when_a_copy_is_moved_or_removed(lanes_db):
     os.remove(os.path.join(folder, "Inbox", "served again.pdf"))
     text, blocking, _ = run_check(con)
     assert blocking == 0, text
+
+
+# --------------------------------------------------------------------------------------------------------- P4
+MID = "<made-up-id-1@example.com>"
+
+
+def _same_message_twice(folder, mid=MID):
+    """Two mailboxes' copies of one message: the same words, different delivery headers (so different bytes)."""
+    atts = [_text_att("notes.txt", "Notes.\n"), _png_att("photo.png", "white")]
+    a = _mail(folder, name="first.eml", mid=mid, attachments=atts, extra={"Received": "from mx1.example.com", "Delivered-To": "tenant@example.com"})
+    b = _mail(folder, name="second.eml", mid=mid, attachments=atts, extra={"Received": "from mx2.example.com by other", "Delivered-To": "roxy@example.com",
+                                                                            "X-Spam-Score": "0.1"})
+    assert a.read_bytes() != b.read_bytes()
+    return a, b
+
+
+def test_two_mailboxes_copies_of_one_message_go_in_once(lanes_db, stand_in):
+    folder = os.path.dirname(lanes_db)
+    _same_message_twice(folder)
+    con = connect(lanes_db)
+    first = arrive(con, "Inbox/first.eml", who="Hermes")
+    assert len(first["in_tray"]) == 3 and "same_message_id_as" not in first
+    before, docs = _tree(folder), con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    res = arrive(con, "Inbox/second.eml", who="Hermes")
+    assert res["in_tray"] == [] and res["made"] == [] and res["copy_of"]["original"] == "Inbox/first.eml"
+    assert res["copy_of"]["docs"] == [d["doc_id"] for d in first["in_tray"]]
+    assert _tree(folder) == before and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+    logs = _logs(con)
+    assert len(logs) == 2 and logs[1]["why"] == "the same message, by its Message-ID and content" and logs[1]["in_tray"] == []
+    assert logs[0]["message_id"] == MID == logs[1]["message_id"] and logs[0]["content_sha256"] == logs[1]["content_sha256"]
+    assert logs[1]["same_as"] == "Inbox/first.eml" and logs[1]["copy_of"] == [d["doc_id"] for d in first["in_tray"]]
+    assert arrive(con, "Inbox/second.eml", who="Hermes") == res and len(_logs(con)) == 2
+
+
+def test_the_same_message_id_with_a_changed_body_goes_in_and_is_flagged(lanes_db, stand_in):
+    folder = os.path.dirname(lanes_db)
+    _mail(folder, name="first.eml", mid=MID, body="The inspector comes Thursday at 9.")
+    _mail(folder, name="second.eml", mid=MID, body="The inspector now comes Friday at 9.")
+    con = connect(lanes_db)
+    first = arrive(con, "Inbox/first.eml", who="Hermes")
+    second = arrive(con, "Inbox/second.eml", who="Hermes")
+    assert len(first["in_tray"]) == 1 and len(second["in_tray"]) == 1 and "same_message_id_as" not in first
+    assert second["same_message_id_as"] == "Inbox/first.eml" and "flagged" in second["message"]
+    logs = _logs(con)
+    assert logs[1]["same_message_id_as"] == "Inbox/first.eml" and "same_message_id_as" not in logs[0]
+    assert logs[0]["content_sha256"] != logs[1]["content_sha256"]
+
+
+def test_an_email_with_no_message_id_is_never_matched_that_way(lanes_db, stand_in):
+    folder = os.path.dirname(lanes_db)
+    _same_message_twice(folder, mid=None)
+    con = connect(lanes_db)
+    first, second = arrive(con, "Inbox/first.eml", who="Hermes"), arrive(con, "Inbox/second.eml", who="Hermes")
+    assert len(first["in_tray"]) == 3
+    assert len(second["in_tray"]) >= 1 and "copy_of" not in second            # its photo is refused by fingerprint, but the email goes in
+    logs = _logs(con)
+    assert logs[0]["message_id"] is None and logs[1]["message_id"] is None and "same_message_id_as" not in logs[1]
+
+
+def test_delivery_headers_and_line_endings_do_not_change_the_content_fingerprint(lanes_db):
+    def fingerprint(raw):
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        return arrivals._content_sha(msg, arrivals._attachments(msg))
+    base = b"From: a@example.com\nTo: b@example.com\nDate: Tue, 10 Nov 2026 09:15:00 -0800\nSubject: Hi\nMessage-ID: <x@e>\n\nLine one\nLine two\n"
+    other = base.replace(b"Subject", b"Received: from elsewhere\nDelivered-To: c@example.com\nX-Anything: 1\nSubject")
+    crlf = base.replace(b"\n", b"\r\n")
+    assert fingerprint(base) == fingerprint(other) == fingerprint(crlf)
+    assert fingerprint(base) != fingerprint(base.replace(b"Hi", b"Ho"))

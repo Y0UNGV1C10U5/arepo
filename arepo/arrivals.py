@@ -332,6 +332,42 @@ def _copy_of(con, root: str, ext: str, sha: str):
     return (was.get("original"), list(was["in_tray"])) if was else None
 
 
+def _same_message(con, mid: str, content: str):
+    """(an earlier arrival with this Message-ID and this content, one with this Message-ID and other content), either may be
+    None. Only arrivals that put documents in the tray count."""
+    same = differs = None
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE ? ORDER BY seq",
+                                 (f"%{json.dumps(mid, ensure_ascii=False)}%",)):
+        d = json.loads(detail)
+        if d.get("message_id") != mid or not d.get("in_tray"):
+            continue
+        if d.get("content_sha256") == content:
+            same = same or d
+        else:
+            differs = differs or d
+    return same, differs
+
+
+def _content_sha(msg, atts: list) -> str:
+    """A fingerprint of what an email says, not of how it was delivered: the From, To, Cc, Date and Subject as text, the words
+    of its plain and web-page bodies with the line endings made alike, and each attachment's fingerprint (sorted). The
+    Received, Delivered-To and X- headers, which differ between two mailboxes' copies of one message, are left out."""
+    def text(part):
+        return _content(part).replace("\r\n", "\n").replace("\r", "\n") if part is not None else ""
+
+    heads = []
+    for k in ("From", "To", "Cc", "Date", "Subject"):
+        try:
+            heads.append(str(msg.get(k) or ""))
+        except Exception:
+            heads.append(" ".join(str(v) for name, v in msg.raw_items() if name.lower() == k.lower()))     # a header Python can't decode
+    plain, page = msg.get_body(preferencelist=("plain",)), msg.get_body(preferencelist=("html",))
+    body = {"headers": heads, "plain": text(plain if plain is not None and plain.get_content_type() == "text/plain" else None),
+            "html": text(page if page is not None and page.get_content_type() == "text/html" else None),
+            "attachments": sorted(a["sha256"] for a in atts)}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8", "replace")).hexdigest()
+
+
 def _attachments(msg) -> list:
     atts = []
     for part in msg.iter_attachments():
@@ -360,7 +396,8 @@ def _log_copy(con, who: str, root: str, original: str, sha: str, same_as: str, d
             if d.get("sha256") == sha and d.get("original") == rel and d.get("copy_of") is not None and not d.get("in_tray"):
                 break                                    # already written down: said once
         else:
-            audit(con, who, "arrive", None, {"original": rel, "sha256": sha, "same_as": same_as, "copy_of": docs, "why": f"a copy, {how}",
+            why = "the same message, by its Message-ID and content" if "Message-ID" in how else f"a copy, {how}"
+            audit(con, who, "arrive", None, {"original": rel, "sha256": sha, "same_as": same_as, "copy_of": docs, "why": why,
                                              "made": [], "in_tray": [], "not_taken": [], **extra})
         con.commit()
     except Exception:
@@ -447,14 +484,23 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         return made_at
 
     sha = sha256_file(real)
-    root, msg, atts = case_folder(con), None, []
+    root, msg, atts, mid, content, same_id = case_folder(con), None, [], None, None, None
     if ext in MAIL_EXT:                 # read the email first: whether it is a copy of one already here decides if anything is made
         with open(real, "rb") as f:
             msg = email.message_from_bytes(f.read(), policy=email.policy.default)
         atts = _attachments(msg)
+        mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
     was = _copy_of(con, root, ext, sha)           # the same file again would become a second copy of the same documents
+    how = "by fingerprint"
+    if was is None and mid:                       # the same message in other bytes (another mailbox's copy)
+        same, differs = _same_message(con, mid, content)
+        if same:
+            was, how = (same.get("original"), list(same["in_tray"])), "by its Message-ID and content"
+        elif differs:
+            same_id = differs.get("original")     # same Message-ID, other content: it goes in, flagged
     if was:
-        return _log_copy(con, who, root, real, sha, was[0], was[1], "by fingerprint", {})
+        return _log_copy(con, who, root, real, sha, was[0], was[1], how,
+                         {"message_id": mid, "content_sha256": content} if ext in MAIL_EXT else {})
     original = real
     if kept is None:                                   # from outside the case folder: the original is copied in first
         os.makedirs(folder, exist_ok=True)
@@ -543,6 +589,10 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                   "made": [{"file": rel(m["file"]), "sha256": m["sha256"], "made_by": m["made_by"], "from_file": rel(m["from_file"]),
                             "from_sha256": m["from_sha256"]} for m in made],
                   "in_tray": [d["doc_id"] for d in in_tray], "not_taken": [n["file"] for n in not_taken]}
+        if ext in MAIL_EXT:
+            logged["message_id"], logged["content_sha256"] = mid, content
+            if same_id:
+                logged["same_message_id_as"] = same_id
         if kept_beside:                 # each attachment kept beside the email, with its fingerprint (a forwarded email's included)
             logged["kept_beside"] = kept_beside
         if ext in SOUND_EXT and os.path.realpath(transcript).startswith(case_folder(con) + os.sep):
@@ -554,12 +604,14 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         raise
     msg = (f"{len(in_tray)} {'document is' if len(in_tray) == 1 else 'documents are'} in the tray, unread until intake reads them"
            + (f": {', '.join(d['doc_id'] for d in in_tray)}" if in_tray else "") + ".")
+    if same_id:
+        msg += f" It has the same Message-ID as {same_id} but different content, so it went in as new: flagged."
     if not_taken:
         msg += f" {len(not_taken)} couldn't go in: " + "; ".join(f"{n['file']}: {n['why']}" for n in not_taken)
     return {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "original_sha256": sha,
             "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"),
                       "from_file": os.path.relpath(m["from_file"], case_folder(con)).replace(os.sep, "/")} for m in made],
-            "in_tray": in_tray, "not_taken": not_taken, "message": msg}
+            "in_tray": in_tray, "not_taken": not_taken, "message": msg, **({"same_message_id_as": same_id} if same_id else {})}
 
 
 def _ext_for(content_type: str) -> str:
