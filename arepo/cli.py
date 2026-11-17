@@ -589,7 +589,7 @@ def cmd_arrive(a):
 
 
 def cmd_arrive_inbox(a):
-    from .arrivals import SMALL_PICTURE, arrive_inbox
+    from .arrivals import SMALL_PICTURE, _kept_said, arrive_inbox
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
                        progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
@@ -615,6 +615,8 @@ def cmd_arrive_inbox(a):
     print(f"Looked at {c['looked_at']} files in the Inbox that the record doesn't know.")
     print(f"Taken: {c['taken']} arrivals, {c['documents']} documents now in the tray from this run.")
     print(f"Copies of files already in the record: {c['copies']}.")
+    print(f"Flagged (taken, but the same Message-ID as an earlier arrival with other content): {c['flagged']}.")
+    print(f"Attachments kept beside their email: {_kept_said(c['kept_beside'])}.")
     print(f"Refused: office files {c['office_file']}, recordings without a transcript {c['recording']}, unknown kinds {c['unreadable_kind']}, "
           f"name used before {c['name_used']}, no PDF maker {c['no_maker']}, other {c['other']}.")
     print(f"In folders inside the Inbox, left alone: {c['in_a_folder']} files in {c['folders_left_alone']} folders"
