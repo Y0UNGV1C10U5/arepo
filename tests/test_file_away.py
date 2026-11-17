@@ -591,3 +591,66 @@ def test_a_refiled_documents_companions_are_checked_at_their_newest_place_only(l
     os.remove(os.path.join(folder, "Filed", path[0]))
     text, blocking, summ = run_check(con)
     assert blocking == 1 and summ["filed_companions_missing_or_changed"] == 1, text
+
+
+# ------------------------------------------------------------- a delivery folder stays whole, companions too (R114)
+def _recording_with_transcript_in_a_delivery(lanes_db, monkeypatch, tmp_path):
+    from arepo import arrivals
+    from arepo.receive import receive
+    folder = os.path.dirname(lanes_db)
+    os.makedirs(os.path.join(folder, "Inbox"), exist_ok=True)
+    delivery = tmp_path / "a delivery"
+    delivery.mkdir()
+    (delivery / "call.txt").write_text("Speaker 1: Nothing here is real.\n", encoding="utf-8")
+    receive(lanes_db, str(delivery), folder, batch="MADE-UP BACKUP", keep_in="Inbox/MADE-UP BACKUP", who="test")
+    with open(os.path.join(folder, "Inbox", "call.m4a"), "wb") as f:
+        f.write(b"\x00\x00\x00\x20ftypM4A made up")
+    page = _pdf(os.path.join(str(folder), "..", "made.pdf"), lines=("TRANSCRIPT OF A MADE-UP CALL", "Speaker 1: Nothing here is real."))
+    monkeypatch.setattr(arrivals, "page_to_pdf", lambda *a: (open(page, "rb").read(), "test converter"))
+    con = connect(lanes_db)
+    res = arrivals.arrive(con, "Inbox/call.m4a", who="Hermes", transcript="Inbox/MADE-UP BACKUP/call.txt", transcribed_by="a made-up program")
+    return con, folder, res["in_tray"][0]["doc_id"]
+
+
+def test_a_transcript_inside_a_delivery_folder_stays_there_when_the_recording_is_filed(lanes_db, monkeypatch, tmp_path):
+    from arepo.filing import file_away
+    con, folder, doc = _recording_with_transcript_in_a_delivery(lanes_db, monkeypatch, tmp_path)
+    inside = os.path.join(folder, "Inbox", "MADE-UP BACKUP", "call.txt")
+    before = sha256_file(inside)
+    assert json.loads(con.execute("SELECT detail_json FROM audit WHERE action = 'arrive'").fetchone()[0])["transcript"]["file"] == "Inbox/MADE-UP BACKUP/call.txt"
+    _take_in(con, doc)
+    r = file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    stem = f"Filed/Evidence/2026-11-01 Call with the office ({doc})"
+    assert os.path.isfile(inside) and sha256_file(inside) == before                      # the delivery folder is still whole
+    assert [(c["from"], c["to"]) for c in r["companions"]] == [("Inbox/call.m4a", stem + ".m4a")]
+    assert r["left_in_delivery"] == ["Inbox/MADE-UP BACKUP/call.txt"]
+    assert "Inbox/MADE-UP BACKUP/call.txt" in r["message"] and "stay whole until Andy says" in r["message"]
+    assert [c["from"] for c in json.loads(_log(con)[3])["companions"]] == ["Inbox/call.m4a"]
+    assert _files_in(os.path.join(folder, "Filed", "Evidence")) == [f"{stem[len('Filed/Evidence/'):]}.m4a", f"{stem[len('Filed/Evidence/'):]}.pdf"]
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text
+    os.remove(inside)                                                                    # the file left in place is still checked there
+    assert run_check(con)[1] >= 1
+
+
+@needs_a_maker
+def test_an_email_original_and_attachments_inside_a_delivery_folder_stay_there_too(lanes_db, tmp_path):
+    from arepo.arrivals import arrive
+    from arepo.filing import file_away
+    from arepo.receive import receive
+    folder = os.path.dirname(lanes_db)
+    eml = _email(folder)
+    delivery = tmp_path / "a delivery"
+    delivery.mkdir()
+    shutil.move(eml, str(delivery / "boiler.eml"))
+    receive(lanes_db, str(delivery), folder, batch="MADE-UP BACKUP", keep_in="Inbox/MADE-UP BACKUP", who="test")
+    con = connect(lanes_db)
+    res = arrive(con, "Inbox/MADE-UP BACKUP/boiler.eml", who="Hermes", source="emailed by the manager")
+    mail = res["in_tray"][0]["doc_id"]
+    _take_in(con, mail)
+    r = file_away(con, mail, kind="letters", title="Email about the boiler", date="2026-11-10", who="Hermes")
+    assert os.path.isfile(os.path.join(folder, "Inbox", "MADE-UP BACKUP", "boiler.eml"))
+    assert r["left_in_delivery"] == ["Inbox/MADE-UP BACKUP/boiler.eml"]
+    assert [c["from"] for c in r["companions"]] == [c["from"] for c in r["companions"] if "MADE-UP BACKUP" not in c["from"]]
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text

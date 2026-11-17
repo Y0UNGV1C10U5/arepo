@@ -10,7 +10,7 @@ The name is '<YYYY-MM-DD> <plain title> (<doc id>).<ext>': the document's own da
 the title in letters, numbers, spaces, dashes and apostrophes, at most 80 characters; the file's own ending. The doc id
 makes the name unique and findable from the record.
 
-What goes with it (its companions), when they're in the Inbox: the files its arrival's log ties to it that aren't
+What goes with it (its companions), when they're in the Inbox (one inside a delivery folder stays there, and the result says so): the files its arrival's log ties to it that aren't
 documents of their own. For the document made from an arrival's original (an email's PDF, a text file's or web page's
 PDF, a recording's transcript PDF): the original (the .eml, .txt, .html, .json or recording), a recording's transcript
 text, and what the arrival saved beside an email without putting it in the tray (an attachment intake can't read). For a
@@ -323,10 +323,15 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
         filed_already, used, plan, missing = moves(con), {os.path.basename(dest)}, [], []
         a_original = (_arrival(con, doc_id) or {}).get("original")
         old_stem = os.path.splitext(os.path.basename(src))[0]
+        left_in_delivery = []
         goes_with = ([(rel, sha_c, "filed") for rel, sha_c in _filed_with(con, root, doc_id, _rel(root, src))] if again
                      else _companions(con, root, d))
         for rel, want_c, role in goes_with:
             p = os.path.join(root, *rel.split("/"))
+            in_delivery = _in_delivery(_rel(root, os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))), deliveries)
+            if in_delivery and os.path.lexists(p):       # a delivery folder stays whole, its files too: this one stays where it is
+                left_in_delivery.append((rel, in_delivery))
+                continue
             if role == "filed" and not os.path.lexists(p):
                 raise ArepoError(f"{rel}, filed with {doc_id}, isn't where the log put it. Nothing was moved; put it back first.")
             if role != "filed" and ((rel, want_c) in filed_already or not os.path.lexists(p)):
@@ -372,6 +377,10 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
            "companions": [{"from": c["from"], "to": c["to"]} for c in detail["companions"]]}
     out["message"] = (f"{doc_id} is filed: {out['from']} → {out['to']} (the same file, by fingerprint)"
                       + (f", with {len(plan)} {'file' if len(plan) == 1 else 'files'} that go with it." if plan else "."))
+    if left_in_delivery:
+        out["left_in_delivery"] = [rel for rel, _ in left_in_delivery]
+        out["message"] += (" Left where it is, because delivery folders stay whole until Andy says: "
+                           + "; ".join(f"{rel} (in {folder}, '{deliveries[folder]}')" for rel, folder in left_in_delivery) + ".")
     if missing:
         out["not_found"] = missing
         out["message"] += f" Not found in the Inbox, so not moved: {', '.join(missing)}."
