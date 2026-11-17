@@ -257,3 +257,65 @@ def test_watch_itself_changes_nothing_on_disk_until_remember(mod, case):
     assert lines and not seen.exists()
     mod.remember(seen, memory)
     assert json.loads(seen.read_text())["files"].keys() == {"Inbox/one.eml"}
+
+
+# ------------------------------------------------------------------- finding 9: the watch opens no case file at all
+def _record_lost(db, folder, name="lost.pdf", moved_to="Inbox/moved copy.pdf"):
+    """A recorded document held in the Inbox whose file is gone from there, with a file of the same bytes sitting elsewhere."""
+    import hashlib
+    data = b"%PDF made up"
+    held = os.path.join(folder, "Inbox", name)                              # recorded here; no file is made here
+    _put(folder, moved_to, data)
+    con = connect(db)
+    con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, added_at, status, held_at, held_how) "
+                "SELECT 'DOC9002', case_id, ?, ?, ?, '2026-11-17', 'received', ?, 'copied in' FROM cases LIMIT 1",
+                (name, held, hashlib.sha256(data).hexdigest(), held))
+    con.commit()
+    con.close()
+
+
+def _spy(monkeypatch, folder):
+    """Record every fingerprinting and every open() of a path under the case folder."""
+    import builtins
+    from arepo import filing
+    calls, real_open, real_sha = [], builtins.open, filing.sha256_file
+
+    def sha(p, *a, **k):
+        calls.append(("fingerprint", str(p)))
+        return real_sha(p, *a, **k)
+
+    def opened(p, *a, **k):
+        if isinstance(p, (str, bytes, os.PathLike)) and os.fspath(p) and str(os.fspath(p)).startswith(folder):
+            calls.append(("open", str(os.fspath(p))))
+        return real_open(p, *a, **k)
+    monkeypatch.setattr(filing, "sha256_file", sha)
+    monkeypatch.setattr(builtins, "open", opened)
+    return calls
+
+
+def test_inbox_left_still_looks_for_a_missing_document_unless_told_not_to(case, monkeypatch):
+    from arepo.filing import inbox_left
+    db, folder, seen = case
+    _record_lost(db, folder)
+    calls = _spy(monkeypatch, folder)
+    con = connect(db)
+    try:
+        row = next(r for r in inbox_left(con)["items"] if r.get("doc_id") == "DOC9002")
+        assert row["missing"] and row["same_file_at"] == ["Inbox/moved copy.pdf"] and calls          # today's behaviour, kept as the default
+        del calls[:]
+        quiet = inbox_left(con, look_for_missing=False)
+        row = next(r for r in quiet["items"] if r.get("doc_id") == "DOC9002")
+        assert row["missing"] and "same_file_at" not in row and calls == []                         # still reported missing; nothing read
+        assert "looked for" not in quiet["note"] or "not looked for" in quiet["note"]
+    finally:
+        con.close()
+
+
+def test_the_watch_reads_no_case_file_even_when_a_recorded_document_is_missing(mod, case, monkeypatch):
+    db, folder, seen = case
+    _record_lost(db, folder)
+    _put(folder, "Inbox/new one.eml")
+    calls = _spy(monkeypatch, folder)
+    out = _look(mod, db, seen, T0)
+    assert calls == []                                                          # nothing fingerprinted, nothing opened under the case folder
+    assert "  Inbox/new one.eml" in out and not any("DOC9002" in l for l in out)

@@ -172,7 +172,8 @@ def _in_delivery(rel: str, deliveries: dict):
 # ------------------------------------------------------------------------------------ where a lost file is now
 def find_elsewhere(con, want: dict) -> dict:
     """{fingerprint: [where a file with it sits under Inbox/ or Filed/]} for each fingerprint in want ({fingerprint: its
-    size in bytes, or None}). Reads only; only files of a wanted size are fingerprinted, where the size is known."""
+    size in bytes, or None}). Changes nothing, but it does read: it opens and fingerprints files under Inbox/ and Filed/ (only
+    those of a wanted size, where the size is known)."""
     root, found = case_folder(con), {s: [] for s in want}
     if not want:
         return found
@@ -379,11 +380,13 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
 
 
 # ------------------------------------------------------------------------------------------- what's left in the Inbox
-def inbox_left(con) -> dict:
+def inbox_left(con, look_for_missing: bool = True) -> dict:
     """What's still in the case folder's Inbox: each record document held there (its id, file, and whether intake is done),
-    the files the record doesn't know, and each delivery folder kept there as one line. Names only; nothing is opened.
-    A document whose file isn't where the record says is looked for by its fingerprint under Inbox/ and Filed/, and where
-    it is now is reported, never recorded."""
+    the files the record doesn't know, and each delivery folder kept there as one line. The listing itself is by names only.
+    With look_for_missing (the default, for the plug and the command line), a document whose file isn't where the record
+    says is looked for by its fingerprint under Inbox/ and Filed/, which opens and reads files there; where it is now is
+    reported, never recorded. With look_for_missing=False nothing is opened or read: a missing document is still reported
+    as missing, but without 'same_file_at' (and a file that is its moved copy shows as not in the record)."""
     root = case_folder(con)
     inbox = os.path.join(root, INBOX)
     deliveries = _deliveries(con, root)
@@ -416,12 +419,13 @@ def inbox_left(con) -> dict:
         docs.append(row)
     sizes = _sizes(con)
     want = {(d["held_sha256"] or d["sha256"]): sizes.get(i) for i, d in lost.items() if (d["held_sha256"] or d["sha256"])}
-    found = find_elsewhere(con, want) if want else {}
+    found = find_elsewhere(con, want) if want and look_for_missing else {}
     same_as = {p: i for i, d in lost.items() for p in found.get(d["held_sha256"] or d["sha256"], [])}
     for row in docs:
         if row.get("missing"):
             d = lost[row["doc_id"]]
-            row["same_file_at"] = found.get(d["held_sha256"] or d["sha256"], [])
+            if look_for_missing:
+                row["same_file_at"] = found.get(d["held_sha256"] or d["sha256"], [])
     unknown, folders = [], []
     for dirpath, dirnames, filenames in os.walk(inbox):
         here = _rel(root, dirpath)
@@ -445,5 +449,7 @@ def inbox_left(con) -> dict:
     return {"items": items,
             "counts": {"documents": len(docs), "taken_in_not_filed": sum(1 for r in docs if r["intake"] == "done"),
                        "not_in_the_record": len(unknown), "delivery_folders": len(folders)},
-            "note": ("Names only: nothing in these files was opened or read. A document leaves the Inbox when it's filed "
+            "note": (("Names, except that a file missing from where the record says was looked for by fingerprint, which "
+                      "reads files under Inbox/ and Filed/. " if want and look_for_missing else
+                      "Names only: nothing in these files was opened or read. ") + "A document leaves the Inbox when it's filed "
                      "(intake_done with its kind and title, or file_away). Delivery folders stay whole until Andy says.")}
