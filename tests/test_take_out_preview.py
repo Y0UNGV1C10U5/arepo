@@ -24,7 +24,7 @@ def _file_sha(path) -> str:
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
 
-def _note(con, title="Quokka theory", body="The zorblax ferry schedule was altered after the tenant's complaint was received.", **kw):
+def _note(con, title="Quokka ferry theory", body="The zorblax ferry schedule was altered after the tenant's complaint was received.", **kw):
     return wb.add_note(con, kind="lead", title=title, body=body, who="Hermes", **kw)
 
 
