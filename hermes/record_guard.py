@@ -496,7 +496,7 @@ class Shell:
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
             rest = args if prog == "arepo" else args[args.index("-m") + 2:]
             sub = _subcommand(rest)
-            if sub == "taken-out" and "--show" in rest:          # R101: --show prints a hidden thing's words, so it is asked
+            if sub == "taken-out" and any(w == "--show" or w.startswith("--show=") for w in rest):          # R101: --show prints a hidden thing's words, so it is asked
                 sub = "taken-out --show"
             if sub in TICKS or sub == "taken-out --show":
                 other = self._other_record(rest)
