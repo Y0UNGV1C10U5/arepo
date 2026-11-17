@@ -186,7 +186,7 @@ def test_a_version_6_database_comes_up_to_7_with_the_new_guards(sample_db, tmp_p
     raw = sqlite3.connect(old)
     assert raw.execute("SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%ticked_kept'").fetchone()[0] == 3
     raw.close()
-    assert "up to version 10" in migrate(old, who="test")
+    assert "up to version 11" in migrate(old, who="test")
     con = connect(old)
     names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
     assert "clocks_changed_by_tick" in names and "row_versions_no_delete" in names and not any("ticked_kept" in n for n in names)

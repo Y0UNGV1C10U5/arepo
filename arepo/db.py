@@ -8,8 +8,8 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "10"
-MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9")   # versions 'arepo migrate' brings up to date in place
+SCHEMA_VERSION = "11"
+MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9", "10")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -187,6 +187,11 @@ def _lanes_and_next_moves(con: sqlite3.Connection) -> None:
         con.execute(stmt)
 
 
+def erase_triggers() -> list:
+    """The triggers schema 11 made again so that only the erase path can delete (every 'never delete' trigger gained a way for\n    arepo.erase to pass, and the log's 'never changed' trigger a narrow exception). They are dropped before schema.sql runs, so\n    a record brought up from any older version has the new ones, not the old ones that 'IF NOT EXISTS' would have left."""
+    return [st.split()[5] for st in schema_statements("CREATE TRIGGER") if "erasing" in st or st.split()[5] == "audit_no_update"]
+
+
 def _broken_links(con: sqlite3.Connection) -> str:
     rows = con.execute("PRAGMA foreign_key_check").fetchall()
     shown = "; ".join(f"a row of {r[0]} points at a missing row of {r[2]}" for r in rows[:5])
@@ -205,7 +210,11 @@ def migrate(path: str, who: str = "arepo") -> str:
     the rulings, the decisions owed, how things depend on each other, and when each outside channel was last read.
     8 to 9 adds the labels: the old record's own words for each moved-in item (arepo labels-from-legacy fills them in).
     9 to 10 lets a thing come off a front, only on Andy's yes, as its own change, and lets Andy take things out of view and bring
-    them back, each as its own change (nothing has come off a front or out of view yet)."""
+    them back, each as its own change (nothing has come off a front or out of view yet).
+    10 to 11 adds what erasing for good needs (R101, the second strength): the empty table `erasing`, and a way past every 'never
+    delete' trigger (and a narrow one past the log's 'never changed' trigger) that only arepo.erase can use, because it is filled and
+    emptied inside the one transaction that erases. Those triggers are made again; nothing else is touched, so with nothing erased
+    every existing row is byte for byte what it was (the only new row is this migration's own log line)."""
     con = connect(path, check_version=False)
     counts = {}
     try:
@@ -223,7 +232,7 @@ def migrate(path: str, who: str = "arepo") -> str:
         # leaves nothing behind. Everything already there is left exactly as it is.
         have = {t: {r[1] for r in con.execute(f"PRAGMA table_info({t})")} for t in {t for t, _, _ in EARLY_COLUMNS}}
         columns = "".join(f"ALTER TABLE {t} ADD COLUMN {c} {decl};\n" for t, c, decl in EARLY_COLUMNS if c not in have[t])
-        drops = "".join(f"DROP TRIGGER IF EXISTS {t};\n" for t in OLD_TRIGGERS)
+        drops = "".join(f"DROP TRIGGER IF EXISTS {t};\n" for t in list(OLD_TRIGGERS) + erase_triggers())
         con.executescript("BEGIN IMMEDIATE;\n" + columns + drops + resources.files("arepo").joinpath("schema.sql").read_text(encoding="utf-8"))
         if v == "2":
             counts = _fingerprint_held(con)
@@ -356,13 +365,41 @@ def verify_backup(live: str, backup_path: str) -> dict:
 
 
 def next_id(con: sqlite3.Connection, table: str, column: str, prefix: str, width: int = 0) -> str:
-    """The next free id like OI7 or DOC0379: one more than the highest number already used with that prefix."""
+    """The next free id like OI7 or DOC0379: one more than the highest number already used with that prefix, counting the
+    numbers of things erased for good too: an erased number is never given to anything else (R101)."""
     best = 0
     for (v,) in con.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE ?", (prefix + "%",)):
         tail = v[len(prefix):]
         if tail.isdigit():
             best = max(best, int(tail))
+    best = max(best, highest_retired(con, prefix))
     return f"{prefix}{best + 1:0{width}d}" if width else f"{prefix}{best + 1}"
+
+
+def retired_ids(con: sqlite3.Connection) -> set:
+    """Every number that belonged to something erased for good: the things themselves and what went with them (a document's
+    pages, stamps, banked entries and pictures). Never given out again."""
+    out = set()
+    try:
+        rows = con.execute("SELECT item_id, detail_json FROM taken_out WHERE change = 'erased'").fetchall()
+    except sqlite3.OperationalError:
+        return out
+    for r in rows:
+        out.add(r[0])
+        try:
+            out |= set(json.loads(r[1] or "{}").get("retired") or [])
+        except ValueError:
+            pass
+    return out
+
+
+def highest_retired(con: sqlite3.Connection, prefix: str) -> int:
+    best = 0
+    for v in retired_ids(con):
+        tail = v[len(prefix):] if v.startswith(prefix) else ""
+        if tail.isdigit():
+            best = max(best, int(tail))
+    return best
 
 
 def get_meta(con: sqlite3.Connection, key: str):
@@ -407,16 +444,65 @@ def audit(con: sqlite3.Connection, actor: str, action: str, object_id=None, deta
     return h
 
 
+def placeholder_of(detail_json):
+    """The take-out line a blanked log line points at, or None if this line still holds its words. A blanked line's words are
+    exactly {"taken out": <the seq of the take-out line that records it>} (R101, erase for good)."""
+    if not detail_json.startswith('{"taken out":'):
+        return None
+    try:
+        d = json.loads(detail_json)
+    except ValueError:
+        return None
+    s = d.get("taken out") if isinstance(d, dict) and set(d) == {"taken out"} else None
+    return s if isinstance(s, int) and not isinstance(s, bool) and canonical(d) == detail_json else None
+
+
 def verify_audit(con: sqlite3.Connection):
-    """Walk the audit chain. Returns (total_rows, first_bad_seq or None)."""
+    """Walk the audit chain. Returns (total_rows, first_bad_seq or None).
+
+    A line whose words were blanked on Andy's word (erase for good) can't be worked out again, so it is proved by its place in
+    the chain instead: (a) its prev_hash is the previous line's hash; (b) the next line, worked out in full, covers its hash;
+    (c) a later take-out line, worked out in full, recorded its hash, time, who, kind of change and number; (d) its words are
+    exactly the placeholder naming that take-out line. And the other way round: every line a take-out line says it blanked is
+    blanked. A blanked line with no take-out line behind it, or a take-out line naming a line that isn't blanked, is bad."""
     total = con.execute("SELECT count(*) FROM audit").fetchone()[0]
     prev = GENESIS
-    for row in con.execute("SELECT * FROM audit ORDER BY seq"):
-        expected = _row_hash(prev, row["at"], row["actor"], row["action"], row["object_id"], row["detail_json"])
-        if row["prev_hash"] != prev or row["hash"] != expected:
-            return total, row["seq"]
+    rows = con.execute("SELECT * FROM audit ORDER BY seq").fetchall()
+    blanked, bad = {}, []
+    for row in rows:
+        pointer = placeholder_of(row["detail_json"])
+        if pointer is None:
+            expected = _row_hash(prev, row["at"], row["actor"], row["action"], row["object_id"], row["detail_json"])
+            if row["prev_hash"] != prev or row["hash"] != expected:
+                return total, row["seq"]
+        else:
+            if row["prev_hash"] != prev:
+                return total, row["seq"]
+            blanked[row["seq"]] = (pointer, row)
         prev = row["hash"]
-    return total, None
+    lines = {r["seq"]: r for r in rows}
+    for seq, (pointer, row) in blanked.items():
+        t = lines.get(pointer)
+        named = None
+        if t is not None and pointer > seq and t["action"] == "take-out" and pointer not in blanked:
+            try:
+                named = (json.loads(t["detail_json"]).get("blanked") or {}).get(str(seq))
+            except ValueError:
+                named = None
+        mine = {"hash": row["hash"], "at": row["at"], "actor": row["actor"], "action": row["action"], "object": row["object_id"]}
+        if not isinstance(named, dict) or any(named.get(k) != v for k, v in mine.items()) or not named.get("detail_sha256"):
+            bad.append(seq)
+    for t in rows:
+        if t["action"] == "take-out" and t["seq"] not in blanked and '"blanked"' in t["detail_json"]:
+            try:
+                names = (json.loads(t["detail_json"]).get("blanked") or {})
+            except ValueError:
+                names = {}
+            for s in names:
+                if not s.isdigit() or int(s) not in blanked or blanked[int(s)][0] != t["seq"]:
+                    bad.append(t["seq"])
+                    break
+    return total, (min(bad) if bad else None)
 
 
 def sha256_file(path: str) -> str:

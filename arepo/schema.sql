@@ -1,4 +1,4 @@
--- Arepo case database, schema version 7. One database file holds one case.
+-- Arepo case database, schema version 11 (see the notes on each version below). One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
@@ -11,6 +11,7 @@
 -- Version 7 lets a clock, letter or contradiction already in the record be changed, by a proposal ticked like any other:
 -- every version of the row is kept, with why it changed, who ticked it and what the change rests on; a clock gets a
 -- status (a vacated hearing stops being live); and no clock, letter or contradiction is ever deleted.
+-- Version 11 (R101, erase for good) adds the table erasing and lets only arepo.erase pass the 'never delete' triggers.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -18,6 +19,13 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+-- Erasing for good (R101): the ids being erased, filled and emptied inside the one transaction that erases them, so it is empty
+-- whenever anyone else looks. The "no delete" triggers let a row go only while its id is here. (A main table, because SQLite
+-- triggers can't see temporary ones.) The record check turns red if it is ever found with anything in it.
+CREATE TABLE IF NOT EXISTS erasing (
+  item_id TEXT PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS cases (
@@ -134,7 +142,7 @@ CREATE TRIGGER IF NOT EXISTS intake_text_after_eyes BEFORE UPDATE ON page_review
   (NEW.extract_methods IS NOT NULL AND NEW.contested_flag = 'yes' AND NEW.mark_read_primary IS NULL) OR
   (NEW.disagreement_note IS NOT NULL AND NEW.extract_methods IS NULL))
 BEGIN SELECT RAISE(ABORT, 'Eyes first: the look (and, where a mark decides something, its reading from a close-up) comes before the machine text, and what the text says that the page does not comes after it.'); END;
-CREATE TRIGGER IF NOT EXISTS intake_looks_no_delete BEFORE DELETE ON page_reviews WHEN OLD.intake_doc IS NOT NULL
+CREATE TRIGGER IF NOT EXISTS intake_looks_no_delete BEFORE DELETE ON page_reviews WHEN (OLD.intake_doc IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.intake_doc, OLD.page_id))
 BEGIN SELECT RAISE(ABORT, 'An intake look is kept.'); END;
 
 -- One row per document taken in: what the file really is, and where the intake stands.
@@ -154,7 +162,7 @@ CREATE TABLE IF NOT EXISTS intakes (
   completed_at TEXT,
   completed_by TEXT
 );
-CREATE TRIGGER IF NOT EXISTS intakes_no_delete BEFORE DELETE ON intakes
+CREATE TRIGGER IF NOT EXISTS intakes_no_delete BEFORE DELETE ON intakes WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.doc_id))
 BEGIN SELECT RAISE(ABORT, 'An intake is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS intakes_no_replace BEFORE INSERT ON intakes WHEN EXISTS (SELECT 1 FROM intakes WHERE doc_id = NEW.doc_id)
 BEGIN SELECT RAISE(ABORT, 'A document is taken in once.'); END;
@@ -177,7 +185,8 @@ CREATE TABLE IF NOT EXISTS renders (
 );
 CREATE INDEX IF NOT EXISTS renders_page ON renders(page_id);
 CREATE TRIGGER IF NOT EXISTS renders_no_update BEFORE UPDATE ON renders BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
-CREATE TRIGGER IF NOT EXISTS renders_no_delete BEFORE DELETE ON renders BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
+CREATE TRIGGER IF NOT EXISTS renders_no_delete BEFORE DELETE ON renders WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.page_id))
+BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
 CREATE TRIGGER IF NOT EXISTS renders_no_replace BEFORE INSERT ON renders WHEN EXISTS (SELECT 1 FROM renders WHERE render_id = NEW.render_id)
 BEGIN SELECT RAISE(ABORT, 'A render is kept as made.'); END;
 
@@ -281,7 +290,7 @@ CREATE TABLE IF NOT EXISTS row_versions (
 );
 CREATE TRIGGER IF NOT EXISTS row_versions_no_update BEFORE UPDATE ON row_versions
 BEGIN SELECT RAISE(ABORT, 'Every version is kept as made.'); END;
-CREATE TRIGGER IF NOT EXISTS row_versions_no_delete BEFORE DELETE ON row_versions
+CREATE TRIGGER IF NOT EXISTS row_versions_no_delete BEFORE DELETE ON row_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.row_id))
 BEGIN SELECT RAISE(ABORT, 'Every version is kept as made.'); END;
 
 -- A clock, letter or contradiction is never deleted, and changes only by a ticked change: the row moves to its next version,
@@ -297,7 +306,7 @@ CREATE TRIGGER IF NOT EXISTS clocks_due_day_kept BEFORE UPDATE OF due_date, due_
 WHEN (OLD.from_proposal IS NOT NULL OR OLD.version > 1)
  AND NOT (NEW.version = OLD.version + 1 AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.clock_id AND version = NEW.version))
 BEGIN SELECT RAISE(ABORT, 'A clock changes only by a ticked change, and every version is kept.'); END;
-CREATE TRIGGER IF NOT EXISTS clocks_no_delete BEFORE DELETE ON clocks
+CREATE TRIGGER IF NOT EXISTS clocks_no_delete BEFORE DELETE ON clocks WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.clock_id))
 BEGIN SELECT RAISE(ABORT, 'A clock is never deleted. One that no longer counts gets a status, by a ticked change.'); END;
 CREATE TRIGGER IF NOT EXISTS clocks_no_replace BEFORE INSERT ON clocks WHEN EXISTS (SELECT 1 FROM clocks WHERE clock_id = NEW.clock_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a clock with that number; a new clock takes the next number.'); END;
@@ -305,7 +314,7 @@ CREATE TRIGGER IF NOT EXISTS correspondence_changed_by_tick BEFORE UPDATE ON cor
 WHEN NOT (NEW.version = OLD.version + 1 AND NEW.corr_id = OLD.corr_id
           AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.corr_id AND version = NEW.version))
 BEGIN SELECT RAISE(ABORT, 'A letter changes only by a ticked change, and every version is kept.'); END;
-CREATE TRIGGER IF NOT EXISTS correspondence_no_delete BEFORE DELETE ON correspondence
+CREATE TRIGGER IF NOT EXISTS correspondence_no_delete BEFORE DELETE ON correspondence WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.corr_id))
 BEGIN SELECT RAISE(ABORT, 'A letter is never deleted. A change to it is ticked in, and every version is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS correspondence_no_replace BEFORE INSERT ON correspondence WHEN EXISTS (SELECT 1 FROM correspondence WHERE corr_id = NEW.corr_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a letter with that number; a new letter takes the next number.'); END;
@@ -313,7 +322,7 @@ CREATE TRIGGER IF NOT EXISTS contradictions_changed_by_tick BEFORE UPDATE ON con
 WHEN NOT (NEW.version = OLD.version + 1 AND NEW.d_id = OLD.d_id
           AND EXISTS (SELECT 1 FROM row_versions WHERE row_id = NEW.d_id AND version = NEW.version))
 BEGIN SELECT RAISE(ABORT, 'A contradiction changes only by a ticked change, and every version is kept.'); END;
-CREATE TRIGGER IF NOT EXISTS contradictions_no_delete BEFORE DELETE ON contradictions
+CREATE TRIGGER IF NOT EXISTS contradictions_no_delete BEFORE DELETE ON contradictions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.d_id))
 BEGIN SELECT RAISE(ABORT, 'A contradiction is never deleted. One that is resolved gets a status, by a ticked change.'); END;
 CREATE TRIGGER IF NOT EXISTS contradictions_no_replace BEFORE INSERT ON contradictions WHEN EXISTS (SELECT 1 FROM contradictions WHERE d_id = NEW.d_id)
 BEGIN SELECT RAISE(ABORT, 'There is already a contradiction with that number; a new one takes the next number.'); END;
@@ -329,7 +338,7 @@ CREATE TABLE IF NOT EXISTS row_sources (
 CREATE INDEX IF NOT EXISTS row_sources_target ON row_sources(target_id);
 CREATE TRIGGER IF NOT EXISTS row_sources_no_update BEFORE UPDATE ON row_sources
 BEGIN SELECT RAISE(ABORT, 'What a row ticked in rests on is kept as made.'); END;
-CREATE TRIGGER IF NOT EXISTS row_sources_no_delete BEFORE DELETE ON row_sources
+CREATE TRIGGER IF NOT EXISTS row_sources_no_delete BEFORE DELETE ON row_sources WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.row_id))
 BEGIN SELECT RAISE(ABORT, 'What a row ticked in rests on is kept as made.'); END;
 CREATE TRIGGER IF NOT EXISTS row_sources_no_replace BEFORE INSERT ON row_sources
 WHEN EXISTS (SELECT 1 FROM row_sources WHERE row_id = NEW.row_id AND target_id = NEW.target_id)
@@ -466,14 +475,14 @@ BEGIN
   INSERT INTO note_versions(note_id, version, kind, title, body, status, came_from, jogged_by, changed_at, changed_by, why, next_move, merged_into)
   VALUES (NEW.note_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.status, NEW.came_from, NEW.jogged_by, NEW.changed_at, NEW.changed_by, NEW.why, NEW.next_move, NEW.merged_into);
 END;
-CREATE TRIGGER IF NOT EXISTS notes_no_delete BEFORE DELETE ON notes
+CREATE TRIGGER IF NOT EXISTS notes_no_delete BEFORE DELETE ON notes WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.note_id))
 BEGIN SELECT RAISE(ABORT, 'Working notes are kept. Mark one parked or a dead end instead.'); END;
 -- 'INSERT OR REPLACE' would delete a row and write another in its place without firing a delete trigger; these stop it.
 CREATE TRIGGER IF NOT EXISTS notes_no_replace BEFORE INSERT ON notes WHEN EXISTS (SELECT 1 FROM notes WHERE note_id = NEW.note_id)
 BEGIN SELECT RAISE(ABORT, 'Working notes are kept: one can''t be written over. A note changes only by adding a version.'); END;
 CREATE TRIGGER IF NOT EXISTS note_versions_no_update BEFORE UPDATE ON note_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS note_versions_no_delete BEFORE DELETE ON note_versions
+CREATE TRIGGER IF NOT EXISTS note_versions_no_delete BEFORE DELETE ON note_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.note_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of a working note is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS note_versions_no_replace BEFORE INSERT ON note_versions
 WHEN EXISTS (SELECT 1 FROM note_versions WHERE note_id = NEW.note_id AND version = NEW.version)
@@ -494,7 +503,7 @@ WHEN EXISTS (SELECT 1 FROM note_links WHERE note_id = NEW.note_id AND target_id 
 BEGIN SELECT RAISE(IGNORE); END;
 CREATE TRIGGER IF NOT EXISTS note_links_no_update BEFORE UPDATE ON note_links
 BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
-CREATE TRIGGER IF NOT EXISTS note_links_no_delete BEFORE DELETE ON note_links
+CREATE TRIGGER IF NOT EXISTS note_links_no_delete BEFORE DELETE ON note_links WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.note_id, OLD.target_id))
 BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 
 -- Settled statements: what a person has decided to stand behind, in their own words as of the day they settled it.
@@ -513,7 +522,7 @@ CREATE TABLE IF NOT EXISTS statements (
 );
 CREATE TRIGGER IF NOT EXISTS statements_no_update BEFORE UPDATE ON statements
 BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
-CREATE TRIGGER IF NOT EXISTS statements_no_delete BEFORE DELETE ON statements
+CREATE TRIGGER IF NOT EXISTS statements_no_delete BEFORE DELETE ON statements WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.statement_id))
 BEGIN SELECT RAISE(ABORT, 'A settled statement is kept as written. To correct it, settle a new one that replaces it.'); END;
 CREATE TRIGGER IF NOT EXISTS statements_no_replace BEFORE INSERT ON statements
 WHEN EXISTS (SELECT 1 FROM statements WHERE statement_id = NEW.statement_id)
@@ -573,11 +582,11 @@ BEGIN
   INSERT INTO front_versions(front_id, version, kind, title, aim, position, win_if, lose_if, state, came_from, changed_at, changed_by, why)
   VALUES (NEW.front_id, NEW.version, NEW.kind, NEW.title, NEW.aim, NEW.position, NEW.win_if, NEW.lose_if, NEW.state, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
 END;
-CREATE TRIGGER IF NOT EXISTS fronts_no_delete BEFORE DELETE ON fronts
+CREATE TRIGGER IF NOT EXISTS fronts_no_delete BEFORE DELETE ON fronts WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.front_id))
 BEGIN SELECT RAISE(ABORT, 'Fronts are kept. Mark one paused, won, lost or dropped instead.'); END;
 CREATE TRIGGER IF NOT EXISTS front_versions_no_update BEFORE UPDATE ON front_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS front_versions_no_delete BEFORE DELETE ON front_versions
+CREATE TRIGGER IF NOT EXISTS front_versions_no_delete BEFORE DELETE ON front_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.front_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of a front is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS fronts_no_replace BEFORE INSERT ON fronts WHEN EXISTS (SELECT 1 FROM fronts WHERE front_id = NEW.front_id)
 BEGIN SELECT RAISE(ABORT, 'Fronts are kept: one can''t be written over. A front changes only by adding a version.'); END;
@@ -634,11 +643,11 @@ BEGIN
   INSERT INTO evidence_versions(item_id, version, kind, title, body, state, coming_from, settled_by, came_from, changed_at, changed_by, why)
   VALUES (NEW.item_id, NEW.version, NEW.kind, NEW.title, NEW.body, NEW.state, NEW.coming_from, NEW.settled_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
 END;
-CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence_wanted
+CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence_wanted WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.item_id))
 BEGIN SELECT RAISE(ABORT, 'Evidence-wanted items are kept. Mark one held or not held instead.'); END;
 CREATE TRIGGER IF NOT EXISTS evidence_versions_no_update BEFORE UPDATE ON evidence_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS evidence_versions_no_delete BEFORE DELETE ON evidence_versions
+CREATE TRIGGER IF NOT EXISTS evidence_versions_no_delete BEFORE DELETE ON evidence_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.item_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of an evidence-wanted item is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS evidence_no_replace BEFORE INSERT ON evidence_wanted WHEN EXISTS (SELECT 1 FROM evidence_wanted WHERE item_id = NEW.item_id)
 BEGIN SELECT RAISE(ABORT, 'Evidence-wanted items are kept: one can''t be written over. An item changes only by adding a version.'); END;
@@ -691,11 +700,11 @@ BEGIN
   INSERT INTO draft_versions(draft_id, version, title, kind, front_id, status, current_file, came_from, changed_at, changed_by, why)
   VALUES (NEW.draft_id, NEW.version, NEW.title, NEW.kind, NEW.front_id, NEW.status, NEW.current_file, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
 END;
-CREATE TRIGGER IF NOT EXISTS drafts_no_delete BEFORE DELETE ON drafts
+CREATE TRIGGER IF NOT EXISTS drafts_no_delete BEFORE DELETE ON drafts WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.draft_id))
 BEGIN SELECT RAISE(ABORT, 'Drafts are kept. Every version stays, whatever happened to it.'); END;
 CREATE TRIGGER IF NOT EXISTS draft_versions_no_update BEFORE UPDATE ON draft_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS draft_versions_no_delete BEFORE DELETE ON draft_versions
+CREATE TRIGGER IF NOT EXISTS draft_versions_no_delete BEFORE DELETE ON draft_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.draft_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of a draft is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS drafts_no_replace BEFORE INSERT ON drafts WHEN EXISTS (SELECT 1 FROM drafts WHERE draft_id = NEW.draft_id)
 BEGIN SELECT RAISE(ABORT, 'Drafts are kept: one can''t be written over. A draft changes only by adding a version.'); END;
@@ -717,7 +726,7 @@ CREATE TABLE IF NOT EXISTS draft_files (
 );
 CREATE TRIGGER IF NOT EXISTS draft_files_no_update BEFORE UPDATE ON draft_files
 BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
-CREATE TRIGGER IF NOT EXISTS draft_files_no_delete BEFORE DELETE ON draft_files
+CREATE TRIGGER IF NOT EXISTS draft_files_no_delete BEFORE DELETE ON draft_files WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.draft_id, OLD.draft_id || ' file ' || OLD.file_no))
 BEGIN SELECT RAISE(ABORT, 'A recorded draft file is kept as it was. A new version is a new file.'); END;
 CREATE TRIGGER IF NOT EXISTS draft_files_no_replace BEFORE INSERT ON draft_files
 WHEN EXISTS (SELECT 1 FROM draft_files WHERE draft_id = NEW.draft_id AND file_no = NEW.file_no)
@@ -738,7 +747,7 @@ WHEN EXISTS (SELECT 1 FROM lane_links WHERE from_id = NEW.from_id AND target_id 
 BEGIN SELECT RAISE(IGNORE); END;
 CREATE TRIGGER IF NOT EXISTS lane_links_no_update BEFORE UPDATE ON lane_links
 BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
-CREATE TRIGGER IF NOT EXISTS lane_links_no_delete BEFORE DELETE ON lane_links
+CREATE TRIGGER IF NOT EXISTS lane_links_no_delete BEFORE DELETE ON lane_links WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.from_id, OLD.target_id))
 BEGIN SELECT RAISE(ABORT, 'A link is kept as it was made.'); END;
 
 -- Taking a thing off a front (version 10): only on Andy's yes, and recorded as its own change. The link it hung by stays as it
@@ -757,7 +766,7 @@ CREATE TABLE IF NOT EXISTS front_changes (
 CREATE INDEX IF NOT EXISTS front_changes_pair ON front_changes(front_id, item_id);
 CREATE TRIGGER IF NOT EXISTS front_changes_no_update BEFORE UPDATE ON front_changes
 BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
-CREATE TRIGGER IF NOT EXISTS front_changes_no_delete BEFORE DELETE ON front_changes
+CREATE TRIGGER IF NOT EXISTS front_changes_no_delete BEFORE DELETE ON front_changes WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.front_id, OLD.item_id))
 BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
 CREATE TRIGGER IF NOT EXISTS front_changes_no_replace BEFORE INSERT ON front_changes WHEN EXISTS (SELECT 1 FROM front_changes WHERE seq = NEW.seq)
 BEGIN SELECT RAISE(ABORT, 'A change to what hangs on a front is kept as it was recorded.'); END;
@@ -831,7 +840,18 @@ CREATE TABLE IF NOT EXISTS audit (
   hash        TEXT NOT NULL
 );
 
+-- The one narrow exception (R101, erase for good): a line may have its words blanked, and nothing else about it changes, when a
+-- later take-out line records this line's fingerprint, time, who, kind of change and number, and the blanked words are exactly the
+-- placeholder that names that take-out line. A line's fingerprint column is never touched, so every later line still covers it.
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
+WHEN NOT (NEW.seq IS OLD.seq AND NEW.at IS OLD.at AND NEW.actor IS OLD.actor AND NEW.action IS OLD.action
+          AND NEW.object_id IS OLD.object_id AND NEW.prev_hash IS OLD.prev_hash AND NEW.hash IS OLD.hash
+          AND OLD.detail_json NOT LIKE '{"taken out":%' AND OLD.action NOT IN ('take-out', 'bring-back')
+          AND json_extract(NEW.detail_json, '$."taken out"') IS NOT NULL
+          AND NEW.detail_json = '{"taken out":' || CAST(json_extract(NEW.detail_json, '$."taken out"') AS TEXT) || '}'
+          AND EXISTS (SELECT 1 FROM audit t WHERE t.seq = json_extract(NEW.detail_json, '$."taken out"') AND t.seq > OLD.seq
+                      AND t.action = 'take-out' AND json_extract(t.detail_json, '$.change') = 'erased'
+                      AND json_extract(t.detail_json, '$.blanked."' || OLD.seq || '".hash') = OLD.hash))
 BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit
 BEGIN SELECT RAISE(ABORT, 'The audit log can only be added to, never changed.'); END;
@@ -896,11 +916,11 @@ BEGIN
   INSERT INTO ruling_versions(ruling_id, version, title, words, ruled_on, source, status, superseded_by, came_from, changed_at, changed_by, why)
   VALUES (NEW.ruling_id, NEW.version, NEW.title, NEW.words, NEW.ruled_on, NEW.source, NEW.status, NEW.superseded_by, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
 END;
-CREATE TRIGGER IF NOT EXISTS rulings_no_delete BEFORE DELETE ON rulings
+CREATE TRIGGER IF NOT EXISTS rulings_no_delete BEFORE DELETE ON rulings WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.ruling_id))
 BEGIN SELECT RAISE(ABORT, 'Every ruling is kept. Change its status instead.'); END;
 CREATE TRIGGER IF NOT EXISTS ruling_versions_no_update BEFORE UPDATE ON ruling_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a ruling is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS ruling_versions_no_delete BEFORE DELETE ON ruling_versions
+CREATE TRIGGER IF NOT EXISTS ruling_versions_no_delete BEFORE DELETE ON ruling_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.ruling_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of a ruling is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS rulings_no_replace BEFORE INSERT ON rulings WHEN EXISTS (SELECT 1 FROM rulings WHERE ruling_id = NEW.ruling_id)
 BEGIN SELECT RAISE(ABORT, 'A ruling can''t be written over; it changes only by adding a version.'); END;
@@ -952,11 +972,11 @@ BEGIN
   INSERT INTO decision_versions(decision_id, version, question, blocks, status, answer, asked_on, came_from, changed_at, changed_by, why)
   VALUES (NEW.decision_id, NEW.version, NEW.question, NEW.blocks, NEW.status, NEW.answer, NEW.asked_on, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
 END;
-CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
+CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.decision_id))
 BEGIN SELECT RAISE(ABORT, 'Every decision owed is kept. Change its status instead.'); END;
 CREATE TRIGGER IF NOT EXISTS decision_versions_no_update BEFORE UPDATE ON decision_versions
 BEGIN SELECT RAISE(ABORT, 'Every version of a decision owed is kept as it was written.'); END;
-CREATE TRIGGER IF NOT EXISTS decision_versions_no_delete BEFORE DELETE ON decision_versions
+CREATE TRIGGER IF NOT EXISTS decision_versions_no_delete BEFORE DELETE ON decision_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.decision_id))
 BEGIN SELECT RAISE(ABORT, 'Every version of a decision owed is kept as it was written.'); END;
 CREATE TRIGGER IF NOT EXISTS decisions_no_replace BEFORE INSERT ON decisions WHEN EXISTS (SELECT 1 FROM decisions WHERE decision_id = NEW.decision_id)
 BEGIN SELECT RAISE(ABORT, 'A decision owed can''t be written over; it changes only by adding a version.'); END;
@@ -984,7 +1004,7 @@ CREATE TRIGGER IF NOT EXISTS depends_only_ended BEFORE UPDATE ON depends
 WHEN NOT (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.from_id = OLD.from_id AND NEW.kind = OLD.kind
           AND NEW.on_id = OLD.on_id AND NEW.why IS OLD.why AND NEW.added_at = OLD.added_at AND NEW.added_by = OLD.added_by)
 BEGIN SELECT RAISE(ABORT, 'A dependency is kept as it was made; one that no longer holds is ended, once.'); END;
-CREATE TRIGGER IF NOT EXISTS depends_no_delete BEFORE DELETE ON depends
+CREATE TRIGGER IF NOT EXISTS depends_no_delete BEFORE DELETE ON depends WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.from_id, OLD.on_id))
 BEGIN SELECT RAISE(ABORT, 'A dependency is kept as it was made; one that no longer holds is ended, not deleted.'); END;
 
 -- When each outside channel was last read in full (Gmail, the court portal, e-filing, paper mail, Proton), by whom and how.
@@ -1014,7 +1034,7 @@ CREATE TABLE IF NOT EXISTS labels (
 );
 CREATE TRIGGER IF NOT EXISTS labels_no_update BEFORE UPDATE ON labels
 BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: once set, it never changes.'); END;
-CREATE TRIGGER IF NOT EXISTS labels_no_delete BEFORE DELETE ON labels
+CREATE TRIGGER IF NOT EXISTS labels_no_delete BEFORE DELETE ON labels WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.object_id))
 BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: it is kept.'); END;
 CREATE TRIGGER IF NOT EXISTS labels_no_replace BEFORE INSERT ON labels WHEN EXISTS (SELECT 1 FROM labels WHERE object_id = NEW.object_id)
 BEGIN SELECT RAISE(ABORT, 'A label is the old record''s own words: once set, it never changes.'); END;
@@ -1040,7 +1060,7 @@ BEGIN SELECT RAISE(ABORT, 'A fingerprint the log vouched for is kept as it was m
 
 CREATE TRIGGER IF NOT EXISTS facts_kept BEFORE UPDATE ON facts
 BEGIN SELECT RAISE(ABORT, 'A fact is kept as it went into the record. One that''s wrong is answered by another fact, ticked in.'); END;
-CREATE TRIGGER IF NOT EXISTS facts_no_delete BEFORE DELETE ON facts
+CREATE TRIGGER IF NOT EXISTS facts_no_delete BEFORE DELETE ON facts WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.fact_id))
 BEGIN SELECT RAISE(ABORT, 'Facts are kept. One that''s wrong is answered by another fact, ticked in.'); END;
 CREATE TRIGGER IF NOT EXISTS facts_no_replace BEFORE INSERT ON facts WHEN EXISTS (SELECT 1 FROM facts WHERE fact_id = NEW.fact_id)
 BEGIN SELECT RAISE(ABORT, 'A fact is kept as it went into the record: one can''t be written over.'); END;
@@ -1049,7 +1069,7 @@ CREATE TRIGGER IF NOT EXISTS fact_sources_kept BEFORE UPDATE ON fact_sources
 WHEN NOT (OLD.resolved = 0 AND NEW.resolved = 1 AND NEW.source_id = OLD.source_id AND NEW.fact_id = OLD.fact_id
           AND NEW.ref_text = OLD.ref_text AND NEW.ref_kind = OLD.ref_kind AND NEW.note IS OLD.note)
 BEGIN SELECT RAISE(ABORT, 'What a fact rests on is kept as it went into the record.'); END;
-CREATE TRIGGER IF NOT EXISTS fact_sources_no_delete BEFORE DELETE ON fact_sources
+CREATE TRIGGER IF NOT EXISTS fact_sources_no_delete BEFORE DELETE ON fact_sources WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.fact_id))
 BEGIN SELECT RAISE(ABORT, 'What a fact rests on is kept as it went into the record.'); END;
 CREATE TRIGGER IF NOT EXISTS fact_sources_no_replace BEFORE INSERT ON fact_sources
 WHEN EXISTS (SELECT 1 FROM fact_sources WHERE source_id = NEW.source_id)
@@ -1062,7 +1082,7 @@ WHEN NOT (OLD.text = '' AND NEW.bank_id = OLD.bank_id AND NEW.kind = OLD.kind AN
           AND NEW.legacy_ref IS OLD.legacy_ref AND NEW.grade IS OLD.grade AND NEW.page_num IS OLD.page_num
           AND NEW.added_at IS OLD.added_at)
 BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word as it went into the record.'); END;
-CREATE TRIGGER IF NOT EXISTS bank_no_delete BEFORE DELETE ON bank
+CREATE TRIGGER IF NOT EXISTS bank_no_delete BEFORE DELETE ON bank WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.bank_id))
 BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word as it went into the record.'); END;
 CREATE TRIGGER IF NOT EXISTS bank_no_replace BEFORE INSERT ON bank WHEN EXISTS (SELECT 1 FROM bank WHERE bank_id = NEW.bank_id)
 BEGIN SELECT RAISE(ABORT, 'Banked text is kept word for word: it can''t be written over.'); END;
@@ -1074,7 +1094,7 @@ WHEN NOT (NEW.doc_id IS OLD.doc_id AND NEW.case_id IS OLD.case_id AND NEW.file_n
           AND NEW.sha256 IS OLD.sha256 AND NEW.container_type IS OLD.container_type AND NEW.source_location IS OLD.source_location
           AND NEW.added_at IS OLD.added_at AND NEW.legacy_ref IS OLD.legacy_ref)
 BEGIN SELECT RAISE(ABORT, 'A document is kept as it went into the record: its file, name and fingerprint never change.'); END;
-CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON documents
+CREATE TRIGGER IF NOT EXISTS documents_no_delete BEFORE DELETE ON documents WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.doc_id))
 BEGIN SELECT RAISE(ABORT, 'Documents are kept.'); END;
 CREATE TRIGGER IF NOT EXISTS documents_no_replace BEFORE INSERT ON documents WHEN EXISTS (SELECT 1 FROM documents WHERE doc_id = NEW.doc_id)
 BEGIN SELECT RAISE(ABORT, 'A document is kept as it went into the record: one can''t be written over.'); END;
@@ -1082,7 +1102,7 @@ CREATE TRIGGER IF NOT EXISTS pages_kept BEFORE UPDATE OF page_id, doc_id, page_n
 WHEN NOT (NEW.page_id IS OLD.page_id AND NEW.doc_id IS OLD.doc_id AND NEW.page_num IS OLD.page_num AND NEW.stamp IS OLD.stamp
           AND NEW.legacy_ref IS OLD.legacy_ref)
 BEGIN SELECT RAISE(ABORT, 'A page keeps its stamp and its place in its document.'); END;
-CREATE TRIGGER IF NOT EXISTS pages_no_delete BEFORE DELETE ON pages
+CREATE TRIGGER IF NOT EXISTS pages_no_delete BEFORE DELETE ON pages WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.doc_id, OLD.page_id))
 BEGIN SELECT RAISE(ABORT, 'Pages are kept: a stamp is issued once and never reused.'); END;
 CREATE TRIGGER IF NOT EXISTS pages_no_replace BEFORE INSERT ON pages WHEN EXISTS (SELECT 1 FROM pages WHERE page_id = NEW.page_id)
 BEGIN SELECT RAISE(ABORT, 'Pages are kept: a stamp is issued once and never reused.'); END;
@@ -1114,7 +1134,7 @@ CREATE TRIGGER IF NOT EXISTS proposals_kept BEFORE UPDATE ON proposals
 WHEN NOT (OLD.status = 'pending' AND NEW.proposal_id = OLD.proposal_id AND NEW.kind = OLD.kind AND NEW.payload_json = OLD.payload_json
           AND NEW.proposed_by = OLD.proposed_by AND NEW.proposed_at = OLD.proposed_at)
 BEGIN SELECT RAISE(ABORT, 'A proposal is kept as it was proposed; only its decision is written, once.'); END;
-CREATE TRIGGER IF NOT EXISTS proposals_no_delete BEFORE DELETE ON proposals
+CREATE TRIGGER IF NOT EXISTS proposals_no_delete BEFORE DELETE ON proposals WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.proposal_id))
 BEGIN SELECT RAISE(ABORT, 'Proposals are kept, decided or not.'); END;
 CREATE TRIGGER IF NOT EXISTS proposals_no_replace BEFORE INSERT ON proposals WHEN EXISTS (SELECT 1 FROM proposals WHERE proposal_id = NEW.proposal_id)
 BEGIN SELECT RAISE(ABORT, 'A proposal is kept as it was proposed: one can''t be written over.'); END;
