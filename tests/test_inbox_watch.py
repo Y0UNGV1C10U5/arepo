@@ -31,11 +31,18 @@ def mod():
     return _load("inbox_watch")
 
 
-def _put(folder, rel, data=b"made up"):
+SETTLED = dt.datetime(2026, 11, 17, 8, 0, tzinfo=BNE)       # when files made by _put were last changed, unless a test says otherwise
+
+
+def _put(folder, rel, data=b"made up", mtime=SETTLED):
+    """Make a file. Its modification time is set by hand (default: long settled before the tests' made-up 'now'), because
+    the watch treats a file changed within the last two minutes as still arriving."""
     p = os.path.join(folder, *rel.split("/"))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "wb") as f:
         f.write(data)
+    ns = int(mtime.timestamp() * 1_000_000_000)
+    os.utime(p, ns=(ns, ns))
     return p
 
 
@@ -146,3 +153,51 @@ def test_it_finds_the_record_the_plug_opens_and_runs_as_the_job_does(mod, case, 
     assert said.startswith("INBOX WATCH: 1 file in the Inbox") and "Inbox/one.eml" in said
     assert (profile / "cache" / "inbox_watch" / "seen.json").exists()
     assert mod.main(["--profile", str(profile)]) == 0 and capsys.readouterr().out == ""      # nothing new: silent
+
+
+# ------------------------------------------------------------------------- finding 7: telling arrivals apart
+T0 = dt.datetime(2026, 11, 17, 9, 5, tzinfo=BNE)
+
+
+def test_a_different_file_under_the_same_name_and_size_is_announced_again(mod, case):
+    db, folder, seen = case
+    _put(folder, "Inbox/letter.eml", b"aaaaaaa", mtime=SETTLED)
+    assert len(_look(mod, db, seen, T0)) > 1
+    assert _look(mod, db, seen, T0 + dt.timedelta(hours=1)) == []
+    _put(folder, "Inbox/letter.eml", b"bbbbbbb", mtime=SETTLED + dt.timedelta(minutes=30))    # same size, a different file
+    out = _look(mod, db, seen, T0 + dt.timedelta(hours=2))
+    assert "  Inbox/letter.eml" in out
+
+
+def test_a_file_still_being_copied_in_is_announced_once_after_it_settles(mod, case):
+    db, folder, seen = case
+    _put(folder, "Inbox/old.eml")
+    _put(folder, "Inbox/big.pdf", b"x" * 10, mtime=T0 - dt.timedelta(seconds=30))
+    out = _look(mod, db, seen, T0)
+    assert "  Inbox/old.eml" in out and "  Inbox/big.pdf" not in out
+    assert any("1 file the record doesn't know" in l and "1 still arriving, not listed yet" in l for l in out)   # arriving files aren't in the count
+    assert "Inbox/big.pdf" not in json.loads(seen.read_text())["files"]                      # not remembered either
+    _put(folder, "Inbox/big.pdf", b"x" * 20, mtime=T0 + dt.timedelta(seconds=50))            # it grew; still arriving
+    assert _look(mod, db, seen, T0 + dt.timedelta(minutes=1)) == []                          # silent, not 'new' again
+    _put(folder, "Inbox/big.pdf", b"x" * 30, mtime=T0 + dt.timedelta(minutes=1))             # grew again, then stopped
+    out = _look(mod, db, seen, T0 + dt.timedelta(minutes=10))
+    assert [l for l in out if l.startswith("  ")] == ["  Inbox/big.pdf"] and not any("still arriving" in l for l in out)
+    assert _look(mod, db, seen, T0 + dt.timedelta(minutes=70)) == []                         # said once
+
+
+def test_a_notice_with_nothing_else_new_stays_silent_while_a_file_is_arriving(mod, case):
+    db, folder, seen = case
+    _put(folder, "Inbox/big.pdf", mtime=T0 - dt.timedelta(seconds=5))
+    assert _look(mod, db, seen, T0) == []
+
+
+def test_an_old_seen_file_of_plain_sizes_is_read_without_repeat_notices(mod, case):
+    db, folder, seen = case
+    _put(folder, "Inbox/said.eml", b"1234567")
+    seen.parent.mkdir(parents=True)
+    seen.write_text(json.dumps({"looked_at": T0.isoformat(), "files": {"Inbox/said.eml": 7}}))
+    assert _look(mod, db, seen, T0 + dt.timedelta(hours=1)) == []                             # same name, same size: already said
+    kept = json.loads(seen.read_text())["files"]["Inbox/said.eml"]
+    assert isinstance(kept, list) and kept[0] == 7 and isinstance(kept[1], int)             # the new shape from now on
+    _put(folder, "Inbox/said.eml", b"12345678901")                                            # a different size is still news
+    assert "  Inbox/said.eml" in _look(mod, db, seen, T0 + dt.timedelta(hours=2))

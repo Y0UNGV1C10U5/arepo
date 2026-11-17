@@ -2,8 +2,9 @@
 """Inbox watch, for a scheduled job that runs with no AI: a few lines when new files have arrived in the case folder's
 Inbox and aren't in the record yet, nothing otherwise. Each arrival is said once.
 
-It reads the case database read-only and lists the Inbox by name (Arepo's own inbox_left). It opens no file, takes
-nothing in, and changes nothing in the case folder. What it has already said it remembers in the profile's own cache
+It reads the case database read-only and lists the Inbox by name (Arepo's own inbox_left). Arrivals are told apart by name, size and
+modification time (os.stat; no file is read). A file changed in the last two minutes is still arriving: it isn't said
+or remembered yet, and is said once on the first look after it has settled. It takes nothing in, and changes nothing in the case folder. What it has already said it remembers in the profile's own cache
 (cache/inbox_watch/seen.json), outside the case folder. A delivery folder kept in the Inbox is left alone.
 
 Run it with the Python that has Arepo installed (the job's --interpreter). The database is the one the profile's
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from clock_alarms import PROFILE, case_db  # noqa: E402  (the same database lookup)
 
 ZONE = ZoneInfo("Australia/Brisbane")
+SETTLE = 120                                # a file changed within this many seconds of now is still arriving: not said yet
 NAMES = 20                                  # at most this many names in one notice; the rest are counted, never dropped
 HOW = ("To take them in: open a chat from the Hillside project 'Intake (Sonnet 5.5)', say \"load intake\", "
        "then \"take in the Inbox\".")
@@ -54,29 +56,38 @@ def _n(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
+def _same(before, now) -> bool:
+    """Is this the file said before? Same size and same modification time; a remembered time of None (from an old
+    memory of plain sizes) matches on size alone, so an upgrade doesn't repeat old notices."""
+    return before is not None and before[0] == now[0] and (before[1] is None or before[1] == now[1])
+
+
 def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = None) -> list[str]:
     """The notice, as lines: empty when nothing new has arrived since the last look."""
     from arepo.drafts import case_folder
     from arepo.filing import inbox_left
     now = (now or dt.datetime.now(ZONE)).astimezone(ZONE)
     left, root = inbox_left(con), case_folder(con)
-    unknown = {}
+    unknown, arriving = {}, 0
     for r in left["items"]:
         if r["what"] != "not in the record":
             continue
         try:
-            size = os.path.getsize(os.path.join(root, *r["file"].split("/")))
+            st = os.stat(os.path.join(root, *r["file"].split("/")))     # name, size and time only; the file is never opened
         except OSError:                     # gone between the listing and now: it isn't waiting
             continue
-        unknown[r["file"]] = size
+        if now.timestamp() - st.st_mtime_ns / 1e9 < SETTLE:
+            arriving += 1                   # still being put there: not said, not remembered; said once on the first look after it settles
+            continue
+        unknown[r["file"]] = [st.st_size, st.st_mtime_ns]
     seen_path = Path(seen_path)
     try:
         seen = json.loads(seen_path.read_text(encoding="utf-8"))
         first = not isinstance(seen.get("files"), dict)
     except (OSError, ValueError):
         seen, first = {}, True
-    before = {} if first else seen["files"]
-    new = sorted(f for f, size in unknown.items() if before.get(f) != size)
+    before = {} if first else {f: (v if isinstance(v, list) else [v, None]) for f, v in seen["files"].items()}   # an old file holds plain sizes
+    new = sorted(f for f, v in unknown.items() if not _same(before.get(f), v))
     lines = []
     if new:
         docs = [r for r in left["items"] if r["what"] == "document"]
@@ -90,8 +101,10 @@ def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = No
         lines += [f"  {f}" for f in new[:NAMES]]
         if len(new) > NAMES:
             lines.append(f"  … and {len(new) - NAMES} more (inbox_left lists them all).")
-        lines.append(f"Waiting in the Inbox now: {_n(len(unknown), 'file', 'files')} the record doesn't know, {tray} in the tray, not "
-                     f"started, {going} part-way through intake.")
+        wait = f"Waiting in the Inbox now: {_n(len(unknown), 'file', 'files')} the record doesn't know"
+        if arriving:                        # files still arriving aren't counted above; say so
+            wait += f" ({arriving} still arriving, not listed yet)"
+        lines.append(f"{wait}, {tray} in the tray, not started, {going} part-way through intake.")
         lines.append(HOW)
     seen_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = seen_path.with_suffix(f".{os.getpid()}")
