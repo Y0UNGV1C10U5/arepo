@@ -713,6 +713,15 @@ def cmd_file_away(a):
     return 0
 
 
+def cmd_match_inbox_mail(a):
+    from .mailmatch import match_inbox_mail
+    res = match_inbox_mail(connect(a.db), folders=a.folders, report=not a.no_report)
+    print(res["message"])
+    if res["report"]:
+        print(f"Report: {res['report']}")
+    return 0
+
+
 def cmd_inbox_left(a):
     from .filing import inbox_left
     res = inbox_left(connect(a.db))
@@ -1240,6 +1249,13 @@ def main(argv=None):
     s.add_argument("--folders", action="store_true", help="also take files inside folders in the Inbox. Without it only files loose at "
                    "the top of the Inbox are taken, and every folder there is left alone")
     s.set_defaults(fn=cmd_arrive_inbox)
+
+    s = sub.add_parser("match-inbox-mail", help="Say which emails waiting in the Inbox the record may already hold in another form (a printout, "
+                                                "an export), by subject and day. Reads only; no AI. A report is saved in Outputs/.")
+    _db_arg(s)
+    s.add_argument("--folders", action="store_true", help="also look at emails inside folders in the Inbox (default: only those loose at the top)")
+    s.add_argument("--no-report", action="store_true", help="print the counts only; save no report")
+    s.set_defaults(fn=cmd_match_inbox_mail)
 
     s = sub.add_parser("inbox-left", help="What's still in the case folder's Inbox, by record document, with the files the record doesn't know "
                                           "and the delivery folders left there. Names only. Reads only.")
