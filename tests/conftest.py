@@ -262,3 +262,18 @@ def lanes_db(tmp_path, legacy_dir):
     import_legacy_spine(db, str(d), tag="SAMPLE", case_id="sample", title="Sample v. Example", stamp_prefix="SMP",
                         zones=["America/Los_Angeles"], actor="test", settings={"correspondence_section": "6.3"})
     return db
+
+
+@pytest.fixture(autouse=True)
+def pictures_taken_as_before(monkeypatch):
+    """Tests written before 18 November 2026 use a picture inside an email as their stand-in for 'an attachment that becomes
+    a document'. Since Andy's blanket rule that day a picture inside an email stays on file beside it and is NOT made a
+    document, so these tests run with the switch on (the old path, still there as 'arepo arrive --pictures').
+    tests/test_pictures_stay_beside.py switches it back off and tests the rule itself."""
+    try:
+        from arepo import arrivals
+    except ImportError:
+        yield
+        return
+    monkeypatch.setattr(arrivals, "PICTURES", True)
+    yield

@@ -578,7 +578,9 @@ def cmd_intake_add(a):
 
 
 def cmd_arrive(a):
+    from . import arrivals
     from .arrivals import arrive
+    arrivals.PICTURES = arrivals.PICTURES or a.pictures
     res = arrive(connect(a.db), os.path.abspath(os.path.expanduser(a.file)), who=a.who, source=a.source,
                  transcript=os.path.abspath(os.path.expanduser(a.transcript)) if a.transcript else None, transcribed_by=a.transcribed_by,
                  allow_outside=True)
@@ -589,7 +591,9 @@ def cmd_arrive(a):
 
 
 def cmd_arrive_inbox(a):
+    from . import arrivals
     from .arrivals import LOCK_RETRIES, LOCKED_SAID, SMALL_PICTURE, _kept_said, arrive_inbox
+    arrivals.PICTURES = arrivals.PICTURES or a.pictures
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
                        hold=a.hold, progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
@@ -602,9 +606,10 @@ def cmd_arrive_inbox(a):
                      f"Copies by Message-ID and content: {c['copies_by_message_id']}.",
                      f"Same Message-ID, different content (would be flagged): {c['flagged']}.",
                      f"Emails with no Message-ID: {c['no_message_id']}.",
-                     f"Attachments by kind: PDF or picture {att['document']}, small picture {att['small_picture']}, text or web page made into a PDF {att['made_into_pdf']}, "
+                     f"Attachments by kind: PDF or picture {att['document']}, picture kept on file and not made a document {att['picture']}, "
+                     f"text or web page made into a PDF {att['made_into_pdf']}, "
                      f"office file {att['office_file']}, forwarded email {att['forwarded_email']}, other {att['other_kind']}.",
-                     f"Small pictures (under {SMALL_PICTURE:,} bytes, usually signature logos), kept beside their email and not made documents: {c['small_pictures']}.",
+                     f"Small pictures (under {SMALL_PICTURE:,} bytes, usually signature logos): {c['small_pictures']}.",
                      f"Expected new documents: {c['documents']}.", f"Longest file name it would make: {c['longest_name_bytes']} bytes.",
                      f"Would refuse: office files {c['office_file']}, recordings {c['recording']}, unknown kinds {c['unreadable_kind']}.",
                      f"Left alone (Arepo's working folders): {c['left_alone']}. In folders inside the Inbox, left alone: {c['in_a_folder']} files "
@@ -1194,6 +1199,8 @@ def main(argv=None):
     s.add_argument("--transcript", default=None, help="For a recording: a text file of its words.")
     s.add_argument("--transcribed-by", default=None, help="For a recording: who or what made the transcript.")
     s.add_argument("--who", required=True)
+    s.add_argument("--pictures", action="store_true", help="also make a document of each picture inside an email. Without it a picture "
+                   "inside an email stays on file beside the email and is not made a document")
     s.set_defaults(fn=cmd_arrive)
 
     s = sub.add_parser("intake-start", help="Start taking in a document from the tray: what it really is, and a stamp for each page.")
@@ -1271,6 +1278,8 @@ def main(argv=None):
                    "the top of the Inbox are taken, and every folder there is left alone")
     s.add_argument("--hold", metavar="CSVFILE", default=None, help="A match report (csv with the columns 'file', 'grade' and 'candidate documents'). "
                    "Every file it grades 'strong' is not tried and is left in the Inbox; the others are tried and their grade is said in the report.")
+    s.add_argument("--pictures", action="store_true", help="also make a document of each picture inside an email. Without it a picture "
+                   "inside an email stays on file beside the email and is not made a document")
     s.set_defaults(fn=cmd_arrive_inbox)
 
     s = sub.add_parser("match-inbox-mail", help="Say which emails waiting in the Inbox the record may already hold in another form (a printout, "

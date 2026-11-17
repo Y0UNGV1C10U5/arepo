@@ -599,9 +599,9 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                     tray(save_pdf(page, _fit(os.path.splitext(os.path.basename(saved))[0], ".pdf", own=None), a["name"], saved, a["sha256"]), asaid)
                 except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
                     keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}", "no_pdf")
-            elif kind == "small_picture":       # Andy, 18 November 2026: "i dont really want the small pictures in"
-                keep(saved, a, f"{a['name']} is a small picture (under {SMALL_PICTURE:,} bytes, usually a signature logo), so it is kept beside "
-                               "the email and not made a document; take it in on its own if it matters.", kind)
+            elif kind == "picture":             # Andy, 18 November 2026: "images ignored ... text in the record not images"
+                keep(saved, a, f"{a['name']} is a picture, so it is kept on file beside the email and not made a document; "
+                               "take it in on its own if it matters.", kind)
             else:
                 keep(saved, a, (f"{a['name']} is an office file: save it as a PDF and put that in the tray." if kind == "office_file"
                                 else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email."), kind)
@@ -655,14 +655,14 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
 
 def _kind(a: dict) -> str:
     """What an email's attachment becomes: 'forwarded_email' (kept beside), 'document' (a PDF or picture, as it is),
-    'small_picture' (a picture under SMALL_PICTURE bytes, usually a signature logo: kept beside, not made a document),
+    'picture' (a picture inside an email: kept on file beside it, not made a document, unless PICTURES is switched on),
     'made_pdf' (a text, data or web file, made into a PDF), 'office_file' or 'other_kind' (kept beside). The real arrival and
     the dry run both ask this, so they can't drift apart."""
     aext = os.path.splitext(a["name"])[1].lower()
     if a["mail"]:
         return "forwarded_email"
     if aext in AS_IS:
-        return "small_picture" if aext in IMAGE_EXT and a["bytes"] < SMALL_PICTURE else "document"
+        return "picture" if aext in IMAGE_EXT and not PICTURES else "document"
     if aext in TEXT_EXT + DATA_EXT + WEB_EXT:
         return "made_pdf"
     return "office_file" if aext in OFFICE_EXT else "other_kind"
@@ -682,10 +682,14 @@ LOCK_WAIT = 5           # ...this many seconds apart (a test sets this to 0)
 LOCKED_SAID = ("Stopped: another program is writing to the record (it was locked, and still was after {n} more tries). Nothing was lost and "
                "no file was marked as failed. Run it again when no Hillside chat is working.")
 BATCH = 50
-SMALL_PICTURE = 20000        # bytes: a picture inside an email under this is usually a signature logo; it stays beside the email
-KEPT_SAID = {"forwarded_email": "forwarded email", "office_file": "office file", "small_picture": "small picture", "other_kind": "other kind",
+SMALL_PICTURE = 20000        # bytes: a picture under this is usually a signature logo (only counted, and only when pictures are taken)
+# Andy's blanket rule, 18 November 2026: "images ignored ... text in the record not images". A picture inside an email stays on
+# file beside the email, is logged there, and is not made a document. A picture that arrives on its own is still taken (he put it
+# there himself). True takes pictures inside emails as documents again ('arepo arrive --pictures', 'arepo arrive-inbox --pictures').
+PICTURES = False
+KEPT_SAID = {"forwarded_email": "forwarded email", "office_file": "office file", "picture": "picture", "other_kind": "other kind",
              "no_pdf": "could not be made into a PDF", "not_added": "not added by the tray"}
-KEPT = ("forwarded_email", "office_file", "small_picture", "other_kind", "no_pdf", "not_added")      # why an attachment stays beside its email
+KEPT = ("forwarded_email", "office_file", "picture", "other_kind", "no_pdf", "not_added")      # why an attachment stays beside its email
 GROUPS = ("office_file", "recording", "unreadable_kind", "name_used", "no_maker", "other")
 COLUMNS = ["file", "outcome", "document ids", "reason"]
 
@@ -829,8 +833,9 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
             out["attachments"][kind] = out["attachments"].get(kind, 0) + 1
             saved = _attachment_name(name, a["name"])
             longest.append(saved)
-            out["small"] += kind == "small_picture"
             if kind == "document":
+                if os.path.splitext(a["name"])[1].lower() in IMAGE_EXT and a["bytes"] < SMALL_PICTURE:
+                    out["small"] += 1
                 if (a["sha256"] in seen["docs"] or con.execute("SELECT 1 FROM documents WHERE sha256 = ? OR held_sha256 = ?",
                                                                  (a["sha256"], a["sha256"])).fetchone()):
                     out["kept"]["not_added"] = out["kept"].get("not_added", 0) + 1       # the tray would refuse it as a copy
@@ -907,7 +912,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         if dry_run:
             counts.update({"would_try": 0, "emails": 0, "other_files": 0, "copies_by_fingerprint": 0, "copies_by_message_id": 0,
                            "no_message_id": 0, "small_pictures": 0, "longest_name_bytes": 0,
-                           "attachments": {"document": 0, "small_picture": 0, "made_into_pdf": 0, "office_file": 0, "forwarded_email": 0, "other_kind": 0}})
+                           "attachments": {"document": 0, "picture": 0, "made_into_pdf": 0, "office_file": 0, "forwarded_email": 0, "other_kind": 0}})
         else:
             counts["documents_before"] = con.execute("SELECT count(*) FROM documents").fetchone()[0]
         rows, remembered, state = [], _failed_before(memory), {"unexpected": 0, "tried": 0, "clock": time.time()}
@@ -1103,7 +1108,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                f"({counts['emails']} emails, {counts['other_files']} other files), which would put {counts['documents']} new documents in the tray; "
                f"{counts['copies']} would be copies ({counts['copies_by_fingerprint']} by fingerprint, {counts['copies_by_message_id']} by Message-ID "
                f"and content), {counts['flagged']} would be flagged (same Message-ID, other content), {counts['no_message_id']} emails have no Message-ID; "
-               f"{counts['small_pictures']} small pictures would stay beside their email, not made documents; the longest file name would be {counts['longest_name_bytes']} bytes; "
+               f"{counts['kept_beside']['picture']} pictures would stay on file beside their email, not made documents; {counts['small_pictures']} small pictures; the longest file name would be {counts['longest_name_bytes']} bytes; "
                f"would refuse {refused} (office files {counts['office_file']}, recordings {counts['recording']}, unknown kinds "
                f"{counts['unreadable_kind']}); {counts['left_alone']} in Arepo's working folders left alone; {counts['in_a_folder']} files in "
                f"{counts['folders_left_alone']} folders inside the Inbox left alone; {counts['still_arriving']} still arriving; "
