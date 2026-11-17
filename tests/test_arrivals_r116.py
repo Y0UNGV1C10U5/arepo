@@ -388,3 +388,63 @@ def test_an_attachment_made_into_a_pdf_gets_a_short_name_of_its_own(lanes_db, st
     made = [os.path.basename(m["file"]) for l in _logs(con) for m in l.get("made") or []]
     assert any(n.endswith("notes.pdf") for n in made), made
     assert not any("home" in n or "scratch" in n or len(n) > 80 for n in made), made
+
+
+# ------------------------------------------------------------------------------- item 1: no made name over 140 bytes
+def _aged(path, seconds=3600):
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+    return path
+
+
+def _made_here(folder):
+    """The names of every file an arrival made in the day's arrivals folder in the Inbox."""
+    out = []
+    for d, _, fs in os.walk(os.path.join(folder, "Inbox")):
+        if d.endswith(" arrivals"):
+            out += fs
+    return out
+
+
+def test_every_file_a_long_named_email_makes_is_at_most_140_bytes(lanes_db, stand_in):
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    folder = os.path.dirname(lanes_db)
+    plain = "q" * 100
+    accented = "é" * 70                                         # 2 bytes each
+    for n, (stem, att) in enumerate([("L" * 196, plain), ("é" * 100, accented), ("M" * 196, "é" * 40 + "z" * 60)]):
+        _aged(_mail(folder, name=f"{stem}.eml", subject=f"Made-up subject {n}", mid=f"<long{n}@example.com>",
+                    attachments=[_text_att(f"{att}.txt", f"made-up words {n}\n"), _png_att(f"{att}.png", ("white", "red", "blue")[n]),
+                                 _text_att(f"{att}.docx", "pretend office")]))
+    (Path(folder) / "Inbox" / (("N" * 200) + ".txt")).write_text("made-up words in a long-named text file\n")
+    _aged(os.path.join(folder, "Inbox", "N" * 200 + ".txt"))
+    con = connect(lanes_db)
+    res = arrive_inbox(con, who="Hermes")
+    assert res["counts"]["taken"] == 4 and res["counts"]["failed"] == 0 and res["counts"]["stopped_early"] is False
+    names = _made_here(folder)
+    assert len(names) >= 4 * 3 and all(len(n.encode("utf-8")) <= 140 for n in names), max(names, key=lambda n: len(n.encode()))
+    assert any(n.endswith(" email.pdf") for n in names) and any(n.endswith(".png") for n in names)      # the endings are kept
+    assert run_check(con)[1] == 0
+
+
+def test_two_long_named_emails_that_share_their_first_80_characters_do_not_collide(lanes_db, stand_in):
+    from arepo.arrivals import arrive_inbox
+    from arepo.check import run_check
+    folder = os.path.dirname(lanes_db)
+    for tail, subject in (("one", "First made-up subject"), ("two", "Second made-up subject")):
+        _aged(_mail(folder, name="S" * 80 + tail * 40 + ".eml", subject=subject, mid=f"<{tail}@example.com>",
+                    attachments=[_text_att("t" * 90 + ".txt", f"words {tail}\n")]))
+    con = connect(lanes_db)
+    res = arrive_inbox(con, who="Hermes")
+    names = _made_here(folder)
+    assert res["counts"]["taken"] == 2 and res["counts"]["failed"] == 0
+    assert len(names) == len(set(names)) == 6 and all(len(n.encode("utf-8")) <= 140 for n in names)       # 2 x (email, attachment, its PDF)
+    assert run_check(con)[1] == 0
+
+
+def test_the_copy_of_a_long_named_original_brought_in_from_outside_fits_too(lanes_db, stand_in, tmp_path):
+    folder = os.path.dirname(lanes_db)
+    p = _mail(tmp_path / "away", name="é" * 100 + ".eml", subject="Made-up outside email")
+    con = connect(lanes_db)
+    res = arrive(con, str(p), who="Hermes", allow_outside=True)
+    assert res["in_tray"] and all(len(n.encode("utf-8")) <= 140 for n in _made_here(folder))
