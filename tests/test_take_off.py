@@ -193,7 +193,7 @@ def test_a_version_9_record_comes_up_to_10_with_nothing_taken_off(lanes_db, tmp_
     raw = sqlite3.connect(old)
     assert not raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'front_changes'").fetchone()
     raw.close()
-    assert "up to version 10" in migrate(old, who="test")
+    assert "up to version 11" in migrate(old, who="test")
     con = connect(old)
     names = lambda c: {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
     assert names(con) == names(connect(str(tmp_path / "fresh.db"), create=True))   # exactly what a new record has

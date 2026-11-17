@@ -27,7 +27,7 @@ def test_a_version_7_record_comes_up_to_8_with_every_fingerprint_still_holding(s
     _tick(con, proposals.propose_clock(con, label="A made-up reply", due_date="2027-01-20", sources=["C1"], proposed_by="m")["proposal_id"])
     con.close()
     old = make_old_db(db, str(tmp_path / "v7.db"), "7")
-    assert "up to version 10" in migrate(old, who="test")
+    assert "up to version 11" in migrate(old, who="test")
     con = connect(old)
     text, blocking, _ = run_check(con)
     assert blocking == 0, text                                     # nothing made before schema 8 reads as altered
