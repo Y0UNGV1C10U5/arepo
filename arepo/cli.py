@@ -672,7 +672,12 @@ def cmd_intake_done(a):
 
 
 def cmd_file_away(a):
-    from .filing import file_away
+    from .filing import file_away, finish_interrupted
+    if a.finish_interrupted:
+        print(finish_interrupted(connect(a.db)))
+        return 0
+    if not (a.doc_id and a.kind and a.title and a.who):
+        raise ArepoError("Give the document, --kind, --title and --who (or --finish-interrupted alone, to put right an interrupted filing).")
     res = file_away(connect(a.db), a.doc_id, kind=a.kind, title=a.title, date=a.date, who=a.who)
     print(res["message"])
     for c in res["companions"]:
@@ -1184,11 +1189,13 @@ def main(argv=None):
     s = sub.add_parser("file-away", help="File a document intake has finished out of the Inbox into Filed/<kind>/ under a clear name: "
                                          "moved, never copied or written over, its fingerprint checked, the record and its log told in one go.")
     _db_arg(s)
-    s.add_argument("doc_id")
-    s.add_argument("--kind", required=True, help="court, letters, evidence or other.")
-    s.add_argument("--title", required=True, help="A plain title for the file name: what the document is, in a few words.")
+    s.add_argument("doc_id", nargs="?")
+    s.add_argument("--finish-interrupted", action="store_true", help="Put right a filing that was cut short (a kill, a power cut): "
+                   "the files are put back where they were, the record is not changed. No document is needed. Prints what it did.")
+    s.add_argument("--kind", help="court, letters, evidence or other.")
+    s.add_argument("--title", help="A plain title for the file name: what the document is, in a few words.")
     s.add_argument("--date", default=None, help="The document's own date, YYYY-MM-DD (leave out to use the day it was added).")
-    s.add_argument("--who", required=True)
+    s.add_argument("--who")
     s.set_defaults(fn=cmd_file_away)
 
     s = sub.add_parser("inbox-left", help="What's still in the case folder's Inbox, by record document, with the files the record doesn't know "

@@ -43,6 +43,7 @@ import json
 import os
 import posixpath
 import re
+import time
 
 from .db import ArepoError, begin_write, sha256_file
 from .drafts import case_folder, confined
@@ -106,16 +107,17 @@ def _within(path: str, folder: str) -> bool:
 
 # --------------------------------------------------------------------------------------------------------- moving
 RENAME_NOREPLACE, AT_FDCWD = 1, -100
+last_move_path = None          # which way the last move went: 'renameat2' (the kernel refused any replace itself) or 'link'
 
 
 def _renameat2(src: str, dest: str) -> None:
     """Linux's rename that refuses to replace anything (renameat2 with RENAME_NOREPLACE): FileExistsError if dest is there.
-    OSError with ENOSYS or EINVAL when this kernel or disk can't do it."""
+    OSError (ENOSYS, EINVAL, EOPNOTSUPP) when this kernel or disk can't do it; AttributeError when libc has no renameat2."""
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
-    fn = getattr(libc, "renameat2", None)
-    if fn is None:
-        raise OSError(errno.ENOSYS, "renameat2 isn't there")
+    fn = libc.renameat2
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
     if fn(AT_FDCWD, os.fsencode(src), AT_FDCWD, os.fsencode(dest), RENAME_NOREPLACE) != 0:
         e = ctypes.get_errno()
         raise (FileExistsError if e == errno.EEXIST else OSError)(e, os.strerror(e))
@@ -123,15 +125,21 @@ def _renameat2(src: str, dest: str) -> None:
 
 def _rename_noreplace(src: str, dest: str) -> None:
     """Move one file so that it can never replace anything, even if another program puts a file at dest a moment before.
-    FileExistsError if dest is there. Where the kernel or disk can't refuse a replace itself, the file is linked to dest
-    (which fails if dest exists) and the old name is then removed."""
+    FileExistsError if dest is there (never retried another way). Only where the kernel or disk can't refuse a replace itself
+    (EINVAL, ENOSYS, EOPNOTSUPP, or no renameat2 in libc) is the file linked to dest (which fails if dest exists) and the
+    old name then removed; any other trouble is raised as it is."""
+    global last_move_path
     try:
         _renameat2(src, dest)
+        last_move_path = "renameat2"
         return
+    except AttributeError:
+        pass
     except OSError as e:
-        if isinstance(e, FileExistsError) or e.errno not in (errno.ENOSYS, errno.EINVAL):
+        if isinstance(e, FileExistsError) or e.errno not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
             raise
     os.link(src, dest, follow_symlinks=False)
+    last_move_path = "link"
     try:
         os.unlink(src)
     except OSError:
@@ -139,8 +147,21 @@ def _rename_noreplace(src: str, dest: str) -> None:
         raise
 
 
-class FilingStuck(ArepoError):
-    """A move went wrong and some files could not be put back: .stuck lists each as 'where it is (was where it came from)'."""
+def _fsync_dir(path: str) -> None:
+    """Make a folder's changes (a file made, moved or removed in it) survive a power cut. Best effort."""
+    try:
+        fd = os.open(path or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+class FilingInterrupted(ArepoError):
+    """A filing went wrong and was left half done: some files could not be put back, or an earlier interrupted filing's plan
+    can't be finished. .stuck lists each file as 'where it is (was where it came from)'."""
 
     def __init__(self, message: str, stuck: list):
         super().__init__(message)
@@ -167,13 +188,13 @@ def _move(src: str, dest: str, sha: str) -> None:
         try:
             _rename_noreplace(dest, src)
         except OSError:
-            raise FilingStuck(f"{os.path.basename(src)} {problem}, and it couldn't be put back: it is at {dest} (was {src}). "
+            raise FilingInterrupted(f"{os.path.basename(src)} {problem}, and it couldn't be put back: it is at {dest} (was {src}). "
                               "Check the disk, and move it back by hand.", [f"{dest} (was {src})"]) from None
         raise ArepoError(f"{os.path.basename(src)} {problem}, so it was put back. Check the disk. Nothing was moved.")
 
 
 def _put_back(moved: list, also: list = ()) -> None:
-    """Put each moved file back (never over anything). Raises FilingStuck naming each that couldn't go (and those in 'also',
+    """Put each moved file back (never over anything). Raises FilingInterrupted naming each that couldn't go (and those in 'also',
     already known to be stuck); nothing if all went back."""
     stuck = list(also)
     for src, dest in reversed(moved):
@@ -182,7 +203,7 @@ def _put_back(moved: list, also: list = ()) -> None:
         except OSError:
             stuck.append(f"{dest} (was {src})")
     if stuck:
-        raise FilingStuck("The filing failed (the record is unchanged), and these files couldn't be put back where they were: "
+        raise FilingInterrupted("The filing failed (the record is unchanged), and these files couldn't be put back where they were: "
                           + "; ".join(stuck) + ". The record still says their old places: move them back by hand.", stuck)
 
 
@@ -205,14 +226,7 @@ def _write_plan(path: str | None, doc_id: str, main: str, steps: list) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
-    try:
-        fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
+    _fsync_dir(os.path.dirname(path))
 
 
 def _drop_plan(path: str | None) -> None:
@@ -222,6 +236,7 @@ def _drop_plan(path: str | None) -> None:
             os.unlink(path)
         except FileNotFoundError:
             pass
+        _fsync_dir(os.path.dirname(path))
 
 
 def _read_plan(path: str | None):
@@ -236,9 +251,9 @@ def _read_plan(path: str | None):
             raise ValueError("not a plan")
         return plan
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise ArepoError(f"A filing was interrupted, but its plan ({path}) can't be read or understood ({type(e).__name__}). "
-                         "Nothing was changed, in the record or among the files. Look at the files named in it by hand, then remove "
-                         "the plan file.") from None
+        raise FilingInterrupted(f"A filing was interrupted, but its plan ({path}) can't be read or understood ({type(e).__name__}). "
+                                "Nothing was changed, in the record or among the files. Look at the files named in it by hand, then "
+                                "remove the plan file. Tell Andy: it needs a build session.", []) from None
 
 
 def pending_plan(con):
@@ -247,32 +262,37 @@ def pending_plan(con):
     {'unreadable': <why>}. (A filing running right now in another program has a plan too, for as long as its moves take.)"""
     path = _plan_path(con)
     try:
+        age = max(0.0, time.time() - os.path.getmtime(path)) if path else 0.0
+    except OSError:
+        age = 0.0
+    try:
         plan = _read_plan(path)
     except ArepoError as e:
-        return {"unreadable": str(e)}
+        return {"unreadable": str(e), "age_seconds": age}
     if plan is None:
         return None
     root = case_folder(con)
     rel = lambda p: _rel(root, p) if os.path.isabs(p) else p
-    return {"doc_id": plan["doc_id"], "to": rel(plan["main"]), "moves": [{"from": rel(a), "to": rel(b)} for a, b, _ in plan["moves"]]}
+    return {"age_seconds": age, "doc_id": plan["doc_id"], "to": rel(plan["main"]), "moves": [{"from": rel(a), "to": rel(b)} for a, b, _ in plan["moves"]]}
 
 
-def recover(con) -> None:
+def recover(con) -> dict:
     """Deal with a plan an interrupted filing left, before anything else is filed. Call it holding the write lock.
     If the record already says the plan's document is held at its new place, the filing was finished and only the plan is
     removed. Otherwise the planned moves are looked at in reverse: a file at its new place with the planned fingerprint and
     nothing at its old place is moved back (never over anything); a file still at its old place with nothing at the new one
-    needs nothing; the old and new names being one and the same file (a link made, the old name not yet removed) is tidied by
+    needs nothing; the old and new names being one and the same file (a link made, the old name not yet removed) is undone by
     removing the new name. Anything else is left and named, and then nothing is moved at all: the plan stays and this refuses.
-    The record is never changed."""
+    The record is never changed. Returns what it did: {'doc_id', 'cleared' (a finished filing's plan removed), 'put_back': [...]},
+    or {} when there was no plan."""
     path = _plan_path(con)
     plan = _read_plan(path)
     if plan is None:
-        return
+        return {}
     held = con.execute("SELECT held_at FROM documents WHERE doc_id = ?", (plan["doc_id"],)).fetchone()
     if held and held[0] == plan["main"]:
         _drop_plan(path)
-        return
+        return {"doc_id": plan["doc_id"], "cleared": True, "put_back": []}
     todo, stuck = [], []
     for src, dest, sha in reversed(plan["moves"]):
         try:
@@ -288,19 +308,44 @@ def recover(con) -> None:
                 stuck.append(f"{dest} (was {src})")
         except OSError:
             stuck.append(f"{dest} (was {src})")
+    did = []
     for what, src, dest in ([] if stuck else todo):
         try:
             if what == "back":
                 _rename_noreplace(dest, src)
             else:
                 os.unlink(dest)
+            did.append(f"{dest} → {src}")
         except OSError:
             stuck.append(f"{dest} (was {src})")
+    for d in {os.path.dirname(x) for m in plan["moves"] for x in m[:2]}:
+        _fsync_dir(d)
     if stuck:
-        raise ArepoError(f"A filing of {plan['doc_id']} was interrupted, and these files couldn't be put back where they were: "
-                         + "; ".join(stuck) + ". Nothing was changed in the record, and the plan is kept: sort those files out by "
-                         "hand (the old place should hold the file, the new place nothing), then file again.")
+        raise FilingInterrupted(f"A filing of {plan['doc_id']} was interrupted, and these files couldn't be put back where they were: "
+                                + "; ".join(stuck) + ". Nothing was changed in the record, and the plan is kept: sort those files out "
+                                "by hand (the old place should hold the file, the new place nothing), then file again. "
+                                "Tell Andy: it needs a build session.", stuck)
     _drop_plan(path)
+    return {"doc_id": plan["doc_id"], "cleared": False, "put_back": did}
+
+
+def finish_interrupted(con) -> str:
+    """Put right a filing an earlier run left half done (the command line's 'file-away --finish-interrupted'), under the
+    write lock, and say what was done. Refuses, naming what is stuck, as recover does."""
+    begin_write(con)
+    try:
+        res = recover(con)
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    if not res:
+        return "There is no interrupted filing: nothing to put right."
+    if res["cleared"]:
+        return f"{res['doc_id']} was already filed; only the leftover plan was removed."
+    return (f"The interrupted filing of {res['doc_id']} was undone: {len(res['put_back'])} "
+            f"{'file' if len(res['put_back']) == 1 else 'files'} put back where they were"
+            + (": " + "; ".join(res["put_back"]) if res["put_back"] else " (none had left their places)") + ". The record was not changed.")
 
 
 def moves(con) -> dict:
@@ -545,6 +590,8 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             for p, to, got in plan:
                 _move(p, to, got)
                 moved.append((p, to))
+            for d in sorted({os.path.dirname(x) for pair in moved for x in pair}):     # the moves survive a power cut before the record says so
+                _fsync_dir(d)
             con.execute("UPDATE documents SET held_at = ?, held_sha256 = ? WHERE doc_id = ?", (dest, sha, doc_id))
             detail = {"from": _rel(root, src), "to": _rel(root, dest), "sha256": sha, "kind": k,
                       "companions": [{"from": _rel(root, p), "to": _rel(root, to), "sha256": got} for p, to, got in plan]}
@@ -552,8 +599,8 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
             con.commit()
         except BaseException as e:
             con.rollback()
-            _put_back(moved, e.stuck if isinstance(e, FilingStuck) else [])      # raises, keeping the plan, if any file is stuck
-            if not isinstance(e, FilingStuck):
+            _put_back(moved, e.stuck if isinstance(e, FilingInterrupted) else [])      # raises, keeping the plan, if any file is stuck
+            if not isinstance(e, FilingInterrupted):
                 _drop_plan(plan_file)
             raise
         _drop_plan(plan_file)

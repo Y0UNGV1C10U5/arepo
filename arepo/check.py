@@ -396,13 +396,17 @@ def run_check(con: sqlite3.Connection, files: bool = True):
             say(f"  ✓ All {len(held)} files the record holds are where it says, and unchanged.")
         from .filing import pending_plan
         plan = pending_plan(con)
-        reported["filing_interrupted"] = 1 if plan else 0
-        if plan:
+        old_plan = bool(plan) and plan["age_seconds"] > 600       # a filing running now has a plan for as long as its moves take
+        reported["filing_interrupted"] = 1 if old_plan else 0
+        reported["filing_in_progress"] = 1 if plan and not old_plan else 0
+        if old_plan:
             blocking += 1
             what = (f"for {plan['doc_id']} ({len(plan['moves'])} {'file' if len(plan['moves']) == 1 else 'files'} were to move)"
                     if "doc_id" in plan else f"whose plan can't be read ({plan['unreadable']})")
             say(f"  ✗ A filing was interrupted {what}: some files may be at their new places while the record still says the old ones. "
                 "Nothing was changed. The next file_away puts the files back first, then files what it is asked to.")
+        elif plan:
+            say("  • A filing is in progress (its plan is less than 10 minutes old): check again shortly.")
     else:
         say("  • Files on disk weren't checked this time.")
     reported["file_problems"] = file_problems

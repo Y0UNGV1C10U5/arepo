@@ -977,6 +977,17 @@ elif mode == "before-commit":             # dead with every file moved and the r
         real_vouch(*a, **k)
         os._exit(9)
     filing.vouch = vouch
+elif mode == "link-kill":                 # the fallback forced on; dead between the link and the removal of the old name
+    import errno
+    def no_renameat2(s, d):
+        raise OSError(errno.ENOSYS, "not here")
+    filing._renameat2 = no_renameat2
+    real_unlink = os.unlink
+    def unlink(p, *a, **k):
+        if "/Inbox/" in str(p):
+            os._exit(9)
+        real_unlink(p, *a, **k)
+    os.unlink = unlink
 elif mode == "after-commit":              # dead after the commit, before the plan is removed
     filing._drop_plan = lambda p: os._exit(9)
 filing.file_away(connect(db), doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
@@ -995,6 +1006,12 @@ def _killed(db, doc, mode):
 
 def _plan_file(db):
     return db + ".filing-plan.json"
+
+
+def _age_plan(db, minutes=20):
+    import time
+    t = time.time() - minutes * 60
+    os.utime(_plan_file(db), (t, t))
 
 
 def _db_of(con):
@@ -1031,6 +1048,7 @@ def test_after_a_kill_mid_filing_the_check_is_red_and_the_next_filing_puts_the_f
     plan = filing.pending_plan(con)
     assert plan["doc_id"] == doc and len(plan["moves"]) >= 2 and all(m["from"].startswith("Inbox/") for m in plan["moves"])
     assert filing.inbox_left(con)["interrupted_filing"]["doc_id"] == doc
+    _age_plan(db)
     text, blocking, summ = run_check(con)
     assert blocking >= 1 and "filing was interrupted" in text and doc in text and summ["filing_interrupted"] == 1
     r = filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
@@ -1080,6 +1098,7 @@ def test_a_file_in_the_way_after_a_kill_stops_the_recovery_and_changes_nothing(l
     assert other in msg and "Nothing was changed in the record" in msg
     assert {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)} == state       # no file moved at all
     assert _bytes(_plan_file(db)) == plan_text and _record(con) == before                 # the plan is kept
+    _age_plan(db)
     assert filing.pending_plan(con)["doc_id"] == doc and run_check(con)[1] >= 1
     os.remove(other)                                                         # put right by hand: the next filing finishes
     filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
@@ -1101,6 +1120,7 @@ def test_a_half_made_link_after_a_kill_is_tidied_and_an_unreadable_plan_is_refus
         filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
     assert {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)} == state and _record(con) == before
     assert _bytes(plan_path) == b"{ this is not a plan"
+    _age_plan(db)
     assert run_check(con)[1] >= 1 and filing.pending_plan(con)["unreadable"]
     os.remove(plan_path)
     # a kill in the middle of the link-then-unlink fallback leaves both names for the one file: recovery removes the new name
@@ -1166,4 +1186,156 @@ def test_a_file_that_cant_be_put_back_keeps_the_plan(case, monkeypatch):
     with pytest.raises(ArepoError, match="put back"):
         filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
     assert os.path.exists(_plan_file(db)) and filing.pending_plan(con)["doc_id"] == doc
+    _age_plan(db)
     assert run_check(con)[1] >= 1
+
+
+# ------------------------------------------------------------------------------- R114 design review additions
+def test_a_kill_between_the_link_and_the_removal_of_the_old_name_is_undone_by_removing_the_new_name(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    before = _record(con)
+    inbox_before = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder) if f.startswith("Inbox/")}
+    con.close()
+    _killed(db, doc, "link-kill")
+    first = os.path.join(folder, "Inbox", "call.pdf")
+    assert any(os.path.exists(os.path.join(folder, f)) for f in inbox_before)                 # old names still there
+    assert any(os.path.samefile(os.path.join(folder, f), os.path.join(folder, "Filed", "Evidence", g))
+               for f in inbox_before for g in os.listdir(os.path.join(folder, "Filed", "Evidence"))
+               if os.path.getsize(os.path.join(folder, f)) == os.path.getsize(os.path.join(folder, "Filed", "Evidence", g))
+               and os.path.samefile(os.path.join(folder, f), os.path.join(folder, "Filed", "Evidence", g)))   # one file, two names
+    con = connect(db)
+    assert _record(con) == before
+    filing.file_away(con, doc, kind="evidence", title="Call with the office", date="2026-11-01", who="Hermes")
+    _all_filed(con, folder, doc)
+    assert not os.path.exists(first)
+
+
+def test_a_filing_says_which_way_it_moved_and_only_a_missing_or_unsupported_renameat2_falls_back(tmp_path, monkeypatch):
+    import errno
+    from arepo import filing
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"A")
+    filing._rename_noreplace(str(a), str(b))
+    assert filing.last_move_path == "renameat2" and b.read_bytes() == b"A"                    # the kernel's own no-replace move ran
+    for how in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+        src, dst = tmp_path / f"s{how}", tmp_path / f"d{how}"
+        src.write_bytes(b"S")
+        monkeypatch.setattr(filing, "_renameat2", lambda s, d, how=how: (_ for _ in ()).throw(OSError(how, "no")))
+        filing._rename_noreplace(str(src), str(dst))
+        assert filing.last_move_path == "link" and dst.read_bytes() == b"S" and not src.exists()
+
+    def gone(s, d):
+        raise AttributeError("no renameat2 in this libc")
+
+    monkeypatch.setattr(filing, "_renameat2", gone)
+    src, dst = tmp_path / "s", tmp_path / "d"
+    src.write_bytes(b"S")
+    filing._rename_noreplace(str(src), str(dst))
+    assert filing.last_move_path == "link" and dst.read_bytes() == b"S"
+    # EEXIST and any other trouble is never a reason to try the fallback
+    for e in (FileExistsError(errno.EEXIST, "there"), OSError(errno.EXDEV, "other disk"), OSError(errno.EPERM, "no")):
+        src, dst = tmp_path / "x", tmp_path / "y"
+        src.write_bytes(b"X")
+        dst.unlink(missing_ok=True)
+        monkeypatch.setattr(filing, "_renameat2", lambda s, d, e=e: (_ for _ in ()).throw(e))
+        monkeypatch.setattr(filing.os, "link", lambda *a, **k: pytest.fail("the fallback must not run"))
+        with pytest.raises(type(e)):
+            filing._rename_noreplace(str(src), str(dst))
+        assert src.read_bytes() == b"X" and not dst.exists()
+        monkeypatch.undo()
+        src.unlink()
+
+
+def test_the_folders_are_fsynced_for_a_power_cut_in_the_right_order(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    db = _db_of(con)
+    events = []
+    real_sync, real_vouch, real_drop = filing._fsync_dir, filing.vouch, filing._drop_plan
+    monkeypatch.setattr(filing, "_fsync_dir", lambda d: (events.append(("sync", os.path.abspath(d))), real_sync(d))[1])
+    monkeypatch.setattr(filing, "vouch", lambda *a, **k: (events.append(("vouch",)), real_vouch(*a, **k))[1])
+    monkeypatch.setattr(filing, "_drop_plan", lambda p: (events.append(("drop",)), real_drop(p))[1])
+    filing.file_away(con, doc, kind="court", title="Notice of hearing", date="2026-11-03", who="Hermes")
+    here = os.path.dirname(os.path.abspath(db))
+    inbox, court = os.path.join(folder, "Inbox"), os.path.join(folder, "Filed", "Court")
+    kinds = [e[0] if e[0] != "sync" else e[1] for e in events]
+    assert kinds[0] == here                                                                  # the plan's folder, once the plan is in place
+    assert kinds.index(inbox) < kinds.index("vouch") and kinds.index(court) < kinds.index("vouch")   # moves made durable before the record
+    assert kinds[-2:] == ["drop", here]                                                      # and the plan's folder once it is removed
+
+
+def test_a_young_plan_is_a_filing_in_progress_not_a_red_line_and_the_file_less_check_never_looks(case, monkeypatch):
+    from arepo import filing
+    con, folder, doc = case
+    _take_in(con, doc)
+    db = _db_of(con)
+    with open(_plan_file(db), "w") as f:
+        json.dump({"doc_id": doc, "main": "/x/y.pdf", "moves": [["/x/a", "/x/y.pdf", "0" * 64]]}, f)
+    text, blocking, summ = run_check(con)
+    assert blocking == 0 and "filing is in progress" in text and summ["filing_interrupted"] == 0 and summ["filing_in_progress"] == 1
+    _age_plan(db, minutes=9)
+    assert run_check(con)[1] == 0
+    _age_plan(db, minutes=11)
+    text, blocking, summ = run_check(con)
+    assert blocking == 1 and "filing was interrupted" in text and summ["filing_interrupted"] == 1
+    monkeypatch.setattr(filing, "pending_plan", lambda c: pytest.fail("the check without files looked for a plan"))
+    monkeypatch.setattr(filing, "_plan_path", lambda c: pytest.fail("the check without files looked for a plan"))
+    text, blocking, summ = run_check(con, files=False)
+    assert "filing was interrupted" not in text and "filing_interrupted" not in summ
+    import sqlite3
+    mem = sqlite3.connect(":memory:")                                                         # a copy with no folder beside it
+    mem.row_factory = sqlite3.Row
+    con.backup(mem)
+    run_check(mem, files=False)
+
+
+def test_a_stuck_filing_has_its_own_error_that_intake_reports_without_saying_it_stays_in_the_inbox(lanes_db, monkeypatch):
+    from arepo import filing
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    db = _db_of(con)
+    ik_args = dict(kind="evidence", title="Call with the office", date="2026-11-01")
+    ik.start(con, doc, who="Hermes")
+    _take_in_rest(con, doc)                                                                  # taken in, not filed
+    con.close()
+    _killed(db, doc, "between")
+    with open(os.path.join(folder, "Inbox", "call.m4a"), "wb") as f:
+        f.write(b"a newcomer")
+    con = connect(db)
+    with pytest.raises(filing.FilingInterrupted) as err:
+        filing.file_away(con, doc, who="Hermes", **ik_args)
+    assert isinstance(err.value, ArepoError) and str(err.value).endswith("Tell Andy: it needs a build session.")
+    other = _pdf(os.path.join(folder, "Inbox", "scan0010.pdf"), lines=("A SECOND MADE-UP PAGE",))        # another document, finished meanwhile
+    doc2 = ik.add_document(con, other, who="Hermes")["doc_id"]
+    for s in ik.start(con, doc2, who="Hermes")["stamps"]:
+        ik.render(con, s, who="Hermes")
+        ik.look(con, s, who="Hermes", page_type="native_text", marks=["none"], contested=False, note="A typed page with a heading.")
+        ik.extract(con, s, who="Hermes")
+        ik.page_done(con, s, who="Hermes", disagreement="none", flags=[])
+    done = ik.finish(con, doc2, who="Hermes", kind="other", title="Second page")
+    assert done["filed"] is None and "stays in the Inbox" not in done["not_filed"] and os.path.exists(other)
+    assert "interrupted" in done["not_filed"] and "tell Andy" in done["not_filed"] and done["not_filed"].count("Tell Andy") <= 1
+
+
+def test_the_command_line_finishes_an_interrupted_filing_without_a_document(lanes_db, monkeypatch, capsys):
+    from arepo import filing
+    from arepo.cli import main
+    con, folder, doc = _recording(lanes_db, monkeypatch)
+    _take_in(con, doc)
+    db = _db_of(con)
+    con.close()
+    assert main(["file-away", "--finish-interrupted", "--db", db]) == 0
+    assert "no interrupted filing" in capsys.readouterr().out.lower()
+    _killed(db, doc, "between")
+    before = {f: _bytes(os.path.join(folder, f)) for f in _files_in(folder)}
+    assert main(["file-away", "--finish-interrupted", "--db", db]) == 0
+    out = capsys.readouterr().out
+    assert doc in out and "put back" in out and not os.path.exists(_plan_file(db))
+    assert _files_in(os.path.join(folder, "Filed")) == [] and len(_files_in(os.path.join(folder, "Inbox"))) == 3
+    con = connect(db)
+    assert run_check(con)[1] == 0
+    from arepo.plug import build_server
+    assert "finish_interrupted" not in {t.name for t in asyncio.run(build_server(db).list_tools())}     # not offered to the AI
