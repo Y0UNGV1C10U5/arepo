@@ -63,11 +63,12 @@ TICKS = frozenset({
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
+    "take-out", "bring-back",        # R101: out of view and back, each asked on a card
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
                          "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
-                         "inbox-left"})
+                         "inbox-left", "take-out-preview", "taken-out"})      # R101: the preview and the plain list only read
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -494,7 +495,9 @@ class Shell:
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
             rest = args if prog == "arepo" else args[args.index("-m") + 2:]
             sub = _subcommand(rest)
-            if sub in TICKS:
+            if sub == "taken-out" and "--show" in rest:          # R101: --show prints a hidden thing's words, so it is asked
+                sub = "taken-out --show"
+            if sub in TICKS or sub == "taken-out --show":
                 other = self._other_record(rest)
                 if other:
                     self.blocks.append(other)
@@ -809,6 +812,12 @@ AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", 
 
 
 def _tick(sub: str) -> str:
+    if sub in ("take-out", "bring-back", "taken-out --show"):          # R101
+        say = {"take-out": "take things out of the case record's view: out of every list, search and the AI's sight (nothing is deleted)",
+               "bring-back": "bring a thing taken out of view back into every list, search and the AI's sight",
+               "taken-out --show": "show you the words of something taken out of view, and so put them in the AI's sight"}[sub]
+        return (f"This would {say} (arepo {sub}). Allow once only if Hermes has shown you what it covers and you said yes to "
+                "exactly this (check the call at the end); otherwise Deny.")
     if sub == "answer":
         return ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
                 "is ticked in, rejected, put in force or marked held. Allow once only if it's the list you read and these are "

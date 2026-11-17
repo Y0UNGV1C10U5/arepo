@@ -36,7 +36,7 @@ def _logged(con: sqlite3.Connection) -> dict:
     of who wrote it, when and why), every link made, and every thing taken off a front or hung back on."""
     from . import lanes
     out = {"versions": {}, "stamps": {}, "statements": {}, "statement_stamps": {}, "files": {}, "file_stamps": {},
-           "note_links": set(), "lane_links": set(), "hung": [], "front_changes": {}}
+           "note_links": set(), "lane_links": set(), "hung": [], "front_changes": {}, "taken_out": {}}
     lane_actions = {f"{ln.name}-{x}": ln.name for ln in lanes.LANES for x in ("add", "edit")}
     bulk = {"notes-from-legacy": "note", **{a: ln.name for a, ln in lanes.BULK_ACTIONS.items()}}
     for action, obj, detail in con.execute("SELECT action, object_id, detail_json FROM audit ORDER BY seq"):
@@ -67,6 +67,8 @@ def _logged(con: sqlite3.Connection) -> dict:
             d = json.loads(detail)
             out["hung"] += [(obj, t) for t in d.get("hung") or []]
             out["lane_links"] |= {(obj, t) for t in d.get("rests_on") or []}
+        elif action in ("take-out", "bring-back"):
+            out["taken_out"].update({int(seq): sha for seq, sha in (json.loads(detail).get("changes") or {}).items()})
         elif action in ("take-off", "front-back"):
             out["front_changes"].update({int(seq): sha for seq, sha in (json.loads(detail).get("changes") or {}).items()})
     # Something hung on a front is a link from it: a note's in note_links, an evidence item's in lane_links (a draft's is its front).
@@ -147,6 +149,19 @@ def _kept_beside_the_record(con: sqlite3.Connection, files: bool):
             altered.append(f"{what} (it never hung there)")
     altered += [f"change {seq} to what hangs on a front (gone)" for seq in sorted(set(log["front_changes"]) - {r["seq"] for r in changes})]
     counts["front_changes"] = len(changes)
+    # A thing taken out of view, or brought back, is a row of its own, written only by Arepo with its fingerprint in the log:
+    # the rows and the log are compared both ways, so a row added, changed or removed behind Arepo's back shows here.
+    from .hidden import change_sha as out_sha
+    outs = con.execute("SELECT * FROM taken_out ORDER BY seq").fetchall()
+    for r in outs:
+        what = f"{r['item_id']} {r['change']} (change {r['seq']})"
+        if r["seq"] not in log["taken_out"]:
+            altered.append(f"{what} (not in the log)")
+        elif log["taken_out"][r["seq"]] != out_sha(r):
+            altered.append(what)
+    altered += [f"change {seq} to what is out of view (gone)" for seq in sorted(set(log["taken_out"]) - {r["seq"] for r in outs})]
+    counts["taken_out_changes"] = len(outs)
+    counts["out_of_view"] = con.execute("SELECT count(*) FROM taken_out_now").fetchone()[0]
     draft_files = con.execute("SELECT * FROM draft_files ORDER BY draft_id, file_no").fetchall()
     gone_or_changed = []
     for r in draft_files:
@@ -527,6 +542,11 @@ def run_check(con: sqlite3.Connection, files: bool = True):
             f"when and why; each one's current row is its latest version; and all {kept['links']} links are as the log made them"
             + (f", as are the {kept['front_changes']} changes to what hangs on a front (taken off, or hung back on)" if kept["front_changes"] else "")
             + ".")
+    reported["things_out_of_view"] = kept["out_of_view"]
+    if kept["out_of_view"]:
+        n = kept["out_of_view"]
+        say(f"  ✓ {n} {'thing' if n == 1 else 'things'} out of view on Andy's word, each kept whole, with {kept['taken_out_changes']} "
+            f"{'change' if kept['taken_out_changes'] == 1 else 'changes'} (taking out and bringing back) as the log made them.")
     reported["draft_files_missing_or_changed"] = len(gone_or_changed)
     if files and draft_files:
         if gone_or_changed:

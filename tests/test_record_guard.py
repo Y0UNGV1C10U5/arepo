@@ -1114,3 +1114,17 @@ def test_no_target_directory_and_backup_dont_hide_a_copy_over_case_files(world):
     got = [(cmd, want, action(ask("terminal", {"command": cmd}))) for want, cmds in (("block", block), ("go", go)) for cmd in cmds]
     wrong = [f"wanted {want}, got {g}: {cmd}" for cmd, want, g in got if g != want]
     assert not wrong, f"{len(wrong)} of {len(got)} wrong:\n" + "\n".join(wrong)
+
+
+def test_taking_out_of_view_and_bringing_back_are_asked_and_the_reads_are_not(world):
+    """R101: take-out and bring-back are Andy's, asked on a card and refused when nobody would be asked; the preview and the plain
+    list only read; the list's --show puts a hidden thing's words back in the AI's sight, so that is asked."""
+    ask = world["ask"]
+    for cmd in ('arepo take-out N12 L22 --who Andy --why "x" --preview abc', 'arepo bring-back N12 --who Andy --why "x"',
+                "arepo taken-out --show N12"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "out of view" in a["message"] or "out of the case record's view" in a["message"], cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block", cmd
+    for cmd in ("arepo take-out-preview N12 L22", "arepo taken-out"):
+        assert action(ask("terminal", {"command": cmd})) == "go", cmd
