@@ -69,7 +69,9 @@ def case(lanes_db, tmp_path):
 def _look(mod, db, seen, when):
     con = mod.open_ro(db)
     try:
-        return mod.watch(con, seen, when)
+        lines, memory = mod.watch(con, seen, when)
+        mod.remember(seen, memory)              # the job does this after printing; the tests that don't care about the order do it at once
+        return lines
     finally:
         con.close()
 
@@ -201,3 +203,57 @@ def test_an_old_seen_file_of_plain_sizes_is_read_without_repeat_notices(mod, cas
     assert isinstance(kept, list) and kept[0] == 7 and isinstance(kept[1], int)             # the new shape from now on
     _put(folder, "Inbox/said.eml", b"12345678901")                                            # a different size is still news
     assert "  Inbox/said.eml" in _look(mod, db, seen, T0 + dt.timedelta(hours=2))
+
+
+# ------------------------------------------------------------------------------ finding 8: print first, then remember
+def _profile(case, tmp_path):
+    db, folder, seen = case
+    profile = tmp_path / "profile"
+    profile.mkdir(exist_ok=True)
+    (profile / "config.yaml").write_text(f"mcp_servers:\n  arepo:\n    command: arepo\n    args:\n    - plug\n    - --db\n    - {db}\n", encoding="utf-8")
+    return profile
+
+
+def test_a_crash_while_printing_leaves_the_notice_for_the_next_look(mod, case, tmp_path, capsys, monkeypatch):
+    db, folder, seen = case
+    profile = _profile(case, tmp_path)
+    _put(folder, "Inbox/one.eml")
+
+    def broken(*a, **k):
+        raise BrokenPipeError("the Tasks panel went away")
+    monkeypatch.setattr(mod, "print", broken, raising=False)
+    with pytest.raises(BrokenPipeError):
+        mod.main(["--profile", str(profile)])
+    assert not seen.exists()                                                  # nothing remembered: the notice isn't lost
+    monkeypatch.undo()
+    capsys.readouterr()
+    assert mod.main(["--profile", str(profile)]) == 0
+    assert "Inbox/one.eml" in capsys.readouterr().out                          # said again, the safe side
+    assert mod.main(["--profile", str(profile)]) == 0 and capsys.readouterr().out == ""      # and once only after that
+
+
+def test_a_crash_at_the_flush_also_leaves_the_notice(mod, case, tmp_path, capsys, monkeypatch):
+    db, folder, seen = case
+    profile = _profile(case, tmp_path)
+    _put(folder, "Inbox/one.eml")
+
+    class Out:
+        def write(self, s): return len(s)
+        def flush(self): raise OSError("broken pipe")
+    monkeypatch.setattr(sys, "stdout", Out())
+    with pytest.raises(OSError):
+        mod.main(["--profile", str(profile)])
+    assert not seen.exists()
+
+
+def test_watch_itself_changes_nothing_on_disk_until_remember(mod, case):
+    db, folder, seen = case
+    _put(folder, "Inbox/one.eml")
+    con = mod.open_ro(db)
+    try:
+        lines, memory = mod.watch(con, seen, T0)
+    finally:
+        con.close()
+    assert lines and not seen.exists()
+    mod.remember(seen, memory)
+    assert json.loads(seen.read_text())["files"].keys() == {"Inbox/one.eml"}

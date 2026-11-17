@@ -62,8 +62,10 @@ def _same(before, now) -> bool:
     return before is not None and before[0] == now[0] and (before[1] is None or before[1] == now[1])
 
 
-def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = None) -> list[str]:
-    """The notice, as lines: empty when nothing new has arrived since the last look."""
+def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = None) -> tuple[list[str], dict]:
+    """(the notice as lines, what to remember). The lines are empty when nothing new has arrived since the last look.
+    Nothing is written here: the caller prints the notice, and only then passes the memory to remember(). So a crash
+    between the two repeats the notice next hour, never loses it."""
     from arepo.drafts import case_folder
     from arepo.filing import inbox_left
     now = (now or dt.datetime.now(ZONE)).astimezone(ZONE)
@@ -106,11 +108,16 @@ def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = No
             wait += f" ({arriving} still arriving, not listed yet)"
         lines.append(f"{wait}, {tray} in the tray, not started, {going} part-way through intake.")
         lines.append(HOW)
+    return lines, {"looked_at": now.isoformat(), "files": unknown}
+
+
+def remember(seen_path: Path, memory: dict) -> None:
+    """Replace the profile's memory of what has been said. Run only after the notice has been printed and flushed."""
+    seen_path = Path(seen_path)
     seen_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = seen_path.with_suffix(f".{os.getpid()}")
-    tmp.write_text(json.dumps({"looked_at": now.isoformat(), "files": unknown}), encoding="utf-8")
+    tmp.write_text(json.dumps(memory), encoding="utf-8")
     os.replace(tmp, seen_path)
-    return lines
 
 
 def main(argv: list[str]) -> int:
@@ -118,11 +125,14 @@ def main(argv: list[str]) -> int:
     path = argv[argv.index("--db") + 1] if "--db" in argv else case_db(profile)
     con = open_ro(path)
     try:
-        out = watch(con, profile / "cache" / "inbox_watch" / "seen.json")
+        seen = profile / "cache" / "inbox_watch" / "seen.json"
+        out, memory = watch(con, seen)
     finally:
         con.close()
     if out:
         print("\n".join(out))
+    sys.stdout.flush()                      # said first; only then remembered. A crash in between repeats the notice next hour
+    remember(seen, memory)
     return 0
 
 
