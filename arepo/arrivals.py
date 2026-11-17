@@ -393,7 +393,12 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
 
-    pending = []
+    pending, kept_beside = [], []
+
+    def keep(saved: str, a: dict, why: str):
+        """An attachment saved beside the email that doesn't go in the tray: listed with its reason, and its fingerprint is logged."""
+        not_taken.append({"file": os.path.basename(saved), "why": why})
+        kept_beside.append({"file": os.path.basename(saved), "sha256": a["sha256"]})
 
     def tray(file_path: str, said: str):
         pending.append((file_path, said))      # into the tray at the end, all together (the outside review's C18)
@@ -416,10 +421,15 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
             msg = email.message_from_bytes(f.read(), policy=email.policy.default)
         atts = []
         for part in msg.iter_attachments():
-            data = part.get_payload(decode=True) or b""
-            aname = _safe(part.get_filename() or f"attachment {len(atts) + 1}{_ext_for(part.get_content_type())}")
+            mail = part.get_content_type() == "message/rfc822"      # an email attached to the email (a forward)
+            if mail:            # its payload is the attached message itself, so there is no decoded payload: keep the message whole
+                inner = part.get_payload()
+                data = inner[0].as_bytes() if isinstance(inner, list) and inner else b""
+            else:
+                data = part.get_payload(decode=True) or b""
+            aname = _safe(part.get_filename() or f"attachment {len(atts) + 1}{'.eml' if mail else _ext_for(part.get_content_type())}")
             atts.append({"name": aname, "data": data, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                         "type": part.get_content_type()})
+                         "type": part.get_content_type(), "mail": mail})
         subject = msg.get("Subject") or "email"
         pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}", original, sha)
         said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"
@@ -429,7 +439,9 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
             saved = make_file(os.path.join(folder, f"{os.path.splitext(name)[0]} attachment {a['name']}"), a["data"])
             aext = os.path.splitext(a["name"])[1].lower()
             asaid = f"attachment '{a['name']}' to the email '{subject}' ({in_tray[0]['doc_id'] if in_tray else name})"
-            if aext in AS_IS:
+            if a["mail"]:
+                keep(saved, a, f"{a['name']} is a forwarded email, kept beside the email; take it in as an arrival of its own if it matters.")
+            elif aext in AS_IS:
                 tray(saved, asaid)
             elif aext in TEXT_EXT + DATA_EXT + WEB_EXT:
                 try:
@@ -437,10 +449,10 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                             else text_page(a["data"], a["name"], a["sha256"], "the attachment"))
                     tray(save_pdf(page, os.path.splitext(saved)[0], a["name"], saved, a["sha256"]), asaid)
                 except ArepoError as e:      # one attachment that can't be made into a PDF doesn't sink the email: it stays beside it
-                    not_taken.append({"file": os.path.basename(saved), "why": f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}"})
+                    keep(saved, a, f"{a['name']} couldn't be made into a PDF, so it is kept beside the email: {e}")
             else:
-                not_taken.append({"file": os.path.basename(saved), "why": (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
-                                  if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email.")})
+                keep(saved, a, (f"{a['name']} is an office file: save it as a PDF and put that in the tray."
+                                if aext in OFFICE_EXT else f"{a['name']} ({a['type']}) isn't a kind of file intake can read; it's kept beside the email."))
     else:
         with open(original, "rb") as f:
             data = f.read()
@@ -464,6 +476,8 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                   "made": [{"file": rel(m["file"]), "sha256": m["sha256"], "made_by": m["made_by"], "from_file": rel(m["from_file"]),
                             "from_sha256": m["from_sha256"]} for m in made],
                   "in_tray": [d["doc_id"] for d in in_tray], "not_taken": [n["file"] for n in not_taken]}
+        if kept_beside:                 # each attachment kept beside the email, with its fingerprint (a forwarded email's included)
+            logged["kept_beside"] = kept_beside
         if ext in SOUND_EXT and os.path.realpath(transcript).startswith(case_folder(con) + os.sep):
             logged["transcript"] = {"file": rel(transcript), "sha256": sha256_file(transcript)}   # kept with the recording (R109)
         audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None, logged)
