@@ -883,6 +883,35 @@ def _db_arg(s):
                    help="The case database" + (f" (default: AREPO_DB, {named})." if named else "."))
 
 
+def cmd_take_out_preview(a):
+    from .hidden import preview
+    p = preview(connect(a.db), a.ids)
+    for i in p["items"]:
+        print(f"{i['id']}: {i['kind']}")
+        print("  its own rows: " + (", ".join(f"{n} in {t}" for t, n in i["rows"].items()) or "none") + f"; {i['searchable_rows']} in search")
+        for r in i["rests_on_it"]:
+            print(f"  rests on it ({r['side']}): {r['id']} ({r['kind']}): {r['how']}")
+        for f in i["files"]:
+            print(f"  file, {'there' if f['there'] else 'not there'}, and left where it is: {f['what']}: {f['path']}")
+    print(p["what_happens"])
+    print(f"Preview fingerprint: {p['preview_sha256']}")
+    return 0
+
+
+def cmd_take_out(a):
+    from .hidden import take_out
+    con = connect(a.db)
+    print(take_out(con, a.ids, who=a.who, why=a.why, preview_sha256=a.preview or "")["message"])
+    return 0
+
+
+def cmd_bring_back(a):
+    from .hidden import bring_back
+    con = connect(a.db)
+    print(bring_back(con, a.item_id, who=a.who, why=a.why)["message"])
+    return 0
+
+
 def main(argv=None):
     p = _Parser(prog="arepo", description="Arepo: a case record where every fact is pinned to the page that proves it.")
     p.add_argument("--version", action="version", version=f"arepo {__version__}")
@@ -1104,6 +1133,29 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True, help="A few words on why it comes off; kept with the change.")
     s.set_defaults(fn=cmd_take_off)
+
+    s = sub.add_parser("take-out-preview", help="What taking things out of view would touch: their rows, what rests on them, their files, and a "
+                                                "fingerprint of it all. A plain read: nothing is changed.")
+    _db_arg(s)
+    s.add_argument("ids", nargs="+", help="What to take out of view: notes, evidence items, fronts, rulings, decisions owed, drafts, open items, "
+                                          "suggestions, clocks, letters, contradictions, facts, statements or documents.")
+    s.set_defaults(fn=cmd_take_out_preview)
+
+    s = sub.add_parser("take-out", help="Take things out of view, on the owner's word only, after a preview of exactly these: out of every list, "
+                                        "page, search and session start, and out of the AI's sight; each is kept whole and can be brought back.")
+    _db_arg(s)
+    s.add_argument("ids", nargs="+")
+    s.add_argument("--who", required=True, help="The case's owner: nobody else can take anything out.")
+    s.add_argument("--why", required=True, help="A few words in your own words, kept with the change for good: never the thing's own words.")
+    s.add_argument("--preview", default=None, help="The fingerprint `arepo take-out-preview` gave for exactly these, still matching the record.")
+    s.set_defaults(fn=cmd_take_out)
+
+    s = sub.add_parser("bring-back", help="Bring something that is out of view back into view, on the owner's word only.")
+    _db_arg(s)
+    s.add_argument("item_id")
+    s.add_argument("--who", required=True)
+    s.add_argument("--why", required=True)
+    s.set_defaults(fn=cmd_bring_back)
 
     from .evidence import STATES as EV_STATES
     s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")
