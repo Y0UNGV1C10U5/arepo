@@ -2,10 +2,14 @@
 """Inbox watch, for a scheduled job that runs with no AI: a few lines when new files have arrived in the case folder's
 Inbox and aren't in the record yet, nothing otherwise. Each arrival is said once.
 
-It reads the case database read-only and lists the Inbox by name (Arepo's own inbox_left). Arrivals are told apart by name, size and
-modification time (os.stat; no file is read). A file changed in the last two minutes is still arriving: it isn't said
-or remembered yet, and is said once on the first look after it has settled. It takes nothing in, and changes nothing in the case folder. What it has already said it remembers in the profile's own cache
-(cache/inbox_watch/seen.json), outside the case folder. A delivery folder kept in the Inbox is left alone.
+It reads the case database read-only and lists the Inbox by name (Arepo's own inbox_left, told not to look for
+missing documents, which is the one thing in it that reads files). Arrivals are told apart by name, size and
+modification time (os.stat). It opens no case file and reads no file contents; a recorded document that has gone
+missing is reported as missing but not searched for. A file changed in the last two minutes is still arriving: it
+isn't said or remembered yet, and is said once on the first look after it has settled. It takes nothing in and changes
+nothing in the case folder. What it has already said it remembers in the profile's own cache
+(cache/inbox_watch/seen.json), outside the case folder, saved only after the notice is printed. A delivery folder kept
+in the Inbox is left alone.
 
 Run it with the Python that has Arepo installed (the job's --interpreter). The database is the one the profile's
 Arepo plug opens (config.yaml: mcp_servers → arepo → --db), unless AREPO_DB names another.
@@ -69,7 +73,7 @@ def watch(con: sqlite3.Connection, seen_path: Path, now: dt.datetime | None = No
     from arepo.drafts import case_folder
     from arepo.filing import inbox_left
     now = (now or dt.datetime.now(ZONE)).astimezone(ZONE)
-    left, root = inbox_left(con), case_folder(con)
+    left, root = inbox_left(con, look_for_missing=False), case_folder(con)
     unknown, arriving = {}, 0
     for r in left["items"]:
         if r["what"] != "not in the record":

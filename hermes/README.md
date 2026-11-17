@@ -132,7 +132,8 @@ fingerprint, so it wasn't rebuilt and didn't come from another record).
 - `cost_watch.py`: one line when the month passes each $50, or one chat passes each $15. The month counts what was spent
   in it, so a chat that runs on past the 1st counts what it spent after the watch's last look before the 1st.
 - `inbox_watch.py`: a few lines when new files have arrived in the case folder's Inbox and aren't in the record yet,
-  each arrival said once, names only (Arepo's `inbox_left`). It opens no file, takes nothing in and changes nothing in
+  each arrival said once, names only (Arepo's `inbox_left`, called with `look_for_missing=False`, so it never fingerprints
+  a file to find a missing document; `inbox_left` called by the plug or the command line still does). It opens no case file, takes nothing in and changes nothing in
   the case folder; what it has said it remembers in the profile's `cache/inbox_watch/`. A delivery folder kept in the
   Inbox is left alone.
 
