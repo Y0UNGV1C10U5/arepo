@@ -1134,3 +1134,17 @@ def test_taking_in_by_machine_is_andys_alone(world):
     assert action(ask("terminal", {"command": "arepo intake-by-machine 'unclosed"}, env={"HERMES_YOLO_MODE": "1"})) == "block"   # read by its plain words
     assert action(ask("terminal", {"command": "arepo tray"})) == "go"                 # the plain tray listing is still a read
     assert action(ask("terminal", {"command": "arepo intake-by-machine --db /tmp/other.db"})) == "block"      # and only into the plug's record
+
+
+def test_taking_out_of_view_and_bringing_back_are_asked_and_the_reads_are_not(world):
+    """R101: take-out and bring-back are Andy's, asked on a card and refused when nobody would be asked; the preview and the plain
+    list only read; the list's --show puts a hidden thing's words back in the AI's sight, so that is asked."""
+    ask = world["ask"]
+    for cmd in ('arepo take-out N12 L22 --who Andy --why "x" --preview abc', 'arepo bring-back N12 --who Andy --why "x"',
+                "arepo taken-out --show N12"):
+        a = ask("terminal", {"command": cmd})
+        assert action(a) == "approve", cmd
+        assert "out of view" in a["message"] or "out of the case record's view" in a["message"], cmd
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block", cmd
+    for cmd in ("arepo take-out-preview N12 L22", "arepo taken-out"):
+        assert action(ask("terminal", {"command": cmd})) == "go", cmd

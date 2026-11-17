@@ -906,6 +906,23 @@ def cmd_take_out(a):
     return 0
 
 
+def cmd_taken_out(a):
+    from .hidden import show, taken_out_list
+    con = connect(a.db)
+    if a.show:
+        _print_json(show(con, a.show))      # the words of something out of view, for Andy; the guard asks first
+        return 0
+    got = taken_out_list(con)
+    if not got["count"]:
+        print("Nothing is out of view.")
+        return 0
+    print(f"{got['count']} {'thing' if got['count'] == 1 else 'things'} out of view:")
+    for r in got["out_of_view"]:
+        print(f"  {r['id']}  [{r['kind']}]  {r['when']}  on {r['who']}'s word: {r['why']}")
+    print(got["note"])
+    return 0
+
+
 def cmd_bring_back(a):
     from .hidden import bring_back
     con = connect(a.db)
@@ -1157,6 +1174,11 @@ def main(argv=None):
     s.add_argument("--who", required=True)
     s.add_argument("--why", required=True)
     s.set_defaults(fn=cmd_bring_back)
+
+    s = sub.add_parser("taken-out", help="What is out of view: kind, number, when, who and why, none of its words. --show ID prints one thing's words.")
+    _db_arg(s)
+    s.add_argument("--show", default=None, metavar="ID", help="Print the words of one thing that is out of view (asked first, as they come back into the AI's sight).")
+    s.set_defaults(fn=cmd_taken_out)
 
     from .evidence import STATES as EV_STATES
     s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")
