@@ -839,3 +839,27 @@ in the main profile, under Claude's baton brief of that date)
   right (card taqddc, R108). Asked, not started: sent emails (R117), a silent Mailsuite lane (R118), email headers (R119).
 - Next: Andy's check of the first go (one attached file, "take this in"); merge and review the two branches; the second
   go's wrapper (job words tried for real: R113); then the 436 emails by `arrive-inbox`, a dry run first.
+
+## Sitting 20 (Hermes, Tuesday 17 November 2026, late): go-live v6, second go
+
+- LIVE since 11:21 pm (SETUP-LOG 447): Arepo's live code is 00c3417; rules SOUL v1.19; the hourly Inbox watch job is made
+  (no AI, :07 each hour); record check clean; the record's log unmoved.
+- What went in since Sitting 19: the two r116 branches merged with four fixes (c039905, 382 passed); names filing away
+  makes kept to 140 bytes (059838b); the old-mail matcher `arepo match-inbox-mail` (4a9f165); five tray-step fixes
+  (2970f8f to 3539c11: names of 140 bytes, a dry run that reads every email, the flag in the report, `--hold`, a changed
+  copy re-tried and a locked record stopping cleanly); the builder's end-to-end test (00c3417). 447 passed.
+- Claude read the second go before the matcher and the tray-step fixes existed; Andy chose to go without another read
+  (card heirc8). Claude's points acted on: no scheduler for the tray step (a script Andy starts), name lengths, a real
+  dry run, the hidden flag, signature logos counted, old-mail repeats held back.
+- The go-live script is `Outputs/2026-11-17_go-live-v6_v3.sh`. v2 stopped twice before any change: it read Hillside's
+  job list in a made-up layout. Lesson: a stand-in for a real command's output is copied from the real command.
+- The tray-run script is `Outputs/2026-11-17_tray-inbox_v2.sh` (dry, five, next; 5 tests on a made-up case with the real
+  PDF makers). Not yet run on the real Inbox.
+- Limits the helpers named, not fixed: the matcher misses days written like "10th November" or "Sept"; the dry run can't
+  foresee a PDF maker failing; the locked-record stop was tested with a pretend lock.
+- Not checked: the go-live log says the R7 switch-on script pins an older cost_watch.py fingerprint than the one now
+  installed. Look at it before the four paused AI jobs are switched on.
+- Still open with Andy: his check of chat attachments (R104); sent emails, headers and the Mailsuite lane (R117 to R119:
+  his notes never arrived); unattended intake (R113, R108) is not built.
+- Next: the tray step on the real Inbox, on Andy's word each time: dry run, then 5, then runs of 100.
+
