@@ -330,9 +330,15 @@ def _copy_of(con, root: str, ext: str, sha: str):
     record: a PDF or picture as a document, anything else as an earlier arrival that put documents in the tray. Else None."""
     if ext in AS_IS:
         rows = con.execute("SELECT doc_id, file_path FROM documents WHERE sha256 = ? OR held_sha256 = ? ORDER BY doc_id", (sha, sha)).fetchall()
-        return (_where(root, rows[0]["file_path"] or ""), [r["doc_id"] for r in rows]) if rows else None
+        return (_where(root, rows[0]["file_path"] or ""), [r["doc_id"] for r in rows]) if rows else _erased_copy(con, sha)
     was = _arrived_before(con, sha)
-    return (was.get("original"), list(was["in_tray"])) if was else None
+    return (was.get("original"), list(was["in_tray"])) if was else _erased_copy(con, sha)
+
+
+def _erased_copy(con, sha: str):
+    """The same file as one that was erased for good (R101): known by its fingerprint, so it is not taken in a second time."""
+    from .erase import erased_copy
+    return erased_copy(con, sha)
 
 
 def _same_message(con, mid: str, content: str):
@@ -526,6 +532,8 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
     was = _copy_of(con, root, ext, sha)           # the same file again would become a second copy of the same documents
     how = "by fingerprint"
+    if was is None and content:                   # the same message in other bytes, whose document was erased for good (R101)
+        was, how = _erased_copy(con, content), "by its content"
     if was is None and mid:                       # the same message in other bytes (another mailbox's copy)
         same, differs = _same_message(con, mid, content)
         if same:
@@ -807,7 +815,7 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
         mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
     out = {"mail": ext in MAIL_EXT, "no_id": ext in MAIL_EXT and not mid, "kept": {}, "attachments": {}, "small": 0, "longest": 0,
            "documents": 0}
-    was = _copy_of(con, root, ext, sha)
+    was = _copy_of(con, root, ext, sha) or (_erased_copy(con, content) if content else None)
     earlier = was[0] if was else None
     if was is None:                     # or the very same file earlier in this run
         earlier = seen["docs" if ext in AS_IS else "arrived"].get(sha)

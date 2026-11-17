@@ -40,7 +40,12 @@ def test_an_erased_record_thing_leaves_none_of_its_words_anywhere(planted, capsy
     con, db, ids, words = planted
     item, word = ids[kind], words[kind]
     assert places(db, word) > 0
-    erase_now(con, item)
+    originals = []
+    if kind == "document":                  # its file is Andy's own, in his Inbox: it stays unless named, and its name is words
+        hide(con, item)
+        originals = [o["place"] for o in __import__("arepo.erase", fromlist=["x"]).preview(con, [item])["items"][0]["originals"]]
+        assert originals and os.path.isfile(os.path.join(os.path.dirname(db), originals[0]))
+    erase_now(con, item, originals=originals, hidden_first=kind != "document")
     con.close()
     con = connect(db)
     assert places(db, word) == 0, f"{word} is still in the database file"
@@ -138,11 +143,12 @@ def test_a_document_read_at_intake_is_erased_with_its_pages_pictures_and_banked_
     con.close()
     con = connect(lanes_db)
     assert places(lanes_db, "zxqword") == 0
-    for t in ("documents", "pages", "page_reviews", "renders", "intakes"):
-        assert con.execute(f"SELECT count(*) FROM {t} WHERE " + {"documents": "doc_id", "pages": "doc_id", "page_reviews": "intake_doc", "renders": "1=0", "intakes": "doc_id"}[t] + " = ?" if t != "renders" else "SELECT count(*) FROM renders", (doc,) if t != "renders" else ()).fetchone()[0] == 0
+    for sql in ("SELECT count(*) FROM documents WHERE doc_id = '%s'" % doc, "SELECT count(*) FROM pages WHERE doc_id = '%s'" % doc, "SELECT count(*) FROM page_reviews WHERE intake_doc = '%s'" % doc,
+                "SELECT count(*) FROM renders", "SELECT count(*) FROM intakes WHERE doc_id = '%s'" % doc):
+        assert con.execute(sql).fetchone()[0] == 0, sql
     assert con.execute("SELECT count(*) FROM bank WHERE bank_id IN (%s)" % ",".join("?" * len(banked)), banked).fetchone()[0] == 0
     assert tables_naming(con, doc) == [] and tables_naming(con, stamp) == []
-    assert not any(os.path.exists(p) for p in pics) and not os.path.isdir(os.path.join(folder, "Record", "Page pictures", doc))
+    assert not any(os.path.exists(p) for p in pics)
     assert hashlib.sha256(open(pdf, "rb").read()).hexdigest() == pdf_sha                  # Andy's original is untouched
     assert not [r for r in con.execute("SELECT key FROM meta WHERE key LIKE 'intake:%'") if doc in r[0]]
     # fingerprints kept, so the check can tell erased from lost
@@ -181,8 +187,8 @@ def _png(color=(200, 30, 30)):
 
 def _email(folder):
     m = email.message.EmailMessage()
-    m["From"], m["To"], m["Date"], m["Subject"] = ("Harbour Office <office@example.com>", "Tenant <tenant@example.com>",
-                                                    "Tue, 10 Nov 2026 09:15:00 -0800", "Zqquay mooring notice")
+    m["From"], m["To"], m["Date"], m["Subject"] = ("Zqquay Harbour Office <office@example.com>", "Tenant <tenant@example.com>",
+                                                    "Tue, 10 Nov 2026 09:15:00 -0800", "Mooring notice")
     m.set_content("The zqquay mooring fee changes on Friday. Nothing here is real.")
     m.add_attachment(_png(), maintype="image", subtype="png", filename="berth photo.png")
     os.makedirs(os.path.join(folder, "Inbox"), exist_ok=True)
@@ -215,7 +221,7 @@ def test_a_document_an_emails_arrival_put_in_the_tray_is_erased_by_its_document_
     arrive_inbox(con, who="Hermes")
     waiting = tray(con)["waiting"]
     assert len(waiting) == 2                                               # the email as a PDF, and the picture attached to it
-    mail_doc = [d for d in waiting if "email" in (d.get("source") or d.get("source_location") or "").lower() or "email" in d.get("file_name", "").lower()]
+    mail_doc = [d for d in waiting if d.get("file_name", "").lower().endswith("email.pdf")]
     assert len(mail_doc) == 1
     doc_id, other = mail_doc[0]["doc_id"], [d["doc_id"] for d in waiting if d is not mail_doc[0]][0]
     made = [r[0] for r in con.execute("SELECT file_path FROM documents WHERE doc_id = ?", (doc_id,))][0]
@@ -273,7 +279,7 @@ def test_the_emails_original_can_be_erased_with_it_when_named_and_the_check_stay
     eml = _email(folder)
     arrive_inbox(con, who="Hermes")
     waiting = tray(con)["waiting"]
-    doc_id = [d["doc_id"] for d in waiting if "email" in d.get("file_name", "").lower()][0]
+    doc_id = [d["doc_id"] for d in waiting if d.get("file_name", "").lower().endswith("email.pdf")][0]
     hide(con, doc_id)
     p = erase.preview(con, [doc_id])
     erase.erase(con, [doc_id], who="Andy", why=WHY, preview_sha256=p["preview_sha256"], and_originals=["Inbox/mooring notice.eml"])

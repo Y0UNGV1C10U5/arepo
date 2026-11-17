@@ -106,7 +106,7 @@ def _strip(x, ids: set, gone_seqs: set):
     return x
 
 
-def _lines_to_blank(con: sqlite3.Connection, ids: set, gone_front_changes: set) -> dict:
+def _lines_to_blank(con: sqlite3.Connection, ids: set, gone_front_changes: set, own_files: set = frozenset()) -> dict:
     """{seq: (row, carried)} for every log line that is the erased things' own, or names one of them in a line that covers several
     things. Never a take-out or bring-back line (those hold no words of the thing), nor a bulk line that only names it."""
     token = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True)) + r")(?![A-Za-z0-9])")
@@ -116,6 +116,10 @@ def _lines_to_blank(con: sqlite3.Connection, ids: set, gone_front_changes: set) 
             continue
         d = json.loads(row["detail_json"])
         own = row["object_id"] in ids
+        if row["action"] == "arrive":        # one arrival puts several documents in: what it holds for the others stays, as ids and fingerprints
+            if own or set(d.get("in_tray") or []) & ids:
+                out[row["seq"]] = (row, _arrive_carry(d, ids, own_files))
+            continue
         if not own and not any(token.search(s) for s in _leaves(d)):
             continue
         keys = PRINTS if own else CARRY
@@ -124,6 +128,39 @@ def _lines_to_blank(con: sqlite3.Connection, ids: set, gone_front_changes: set) 
             carried["changes"] = {k: v for k, v in carried["changes"].items() if int(k) not in gone_front_changes}
         out[row["seq"]] = (row, {k: v for k, v in carried.items() if v not in (None, [], {})})
     return out
+
+
+def _arrive_carry(d: dict, ids: set, own_files: set) -> dict:
+    """What an arrival's log line holds for the documents it made that are NOT being erased: their ids, the files it made for them
+    and the attachments it kept beside the email, each with its fingerprint (the check needs them). Not the email's own file name,
+    not the file made for an erased document, not the words of anything."""
+    keep = {}
+    left = [x for x in d.get("in_tray") or [] if x not in ids]
+    if left:
+        keep["in_tray"] = left
+    made = [{"file": m["file"], "sha256": m["sha256"]} for m in d.get("made") or [] if m.get("file") and m.get("sha256") and m["file"] not in own_files]
+    if made and left:
+        keep["made"] = made
+    beside = [{"at": k["at"], "sha256": k["sha256"]} for k in d.get("kept_beside") or [] if k.get("at") and k.get("sha256")]
+    if beside and left:
+        keep["kept_beside"] = beside
+    return keep
+
+
+def erased_copy(con: sqlite3.Connection, sha: str):
+    """(a phrase for where it was, the ids it became) if a file with this fingerprint was erased for good, else None. Kept so that the
+    same file turning up again in the Inbox is recognised and not taken in a second time (design decision 7: keep a fingerprint)."""
+    if not sha:
+        return None
+    for seq, at, detail in con.execute("SELECT seq, at, detail_json FROM taken_out WHERE change = 'erased' AND detail_json LIKE ?", (f"%{sha}%",)):
+        try:
+            d = json.loads(detail)
+        except ValueError:
+            continue
+        if sha in (d.get("fingerprints") or []):
+            row = con.execute("SELECT item_id, at FROM taken_out WHERE seq = ?", (seq,)).fetchone()
+            return (f"something erased for good on {row['at'][:10]}", [row["item_id"]])
+    return None
 
 
 # ------------------------------------------------------------------------------------------------------------- the plan
@@ -140,22 +177,114 @@ def _case_files(con) -> str:
     return case_folder(con)
 
 
+WORKING = re.compile(r"^\d{4}-\d{2}-\d{2} (arrivals|intake)$")      # Arepo's own working folders in the Inbox (as arrivals.WORKING)
+
+
+def _in(col: str, vals: list) -> tuple:
+    return f"{col} IN ({','.join('?' * len(vals))})", tuple(vals)
+
+
+def _chunks(vals: list, n: int = 300):
+    vals = sorted(vals)
+    for k in range(0, len(vals), n):
+        yield vals[k:k + n]
+
+
+def _rel(root: str, p: str) -> str:
+    if not p or " → " in p:
+        return p or ""
+    if not os.path.isabs(p):
+        return p
+    return os.path.relpath(os.path.realpath(p), os.path.realpath(root)).replace(os.sep, "/")
+
+
+def _own_place(rel: str) -> bool:
+    """True for a file in one of Arepo's own working folders in the Inbox (made or copied in by an arrival or by intake)."""
+    parts = rel.split("/")
+    return len(parts) >= 3 and parts[0] == "Inbox" and bool(WORKING.match(parts[1]))
+
+
 def _spec(con: sqlite3.Connection, kind: str, i: str) -> dict:
     """What erasing this one thing takes: the rows (as [(table, where, args)], children first), the ids that go with it, Arepo's
     own files, Andy's originals that could be named, and the links that go."""
-    if kind not in WORKBENCH:
-        raise ArepoError(NOT_BUILT.format(kind=kind + "s"))
     table, col, _, children = hidden.KINDS[kind]
-    dels = []
-    for t, c, n, _cols in LINKS:
-        dels.append((t, c, (i,) * n))
-    dels.append(("labels", "object_id = ?", (i,)))
-    for t, c in reversed(children):
-        dels.append((t, f"{c} = ?", (i,)))
-    dels.append((table, f"{col} = ?", (i,)))
-    spec = {"id": i, "kind": kind, "deletes": dels, "ids": {i}, "files": [], "originals": [], "dirs": [], "retired": {i}}
+    root = _case_files(con)
+    ids, retired, dels, own_dels = {i}, {i}, [], []
+    spec = {"id": i, "kind": kind, "files": [], "originals": [], "dirs": [], "fingerprints": [], "arrivals": []}
+    if kind == "document":
+        pages = [dict(r) for r in con.execute("SELECT * FROM pages WHERE doc_id = ? ORDER BY page_num", (i,))]
+        page_ids = [p["page_id"] for p in pages]
+        stamps = [p["stamp"] for p in pages]
+        banks = set()
+        it = con.execute("SELECT * FROM intakes WHERE doc_id = ?", (i,)).fetchone()
+        seeds = {p["bank_id"] for p in pages if p["bank_id"]} | ({it["bank_file"]} if it and it["bank_file"] else set())
+        for b in seeds | {r[0] for k in _chunks(list(seeds)) for r in con.execute(f"SELECT bank_id FROM bank WHERE {_in('parent_id', k)[0]}", k)}:
+            if con.execute("SELECT 1 FROM bank WHERE bank_id = ? AND kind IN ('ocr_file', 'ocr_page')", (b,)).fetchone():
+                banks.add(b)
+        reviews = [r[0] for r in con.execute("SELECT review_id FROM page_reviews WHERE intake_doc = ? OR page_id IN (SELECT page_id FROM pages WHERE doc_id = ?)", (i, i))]
+        renders = [dict(r) for r in con.execute("SELECT * FROM renders WHERE page_id IN (SELECT page_id FROM pages WHERE doc_id = ?) ORDER BY render_id", (i,))]
+        ids |= set(page_ids) | set(stamps) | banks
+        retired |= ids | set(reviews) | {r["render_id"] for r in renders}
+        for k in _chunks(page_ids):
+            w, a = _in("page_id", k)
+            own_dels.append(("page_reviews", f"{w} OR intake_doc = ?", a + (i,)))
+            own_dels.append(("renders", w, a))
+        if not page_ids:
+            own_dels.append(("page_reviews", "intake_doc = ?", (i,)))
+        own_dels += [("pages", "doc_id = ?", (i,)), ("intakes", "doc_id = ?", (i,))]
+        for k in _chunks(list(banks)):
+            own_dels.append(("bank", *_in("bank_id", k)))
+        own_dels += [("received_files", "doc_id = ?", (i,))]
+        d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (i,)).fetchone()
+        for r in renders:
+            rel = _rel(root, r["file_path"])
+            spec["files"].append({"what": "a page picture", "place": rel, "sha256": r["sha256"], "there": os.path.isfile(os.path.join(root, *rel.split("/")))})
+        spec["fingerprints"] += [x for x in (d["sha256"], d["held_sha256"], it["sha256"] if it else None) if x]
+        places = {}
+        for p_, sha in ((d["file_path"], d["sha256"]), (d["held_at"], d["held_sha256"] or d["sha256"])):
+            if p_ and " → " not in p_:
+                places.setdefault(_rel(root, p_), sha)
+        for a_, o, dd in audit_details(con, ("arrive",)):
+            if i in (dd.get("in_tray") or []) and dd.get("original") and dd.get("sha256"):
+                places.setdefault(dd["original"], dd["sha256"])
+                spec["fingerprints"] += [dd["sha256"]] + ([dd["content_sha256"]] if dd.get("content_sha256") else [])
+                spec["arrivals"].append(dd["sha256"])
+            for m in dd.get("made") or []:
+                if i in (dd.get("in_tray") or []) and m.get("file") and m.get("from_file"):
+                    places.setdefault(m["from_file"], m.get("from_sha256"))
+        for rel, sha in places.items():
+            there = os.path.isfile(os.path.join(root, *rel.split("/")))
+            if _own_place(rel) and (sha or not there):
+                spec["files"].append({"what": "Arepo's own copy", "place": rel, "sha256": sha, "there": there})
+            elif not _own_place(rel) and sha:
+                spec["originals"].append({"place": rel, "sha256": sha, "there": there})
+        dels = []
+        spec["tail"] = [("documents", "doc_id = ?", (i,))]
+    elif kind in ("fact", "clock", "letter", "contradiction"):
+        props = set()
+        if kind == "fact":
+            props |= {r[0] for r in con.execute("SELECT object_id FROM audit WHERE action = 'accept' AND json_extract(detail_json, '$.fact_id') = ?", (i,)) if r[0]}
+            own_dels += [("fact_sources", "fact_id = ?", (i,)), ("fact_people", "fact_id = ?", (i,)), ("fact_issues", "fact_id = ?", (i,))]
+            spec["fingerprints"] += [r[0] for r in con.execute("SELECT sha256 FROM prints WHERE object_id = ?", (i,))]
+        else:
+            props |= {r[0] for r in con.execute(f"SELECT from_proposal FROM {table} WHERE {col} = ? AND from_proposal IS NOT NULL", (i,))}
+            props |= {r[0] for r in con.execute("SELECT from_proposal FROM row_versions WHERE row_id = ? AND from_proposal IS NOT NULL", (i,))}
+            props |= {r[0] for r in con.execute("SELECT proposal_id FROM proposals WHERE kind = 'change' AND json_extract(payload_json, '$.row_id') = ?", (i,))}
+            own_dels += [("row_sources", "row_id = ?", (i,)), ("row_versions", "row_id = ?", (i,))]
+        ids |= props
+        retired |= props
+        spec["tail"] = [(table, f"{col} = ?", (i,))] + [("proposals", *_in("proposal_id", k)) for k in _chunks(list(props))]
+    else:
+        for t, c in reversed(children):
+            own_dels.append((t, f"{c} = ?", (i,)))
+        spec["tail"] = [(table, f"{col} = ?", (i,))]
+    for k in _chunks(list(ids)):                                 # workbench links to or from it, and its labels
+        for t, c, n, cols in LINKS:
+            w = " OR ".join(_in(x, k)[0] for x in cols)
+            dels.append((t, w, tuple(k) * len(cols)))
+        dels.append(("labels", *_in("object_id", k)))
+    spec.update(deletes=dels + own_dels + spec.pop("tail"), ids=ids, retired=retired, search_ids=set(ids))
     if kind == "draft":
-        root = _case_files(con)
         for r in con.execute("SELECT * FROM draft_files WHERE draft_id = ? ORDER BY file_no", (i,)):
             spec["files"].append({"what": "Arepo's own copy", "place": r["file_path"], "sha256": r["sha256"],
                                   "there": os.path.isfile(os.path.join(root, *r["file_path"].split("/")))})
@@ -276,11 +405,11 @@ def preview(con: sqlite3.Connection, ids, _ignore=()) -> dict:
     items = []
     for s in plan["specs"]:
         rows = _rows_of(con, s)
-        first = con.execute("SELECT min(at) FROM audit WHERE object_id = ?", (s["id"],)).fetchone()[0]
+        first = min([con.execute("SELECT min(at) FROM audit WHERE object_id = ?", (x,)).fetchone()[0] or "~" for x in s["ids"]]); first = None if first == "~" else first
         items.append({"id": s["id"], "kind": s["kind"], "rows": {t: len(r) for t, r in rows.items()},
-                      "searchable_rows": con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (s["id"],)).fetchone()[0],
+                      "searchable_rows": sum(con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (x,)).fetchone()[0] for x in s["search_ids"]),
                       "rests_on_it": hidden._rests_on(con, s["kind"], s["id"], idset), "files": s["files"], "originals": s["originals"],
-                      "log_lines": con.execute("SELECT count(*) FROM audit WHERE object_id = ? AND action NOT IN ('take-out', 'bring-back')", (s["id"],)).fetchone()[0],
+                      "log_lines": sum(con.execute("SELECT count(*) FROM audit WHERE object_id = ? AND action NOT IN ('take-out', 'bring-back')", (x,)).fetchone()[0] for x in s["ids"]),
                       "first_log_line_at": first})
     first_at = min([i["first_log_line_at"] for i in items if i["first_log_line_at"]] or [""])
     last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
@@ -535,6 +664,7 @@ def _transaction(con, plan, originals, who, why, fp) -> dict:
         if s["kind"] == "front":
             for (d,) in con.execute("SELECT draft_id FROM drafts WHERE front_id = ? AND draft_id NOT IN (%s)" % ",".join("?" * len(ids)), (s["id"], *ids)).fetchall():
                 lanes.update(con, lanes.DRAFT, d, {"front_id": lanes.CLEAR}, who=who, why=f"its front {s['id']} was erased")
+    con.execute("PRAGMA defer_foreign_keys = ON")      # a statement and the note it came from may go in either order: checked at the end
     for i in ids:
         con.execute("INSERT OR IGNORE INTO erasing(item_id) VALUES (?)", (i,))
     items, links_removed, gone_changes = [], [], set()
@@ -551,16 +681,18 @@ def _transaction(con, plan, originals, who, why, fp) -> dict:
                       "files": len(s["files"]), "originals": len([o for o in originals])})
         for t, where, args in s["deletes"]:
             con.execute(f"DELETE FROM {t} WHERE {where}", args)
-        con.execute("DELETE FROM search_index WHERE object_id = ?", (s["id"],))
+        for sid in sorted(s["search_ids"]):
+            con.execute("DELETE FROM search_index WHERE object_id = ?", (sid,))
         s["_words"] = words
     _phase("deleted")
     rows_taken = {}
     for s in specs:
         cur = con.execute("INSERT INTO taken_out(item_id, kind, change, at, by, why, words_sha256, detail_json) VALUES (?,?,?,?,?,?,?,?)",
                           (s["id"], s["kind"], "erased", now(), who, why, s["_words"],
-                           canonical({"retired": sorted(retired & s["retired"]), "file_sha256": sorted({f["sha256"] for f in s["files"]})})))
+                           canonical({"retired": sorted(retired & s["retired"]), "file_sha256": sorted({f["sha256"] for f in s["files"] if f["sha256"]}),
+                                      "fingerprints": sorted(set(s["fingerprints"]))})))
         rows_taken[s["id"]] = con.execute("SELECT * FROM taken_out WHERE seq = ?", (cur.lastrowid,)).fetchone()
-    blank = _lines_to_blank(con, ids, gone_changes)
+    blank = _lines_to_blank(con, ids, gone_changes, {f["place"] for s_ in specs for f in s_["files"]})
     blanked = {str(seq): {"hash": r["hash"], "at": r["at"], "actor": r["actor"], "action": r["action"], "object": r["object_id"],
                           "detail_sha256": hashlib.sha256(r["detail_json"].encode("utf-8")).hexdigest()} for seq, (r, _) in blank.items()}
     carried = {str(seq): c for seq, (_, c) in blank.items() if c}

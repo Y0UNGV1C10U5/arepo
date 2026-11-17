@@ -6,7 +6,7 @@ import re
 import sqlite3
 from collections import Counter
 
-from .db import held_file_sha, retired_ids, verify_audit
+from .db import held_file_sha, placeholder_of, retired_ids, verify_audit
 
 SECT = re.compile(r"(6\.\d+[A-Za-z]?(?:\.\d+)?)")
 
@@ -191,6 +191,8 @@ def _intake_problems(con: sqlite3.Connection):
     looks, extracts, done, marks = {}, {}, {}, {}
     for seq, action, detail in con.execute("SELECT seq, action, detail_json FROM audit WHERE action IN "
                                            "('intake-look', 'intake-extract', 'intake-page-done', 'intake-mark') ORDER BY seq"):
+        if placeholder_of(detail) is not None:        # blanked on Andy's word when its document was erased: the take-out line names it
+            continue
         d = json.loads(detail)
         if action == "intake-mark":
             marks[(d.get("review_id"), d.get("which"))] = d.get("reading_sha256")
@@ -455,8 +457,8 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                     for r in pics for s in [held_file_sha(_on_disk(con, r["file_path"]))] if s != r["sha256"]]
         from .filing import moves
         root, made, now_at = case_folder(con), [], moves(con)       # a file filed away is checked where the log put it
-        for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' ORDER BY seq"):
-            d = json.loads(detail)
+        from .erase import audit_details
+        for _a, _o, d in audit_details(con, ("arrive",)):
             if not d.get("in_tray") and not d.get("made"):      # a copy of something already in the record put nothing in the tray: its file
                 continue                                        # may be moved or removed by the owner without the check going red (R116)
             made += [(now_at.get((rel, sha), rel), sha) for rel, sha in [(d.get("original"), d.get("sha256"))]
