@@ -314,6 +314,62 @@ def _arrived_before(con, sha: str):
     return None
 
 
+def _where(root: str, path: str) -> str:
+    """A place as the record says it: relative to the case folder when it is inside it, otherwise as it is."""
+    if not os.path.isabs(path) or " → " in path:
+        return path
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    return path if rel.startswith("..") else rel
+
+
+def _copy_of(con, root: str, ext: str, sha: str):
+    """(where the earlier one is, the ids of the documents it became) if this very file, by fingerprint, is already in the
+    record: a PDF or picture as a document, anything else as an earlier arrival that put documents in the tray. Else None."""
+    if ext in AS_IS:
+        rows = con.execute("SELECT doc_id, file_path FROM documents WHERE sha256 = ? OR held_sha256 = ? ORDER BY doc_id", (sha, sha)).fetchall()
+        return (_where(root, rows[0]["file_path"] or ""), [r["doc_id"] for r in rows]) if rows else None
+    was = _arrived_before(con, sha)
+    return (was.get("original"), list(was["in_tray"])) if was else None
+
+
+def _attachments(msg) -> list:
+    atts = []
+    for part in msg.iter_attachments():
+        mail = part.get_content_type() == "message/rfc822"      # an email attached to the email (a forward)
+        if mail:            # its payload is the attached message itself, so there is no decoded payload: keep the message whole
+            inner = part.get_payload()
+            data = inner[0].as_bytes() if isinstance(inner, list) and inner else b""
+        else:
+            data = part.get_payload(decode=True) or b""
+        aname = _safe(part.get_filename() or f"attachment {len(atts) + 1}{'.eml' if mail else _ext_for(part.get_content_type())}")
+        atts.append({"name": aname, "data": data, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                     "type": part.get_content_type(), "mail": mail})
+    return atts
+
+
+def _log_copy(con, who: str, root: str, original: str, sha: str, same_as: str, docs: list, how: str, extra: dict) -> dict:
+    """A copy of something already in the record: nothing is made and nothing is added to the tray. It is written down once
+    (one 'arrive' log entry naming what it is a copy of); asking again for the same file writes nothing more."""
+    rel = _where(root, original)
+    said = (f"{os.path.basename(original)} is a copy, {how}, of {same_as}, which became {', '.join(docs) or 'no document'}; "
+            "nothing was added.")
+    begin_write(con)
+    try:
+        for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE ? ORDER BY seq", (f"%{sha}%",)):
+            d = json.loads(detail)
+            if d.get("sha256") == sha and d.get("original") == rel and d.get("copy_of") is not None and not d.get("in_tray"):
+                break                                    # already written down: said once
+        else:
+            audit(con, who, "arrive", None, {"original": rel, "sha256": sha, "same_as": same_as, "copy_of": docs, "why": f"a copy, {how}",
+                                             "made": [], "in_tray": [], "not_taken": [], **extra})
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    return {"original": rel, "original_sha256": sha, "made": [], "in_tray": [], "not_taken": [], "copy_of": {"docs": docs, "original": same_as},
+            "message": said}
+
+
 def _safe(name: str) -> str:
     return re.sub(r"[^\w .,()&'+-]+", "_", name).strip(" ._")[:120] or "arrival"
 
@@ -391,11 +447,14 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         return made_at
 
     sha = sha256_file(real)
-    if ext not in AS_IS:        # a PDF or picture is refused by its own fingerprint when it goes in the tray; the rest here
-        was = _arrived_before(con, sha)
-        if was:                 # the same email, page or recording again would become a second copy of the same documents
-            raise ArepoError(f"Stop: {name} is the same file, by fingerprint, as one that already arrived ({was.get('original')}) and "
-                             f"became {', '.join(was['in_tray'])}. Nothing was added.")
+    root, msg, atts = case_folder(con), None, []
+    if ext in MAIL_EXT:                 # read the email first: whether it is a copy of one already here decides if anything is made
+        with open(real, "rb") as f:
+            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
+        atts = _attachments(msg)
+    was = _copy_of(con, root, ext, sha)           # the same file again would become a second copy of the same documents
+    if was:
+        return _log_copy(con, who, root, real, sha, was[0], was[1], "by fingerprint", {})
     original = real
     if kept is None:                                   # from outside the case folder: the original is copied in first
         os.makedirs(folder, exist_ok=True)
@@ -438,19 +497,6 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                        original, sha)
         tray(pdf, (src + "; " if src else "") + f"transcript of the recording {name} (sha256 {sha[:16]}…), made by {by}")
     elif ext in MAIL_EXT:
-        with open(original, "rb") as f:
-            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
-        atts = []
-        for part in msg.iter_attachments():
-            mail = part.get_content_type() == "message/rfc822"      # an email attached to the email (a forward)
-            if mail:            # its payload is the attached message itself, so there is no decoded payload: keep the message whole
-                inner = part.get_payload()
-                data = inner[0].as_bytes() if isinstance(inner, list) and inner else b""
-            else:
-                data = part.get_payload(decode=True) or b""
-            aname = _safe(part.get_filename() or f"attachment {len(atts) + 1}{'.eml' if mail else _ext_for(part.get_content_type())}")
-            atts.append({"name": aname, "data": data, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                         "type": part.get_content_type(), "mail": mail})
         subject = msg.get("Subject") or "email"
         pdf = save_pdf(mail_page(msg, name, sha, atts), f"{os.path.splitext(name)[0]} email", f"the email {name}", original, sha)
         said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"

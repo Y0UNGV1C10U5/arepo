@@ -359,3 +359,19 @@ def test_an_interrupted_filing_is_said_once_and_a_filing_in_progress_is_not(mod,
     assert _look(mod, db, seen, T0 + dt.timedelta(hours=4)) == []
     _plan(db, folder, minutes_old=25, doc="DOC0500")                        # another one, later: said
     assert "DOC0500" in _look(mod, db, seen, T0 + dt.timedelta(hours=5))[0]
+
+
+def test_a_copy_of_a_file_already_in_the_record_is_not_waiting_work(mod, case):
+    """R116: a byte-identical copy is written down as a copy once; the watch doesn't announce it or count it as unknown."""
+    from arepo.arrivals import arrive
+    db, folder, seen = case
+    _put(folder, "Inbox/served.pdf", b"%PDF-1.4 made up, one")
+    _put(folder, "Inbox/served again.pdf", b"%PDF-1.4 made up, one")
+    con = connect(db)
+    arrive(con, "Inbox/served.pdf", who="Hermes")
+    arrive(con, "Inbox/served again.pdf", who="Hermes")
+    con.close()
+    assert _look(mod, db, seen, dt.datetime(2026, 11, 17, 9, 5, tzinfo=BNE)) == []
+    _put(folder, "Inbox/new one.eml")
+    out = _look(mod, db, seen, dt.datetime(2026, 11, 17, 10, 5, tzinfo=BNE))
+    assert [l for l in out if l.startswith("  ")] == ["  Inbox/new one.eml"] and "1 file the record doesn't know" in out[2]

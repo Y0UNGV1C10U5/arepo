@@ -198,3 +198,73 @@ def test_a_maker_that_hangs_leaves_no_process_behind(tmp_path, monkeypatch):
                 os.kill(int(pidfile.read_text()), signal.SIGKILL)
             except OSError:
                 pass
+
+
+# --------------------------------------------------------------------------------------------------------- P6
+def _put_pdf(folder, rel, data=b"%PDF-1.4 made up, one"):
+    p = Path(folder) / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    return p
+
+
+def test_a_pdf_that_is_a_copy_is_recorded_once_and_adds_nothing(lanes_db):
+    folder = os.path.dirname(lanes_db)
+    _put_pdf(folder, "Inbox/served.pdf")
+    con = connect(lanes_db)
+    first = arrive(con, "Inbox/served.pdf", who="Hermes")["in_tray"][0]["doc_id"]
+    _put_pdf(folder, "Inbox/served again.pdf")
+    before, docs = _tree(folder), con.execute("SELECT count(*) FROM documents").fetchone()[0]
+    res = arrive(con, "Inbox/served again.pdf", who="Hermes")
+    assert res["in_tray"] == [] and res["not_taken"] == [] and res["made"] == []
+    assert res["copy_of"] == {"docs": [first], "original": "Inbox/served.pdf"} and "a copy, by fingerprint, of Inbox/served.pdf" in res["message"]
+    assert _tree(folder) == before and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+    entries = [l for l in _logs(con) if l.get("copy_of")]
+    assert len(entries) == 1 and entries[0]["same_as"] == "Inbox/served.pdf" and entries[0]["in_tray"] == [] and entries[0]["copy_of"] == [first]
+    assert arrive(con, "Inbox/served again.pdf", who="Hermes") == res          # the same copy again: said once, nothing more written
+    assert len([l for l in _logs(con) if l.get("copy_of")]) == 1
+
+
+def test_a_copy_from_outside_the_case_folder_is_not_copied_in(lanes_db, tmp_path):
+    folder = os.path.dirname(lanes_db)
+    _put_pdf(folder, "Inbox/served.pdf")
+    con = connect(lanes_db)
+    arrive(con, "Inbox/served.pdf", who="Hermes")
+    outside = _put_pdf(tmp_path, "somewhere/served.pdf")
+    before = _tree(folder)
+    res = arrive(con, str(outside), who="Hermes", allow_outside=True)
+    assert res["in_tray"] == [] and _tree(folder) == before and res["copy_of"]["original"] == "Inbox/served.pdf"
+    assert len([l for l in _logs(con) if l.get("copy_of")]) == 1
+    arrive(con, str(outside), who="Hermes", allow_outside=True)
+    assert len([l for l in _logs(con) if l.get("copy_of")]) == 1
+
+
+def test_inbox_left_lists_a_copy_under_its_own_count_not_as_unknown(lanes_db):
+    from arepo.filing import inbox_left
+    folder = os.path.dirname(lanes_db)
+    _put_pdf(folder, "Inbox/served.pdf")
+    con = connect(lanes_db)
+    first = arrive(con, "Inbox/served.pdf", who="Hermes")["in_tray"][0]["doc_id"]
+    _put_pdf(folder, "Inbox/served again.pdf")
+    _put_pdf(folder, "Inbox/something new.pdf", b"%PDF-1.4 made up, two")
+    arrive(con, "Inbox/served again.pdf", who="Hermes")
+    for look in (True, False):
+        left = inbox_left(con, look_for_missing=look)
+        assert {"what": "a copy of a file already in the record", "file": "Inbox/served again.pdf", "copy_of": [first]} in left["items"]
+        assert [r["file"] for r in left["items"] if r["what"] == "not in the record"] == ["Inbox/something new.pdf"]
+        assert left["counts"]["copies"] == 1 and left["counts"]["not_in_the_record"] == 1 and left["counts"]["documents"] == 1
+        assert "goes_with" not in [r for r in left["items"] if r["what"] == "document"][0]       # filing the first takes no copy with it
+
+
+def test_the_check_does_not_go_red_when_a_copy_is_moved_or_removed(lanes_db):
+    from arepo.check import run_check
+    folder = os.path.dirname(lanes_db)
+    _put_pdf(folder, "Inbox/served.pdf")
+    con = connect(lanes_db)
+    arrive(con, "Inbox/served.pdf", who="Hermes")
+    _put_pdf(folder, "Inbox/served again.pdf")
+    arrive(con, "Inbox/served again.pdf", who="Hermes")
+    assert run_check(con)[1] == 0
+    os.remove(os.path.join(folder, "Inbox", "served again.pdf"))
+    text, blocking, _ = run_check(con)
+    assert blocking == 0, text

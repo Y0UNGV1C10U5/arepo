@@ -638,6 +638,24 @@ def file_away(con, doc_id: str, *, kind: str, title: str, date=None, who: str) -
 
 
 # ------------------------------------------------------------------------------------------- what's left in the Inbox
+def _sha_or_none(path: str):
+    try:
+        return sha256_file(path)
+    except OSError:
+        return None
+
+
+def _copies(con, root: str) -> dict:
+    """{where a copy is, relative to the case folder: (its fingerprint, the documents it is a copy of)} for each file an arrival
+    wrote down as a copy of something already in the record (R116)."""
+    out = {}
+    for (detail,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE '%\"copy_of\"%' ORDER BY seq"):
+        d = json.loads(detail)
+        if d.get("original") and d.get("sha256") and d.get("copy_of") is not None and not d.get("in_tray"):
+            out[d["original"]] = (d["sha256"], list(d["copy_of"]))
+    return out
+
+
 def inbox_left(con, look_for_missing: bool = True) -> dict:
     """What's still in the case folder's Inbox: each record document held there (its id, file, and whether intake is done),
     the files the record doesn't know, and each delivery folder kept there as one line. The listing itself is by names only.
@@ -684,7 +702,7 @@ def inbox_left(con, look_for_missing: bool = True) -> dict:
             d = lost[row["doc_id"]]
             if look_for_missing:
                 row["same_file_at"] = found.get(d["held_sha256"] or d["sha256"], [])
-    unknown, folders = [], []
+    unknown, folders, copies, copy_of = [], [], [], _copies(con, root)
     for dirpath, dirnames, filenames in os.walk(inbox):
         here = _rel(root, dirpath)
         keep = []
@@ -698,16 +716,19 @@ def inbox_left(con, look_for_missing: bool = True) -> dict:
         dirnames[:] = keep
         for fn in sorted(filenames):
             rel = f"{here}/{fn}"
-            if rel not in known:
+            if rel not in known and rel in copy_of and (not look_for_missing or _sha_or_none(os.path.join(dirpath, fn)) == copy_of[rel][0]):
+                copies.append({"what": "a copy of a file already in the record", "file": rel, "copy_of": copy_of[rel][1]})
+            elif rel not in known:
                 row = {"what": "not in the record", "file": rel}
                 if rel in same_as:
                     row["same_file_as"] = same_as[rel]
                 unknown.append(row)
-    items = docs + sorted(unknown, key=lambda r: r["file"]) + folders
+    items = docs + sorted(unknown, key=lambda r: r["file"]) + sorted(copies, key=lambda r: r["file"]) + folders
     interrupted = pending_plan(con)
     return {**({"interrupted_filing": interrupted} if interrupted else {}), "items": items,
             "counts": {"documents": len(docs), "taken_in_not_filed": sum(1 for r in docs if r["intake"] == "done"),
-                       "not_in_the_record": len(unknown), "delivery_folders": len(folders)},
+                       "not_in_the_record": len(unknown), "delivery_folders": len(folders),
+                       **({"copies": len(copies)} if copies else {})},    # its own count, shown when there are any
             "note": (("Names, except that a file missing from where the record says was looked for by fingerprint, which "
                       "reads files under Inbox/ and Filed/. " if want and look_for_missing else
                       "Names only: nothing in these files was opened or read. ") + "A document leaves the Inbox when it's filed "

@@ -659,9 +659,10 @@ def test_an_email_original_and_attachments_inside_a_delivery_folder_stay_there_t
 
 # --------------------------------------------- a name used before, and the same file again (R115; Claude's review, point 6)
 @needs_a_maker
-def test_the_same_email_arriving_again_is_refused_and_nothing_is_made(lanes_db):
+def test_the_same_email_arriving_again_is_recorded_as_a_copy_and_nothing_is_made(lanes_db):
     """The very same email delivered twice (the same bytes, under any name) would become a second copy of the same
-    documents. The second is refused before anything is made, and names what the first became."""
+    documents. The second makes nothing and adds nothing; it is written down once as a copy of the first (R116: it used to
+    be refused with nothing written, which left the file in the Inbox as work that wasn't there)."""
     from arepo.arrivals import arrive
     folder = os.path.dirname(lanes_db)
     eml = _email(folder)
@@ -670,10 +671,16 @@ def test_the_same_email_arriving_again_is_refused_and_nothing_is_made(lanes_db):
     shutil.copyfile(eml, os.path.join(folder, "Inbox", "boiler again.eml"))
     before = _files_in(folder)
     docs = con.execute("SELECT count(*) FROM documents").fetchone()[0]
-    with pytest.raises(ArepoError, match="same file") as e:
-        arrive(con, "Inbox/boiler again.eml", who="Hermes", source="emailed again")
-    assert first[0] in str(e.value) and "Nothing was added" in str(e.value)
+    logs = con.execute("SELECT count(*) FROM audit WHERE action = 'arrive'").fetchone()[0]
+    res = arrive(con, "Inbox/boiler again.eml", who="Hermes", source="emailed again")
+    assert res["in_tray"] == [] and res["made"] == [] and res["not_taken"] == []
+    assert res["copy_of"] == {"docs": first, "original": "Inbox/boiler.eml"} and "nothing was added" in res["message"] and first[0] in res["message"]
     assert _files_in(folder) == before and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+    assert con.execute("SELECT count(*) FROM audit WHERE action = 'arrive'").fetchone()[0] == logs + 1       # written down, once
+    last = json.loads(con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+    assert last["original"] == "Inbox/boiler again.eml" and last["same_as"] == "Inbox/boiler.eml" and last["copy_of"] == first and last["in_tray"] == []
+    assert arrive(con, "Inbox/boiler again.eml", who="Hermes", source="emailed again") == res                 # asking again adds nothing
+    assert con.execute("SELECT count(*) FROM audit WHERE action = 'arrive'").fetchone()[0] == logs + 1
 
 
 @needs_a_maker
