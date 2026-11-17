@@ -91,6 +91,9 @@ def notice(con: sqlite3.Connection, item_id: str) -> str:
     r = _root(con, item_id)
     if not r:
         return f"{item_id} was taken out of view. Its words aren't shown here."
+    if r["change"] == "erased":
+        return (f"{item_id} was erased from the record for good on {r['at'][:10]}, on {r['by']}'s word. Nothing of it is kept, and its number "
+                "is never used again.")
     text = NOTICE.format(id=item_id, day=r["at"][:10], who=r["by"], owner=owner(con))
     if r["item_id"] != item_id:
         text = text.replace(" was taken out of view", f" was taken out of view with {r['item_id']}", 1)
@@ -339,6 +342,8 @@ def bring_back(con: sqlite3.Connection, item_id: str, *, who: str, why: str, com
     try:
         who = _who(con, who)
         r = last_change(con, item_id)
+        if r and r["change"] == "erased":
+            raise ArepoError(f"{item_id} was erased for good on {r['at'][:10]}: it can't be brought back. Nothing was changed.")
         if not r or r["change"] != "out of view":
             raise ArepoError(f"{item_id} isn't out of view" + (" (it is part of a document taken out: bring that back)" if is_hidden(con, item_id) else "")
                              + ". Nothing was changed.")
@@ -358,9 +363,11 @@ def bring_back(con: sqlite3.Connection, item_id: str, *, who: str, why: str, com
 def taken_out_list(con: sqlite3.Connection) -> dict:
     """What is out of view now: kind, id, when, who and why. No words of any of it."""
     rows = [{"kind": r["kind"], "id": r["item_id"], "when": r["at"], "who": r["by"], "why": r["why"]}
-            for r in con.execute("SELECT t.* FROM taken_out t WHERE t.change != 'brought back' AND t.seq = "
+            for r in con.execute("SELECT t.* FROM taken_out t WHERE t.change = 'out of view' AND t.seq = "
                                  "(SELECT max(seq) FROM taken_out WHERE item_id = t.item_id) ORDER BY t.seq")]
-    return {"count": len(rows), "out_of_view": rows,
+    erased = [{"kind": r["kind"], "id": r["item_id"], "when": r["at"], "who": r["by"], "why": r["why"]}
+              for r in con.execute("SELECT * FROM taken_out WHERE change = 'erased' ORDER BY seq")]
+    return {"count": len(rows), "out_of_view": rows, **({"erased": erased} if erased else {}),
             "note": "Kind, number, when, on whose word and why: none of their words. `arepo taken-out --show ID` prints a thing's words."}
 
 
@@ -368,6 +375,8 @@ def show(con: sqlite3.Connection, item_id: str) -> dict:
     """A thing that is out of view, in its own words, for Andy. It brings the words back into the AI's sight, so the guard asks first."""
     item_id = (item_id or "").strip()
     r = last_change(con, item_id)
+    if r and r["change"] == "erased":
+        raise ArepoError(notice(con, item_id))
     if not r or r["change"] == "brought back":
         raise ArepoError(f"{item_id} isn't out of view.")
     return {"id": item_id, "kind": r["kind"], "taken_out": {"when": r["at"], "who": r["by"], "why": r["why"]},

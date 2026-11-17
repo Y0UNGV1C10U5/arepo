@@ -365,9 +365,10 @@ def test_an_original_changed_since_is_refused(planted):
 # ------------------------------------------------------------------------------------------- item 13: numbers never come back
 def test_an_erased_number_is_never_given_to_anything_else(planted):
     con, db, ids, words = planted
-    top = con.execute("SELECT note_id FROM notes ORDER BY CAST(substr(note_id, 2) AS INTEGER) DESC LIMIT 1").fetchone()[0]
+    top = wb.add_note(con, kind="lead", title="The highest note", body="Made up, and nothing rests on it.", who="Hermes")
+    assert int(top[1:]) == max(int(r[0][1:]) for r in con.execute("SELECT note_id FROM notes"))
     dtop = ids["draft"]
-    erase_now(con, [top, dtop] if top != ids["working note"] else [top, dtop])
+    erase_now(con, [top, dtop])
     new = wb.add_note(con, kind="lead", title="After", body="A later note.", who="Hermes")
     assert int(new[1:]) > int(top[1:]) and new != top
     newd = dr.add_draft(con, title="After draft", who="Hermes")["draft_id"]
@@ -488,7 +489,6 @@ sys.exit(code)
         tdb = str(trial / os.path.basename(db))
         r = subprocess.run([sys.executable, "-c", script.replace(repr(db), repr(tdb)), str(k), str(tmp_path / f"k{k}")],
                            capture_output=True, text=True, env=env, timeout=300)
-        assert r.returncode != 0 or True
         con = connect(tdb)
         if os.path.exists(str(trial / ".taking-out-1")) or [n for n in os.listdir(trial) if n.startswith(".taking-out")]:
             assert run_check(con)[1] >= 1
@@ -499,7 +499,7 @@ sys.exit(code)
         erased = con.execute("SELECT count(*) FROM taken_out WHERE change = 'erased'").fetchone()[0]
         assert blocking == 0, (k, text)
         if erased:
-            assert places(tdb, words["working note"]) == 0
+            assert places(tdb, words["working note"]) == 0, (k, total, sorted(os.listdir(trial)), res)
         else:
             assert con.execute("SELECT count(*) FROM notes WHERE note_id = ?", (d,)).fetchone()[0] == 1
         con.close()
@@ -513,7 +513,7 @@ def test_the_database_rewrite_waits_for_an_open_reader_and_finishes(planted):
     con.commit()
     from arepo import erase
     fp = erase.preview(con, [n])["preview_sha256"]
-    reader = sqlite3.connect(db)
+    reader = sqlite3.connect(db, check_same_thread=False)
     reader.execute("BEGIN")
     reader.execute("SELECT count(*) FROM notes").fetchone()
     started = {}
@@ -542,7 +542,7 @@ def test_the_command_line_erases_and_finish_take_out_finishes(planted, capsys):
     capsys.readouterr()
     assert main(["take-out-preview", n, "--db", db]) == 0
     fp = [l for l in capsys.readouterr().out.splitlines() if l.startswith("Preview fingerprint:")][0].split()[-1]
-    assert main(["take-out", n, "--erase", "--who", "Hermes", "--why", WHY, "--preview", fp, "--db", db]) != 0 or True
+    assert main(["take-out", n, "--erase", "--who", "Hermes", "--why", WHY, "--preview", fp, "--db", db]) != 0
     con = connect(db)
     assert con.execute("SELECT count(*) FROM open_items WHERE item_id = ?", (n,)).fetchone()[0] == 1       # not the owner: refused
     con.close()
