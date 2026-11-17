@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -672,6 +673,10 @@ def _ext_for(content_type: str) -> str:
 WORKING = re.compile(r"^\d{4}-\d{2}-\d{2} (arrivals|intake)$")      # Arepo's own working folders in the Inbox
 STILL_ARRIVING = 120                                                # seconds: a file changed this recently may still be being written
 MAX_FAILURES = 3
+LOCK_RETRIES = 3        # a record locked by another program: the same file is tried again this many times...
+LOCK_WAIT = 5           # ...this many seconds apart (a test sets this to 0)
+LOCKED_SAID = ("Stopped: another program is writing to the record (it was locked, and still was after {n} more tries). Nothing was lost and "
+               "no file was marked as failed. Run it again when no Hillside chat is working.")
 BATCH = 50
 SMALL_PICTURE = 20000                                              # bytes: a picture attachment under this is usually a signature logo
 KEPT_SAID = {"forwarded_email": "forwarded email", "office_file": "office file", "other_kind": "other kind", "no_pdf": "could not be made into a PDF",
@@ -864,7 +869,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
     import signal
     import threading
     from .drafts import case_folder, confined
-    from .filing import inbox_left
+    from .filing import _copies, inbox_left
     who = (who or "").strip()
     if not who:
         raise ArepoError("Say who is putting it in the tray: a person's name, or the AI's.")
@@ -880,10 +885,20 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
     if not dry_run and threading.current_thread() is threading.main_thread():
         old_term = signal.signal(signal.SIGTERM, lambda *_: stop.append("SIGTERM"))
     try:
-        files = sorted(r["file"] for r in inbox_left(con, look_for_missing=False)["items"] if r["what"] == "not in the record")
+        listed = inbox_left(con, look_for_missing=False)["items"]
+        files = [r["file"] for r in listed if r["what"] == "not in the record"]
+        logged = _copies(con, root) if any(r["what"] == "a copy of a file already in the record" for r in listed) else {}
+        for r in listed:       # a name written down as a copy is trusted only while the file under it still has that fingerprint
+            if r["what"] == "a copy of a file already in the record" and r["file"] in logged:
+                try:
+                    if sha256_file(os.path.join(root, *r["file"].split("/"))) != logged[r["file"]][0]:
+                        files.append(r["file"])             # another file now: it is not in the record, so it is tried
+                except OSError:
+                    pass
+        files.sort()
         counts = {"looked_at": len(files), "taken": 0, "documents": 0, "copies": 0, **{g: 0 for g in GROUPS}, "left_alone": 0,
                   "still_arriving": 0, "failed": 0, "failed_before": 0, "not_tried": 0, "stopped_early": False,
-                  "in_a_folder": 0, "folders_left_alone": 0, "flagged": 0, "kept_beside": {k: 0 for k in KEPT}, "held_back": 0}
+                  "in_a_folder": 0, "folders_left_alone": 0, "flagged": 0, "kept_beside": {k: 0 for k in KEPT}, "held_back": 0, "database_locked": False}
         in_folders = set()
         seen = {"docs": {}, "arrived": {}, "mid": {}}           # for a dry run: what the files before this one would have put in the record
         if dry_run:
@@ -907,9 +922,10 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
             except OSError:
                 pass
 
-        def not_tried(rel):
+        def not_tried(rel, why=None):
             counts["not_tried"] += 1
-            row(rel, "not tried", reason="the run was stopped before this one" if counts["stopped_early"] else "over the limit; run it again for the rest")
+            row(rel, "not tried", reason=why or ("the run was stopped before this one" if counts["stopped_early"] else
+                                                 "over the limit; run it again for the rest"))
 
         def dry(rel, ext):
             """A dry run's answer for one file: it is read, and what a real run would do is worked out; nothing is written."""
@@ -974,7 +990,20 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 return not_tried(rel)
             state["tried"] += 1
             try:
-                res = arrive(con, rel, who=who, source=source)
+                for n in range(LOCK_RETRIES + 1):
+                    try:
+                        res = arrive(con, rel, who=who, source=source)
+                        break
+                    except sqlite3.OperationalError as e:
+                        if not any(w in str(e).lower() for w in ("locked", "busy")):
+                            raise
+                        if con.in_transaction:               # not this file's fault: undo, wait, and try this same file again
+                            con.rollback()
+                        if n == LOCK_RETRIES:
+                            counts["stopped_early"] = counts["database_locked"] = True
+                            state["tried"] -= 1
+                            return not_tried(rel, "the record was locked by another program; run it again later")
+                        time.sleep(LOCK_WAIT)
             except KeyboardInterrupt:
                 if con.in_transaction:
                     con.rollback()
@@ -1085,7 +1114,8 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                + (f" {sum(counts['kept_beside'].values())} attachments kept beside their email ({_kept_said(counts['kept_beside'])})."
                   if sum(counts["kept_beside"].values()) else "")
                + (f" {counts['held_back']} held back (listed as strong matches), left in the Inbox." if counts["held_back"] else "")
-               + (" Stopped early." if counts["stopped_early"] else "") + (f" {note}" if note else "")
+               + (" Stopped early." if counts["stopped_early"] else "")
+               + (" " + LOCKED_SAID.format(n=LOCK_RETRIES) if counts["database_locked"] else "") + (f" {note}" if note else "")
                + ("" if counts["adds_up"] else f" THE COUNTS DO NOT ADD UP: the record had {counts['documents_before']} documents and now has "
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
     return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg,

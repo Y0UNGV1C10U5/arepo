@@ -589,7 +589,7 @@ def cmd_arrive(a):
 
 
 def cmd_arrive_inbox(a):
-    from .arrivals import SMALL_PICTURE, _kept_said, arrive_inbox
+    from .arrivals import LOCK_RETRIES, LOCKED_SAID, SMALL_PICTURE, _kept_said, arrive_inbox
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
                        hold=a.hold, progress=None if a.dry_run else (lambda line: print(line, flush=True)))
     c = res["counts"]
@@ -627,6 +627,8 @@ def cmd_arrive_inbox(a):
     print(f"Documents in the record: {c['documents_before']} before, {c['documents_after']} after; {c['documents']} put in the tray.")
     if res["note"]:
         print(res["note"])
+    if c["database_locked"]:
+        print(LOCKED_SAID.format(n=LOCK_RETRIES))
     if res["stopped_early"]:
         print("Stopped early; the rest were not tried. Run it again to carry on.")
     if not res["adds_up"]:
