@@ -66,6 +66,7 @@ TICKS = frozenset({
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
     "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
+    "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
@@ -826,18 +827,20 @@ class Shell:
             shows = True                            # --show may be what it is fed or what the variable holds
         if sub == "taken-out" and shows:          # R101: --show prints a hidden thing's words, so it is asked
             sub = "taken-out --show"
+        if sub == "take-out" and any(w == "--erase" or w.startswith("--erase=") for w in rest):
+            sub = "take-out --erase"                # R101 erase: its own card, for good
         if unknown:
             other = self._other_record(rest)
             if other:
                 self.blocks.append(other)
             else:
                 self.asks.append(_AREPO_CLI)        # the sub-command isn't in the words: it may be any of them
-        elif sub in TICKS or sub == "taken-out --show":
+        elif sub in TICKS or sub in ("taken-out --show", "take-out --erase"):
             other = self._other_record(rest)
             if other:
                 self.blocks.append(other)
             else:
-                self.asks.append(_tick(sub))
+                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _tick(sub))
         elif sub not in AREPO_READS:
             # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
             other = self._other_record(rest, strict=False)
@@ -1053,7 +1056,42 @@ AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", 
                       "draft-edit", "drafts-seed", "answer"})
 
 
+_ERASE_VALUES = frozenset({"--who", "--why", "--preview", "--db"})
+
+
+def _erase_card(rest: list) -> str:
+    """R101 erase: the card for `arepo take-out ... --erase`. It names the numbers and each original file the call names with
+    --and-originals, so the person sees exactly what goes. The words 'case record' make it refused when nobody would be asked."""
+    ids, originals, mode, skip = [], [], None, False
+    for w in rest[rest.index("take-out") + 1:]:
+        if skip:
+            skip = False
+        elif w in _ERASE_VALUES:
+            skip, mode = True, None
+        elif w == "--and-originals":
+            mode = "originals"
+        elif w.startswith("--"):
+            mode = None
+        elif mode == "originals":
+            originals.append(w)
+        else:
+            ids.append(w)
+    what = ", ".join(ids) if ids else "what the call names"
+    text = (f"This would erase {what} from the case record for good: their words and Arepo's copies of their files are deleted and can't be "
+            "brought back; the log keeps only a line saying what kind of thing was erased, when and why.")
+    if originals:
+        text += (" It would also delete your own original files, named in the call: " + ", ".join(originals) + ".")
+    else:
+        text += " Your own original files are left alone: the call names none."
+    return text + (" Allow once only if Hermes showed you the preview and you said yes to exactly this (check the call at the end); "
+                   "otherwise Deny.")
+
+
 def _tick(sub: str) -> str:
+    if sub == "finish-take-out":                                            # R101 erase
+        return ("This would finish an erase that was stopped part-way (arepo finish-take-out): either the files it had set aside are put "
+                "back and nothing is erased, or the erase is completed and they are deleted for good, and the case record's database file is rewritten. "
+                "Allow once only if Hermes told you an erase was stopped and you said yes to this; otherwise Deny.")
     if sub in ("take-out", "bring-back", "taken-out --show"):          # R101
         say = {"take-out": "take things out of the case record's view: out of every list, search and the AI's sight (nothing is deleted)",
                "bring-back": "bring a thing taken out of view back into every list, search and the AI's sight",
