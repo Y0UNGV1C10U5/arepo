@@ -920,7 +920,10 @@ def _erase_preview(con, ids):
             print(f"  your original, {'there' if o['there'] else 'not there'}, left alone unless you name it with --and-originals (fingerprint {(o['sha256'] or '')[:12]}; "
                   f"`arepo taken-out --show {i['id']}` lists its place)")
     if p["mentioned_in"]:
-        print("  other things whose words mention it (not changed): " + ", ".join(p["mentioned_in"]))
+        print("  other things whose words mention it (their own words are not changed): " + ", ".join(p["mentioned_in"]))
+    if p["other_log_lines"]:
+        print("  other things' own log lines that name it lose their words (the things themselves are not changed): "
+              + ", ".join(f"{i} ({n} {'line' if n == 1 else 'lines'})" for i, n in p["other_log_lines"].items()))
     held = [b for b in p["backups_detail"] if b["may_hold_it"]]
     print(f"  backups that may still hold it (never deleted): {', '.join(b['name'] for b in held) or 'none found'}")
     if p["blocked_by"]:

@@ -852,6 +852,7 @@ CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit
 WHEN NOT (NEW.seq IS OLD.seq AND NEW.at IS OLD.at AND NEW.actor IS OLD.actor AND NEW.action IS OLD.action
           AND NEW.object_id IS OLD.object_id AND NEW.prev_hash IS OLD.prev_hash AND NEW.hash IS OLD.hash
           AND OLD.detail_json NOT LIKE '{"taken out":%' AND OLD.action NOT IN ('take-out', 'bring-back')
+          AND EXISTS (SELECT 1 FROM erasing)
           AND json_extract(NEW.detail_json, '$."taken out"') IS NOT NULL
           AND NEW.detail_json = '{"taken out":' || CAST(json_extract(NEW.detail_json, '$."taken out"') AS TEXT) || '}'
           AND EXISTS (SELECT 1 FROM audit t WHERE t.seq = json_extract(NEW.detail_json, '$."taken out"') AND t.seq > OLD.seq

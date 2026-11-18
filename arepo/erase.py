@@ -413,7 +413,17 @@ def preview(con: sqlite3.Connection, ids, _ignore=()) -> dict:
                       "first_log_line_at": first})
     first_at = min([i["first_log_line_at"] for i in items if i["first_log_line_at"]] or [""])
     last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    # Other things' log lines that name an erased number lose their words too (the erase blanks them): Andy is shown which things,
+    # and how many of their lines, before he says yes, and the list is part of the fingerprint.
+    every = set()
+    for s in plan["specs"]:
+        every |= s["ids"]
+    others = {}
+    for row, _ in _lines_to_blank(con, every, set(), {f["place"] for s in plan["specs"] for f in s["files"]}).values():
+        if row["object_id"] not in every:
+            others[row["object_id"] or "(a line about several things)"] = others.get(row["object_id"] or "(a line about several things)", 0) + 1
     body = {"items": items, "log_last": [last["seq"], last["hash"]] if last else None, "mentioned_in": _mentions(con, items),
+            "other_log_lines": dict(sorted(others.items())),
             "backups": [b["name"] for b in _backups(con, first_at) if b["name"] not in _ignore]}
     fp = hashlib.sha256(canonical(["erase preview", body]).encode("utf-8")).hexdigest()
     block = _blockers(con, plan["specs"], idset)
@@ -466,7 +476,8 @@ def _backup(con, tag: str) -> str:
     if proof["problems"]:
         raise ArepoError(f"The backup made for the erase ({os.path.basename(out)}) doesn't prove: {'; '.join(proof['problems'])}. "
                          "Nothing was erased." if tag.startswith("before") else
-                         f"The backup made after the erase ({os.path.basename(out)}) doesn't prove: {'; '.join(proof['problems'])}.")
+                         f"The backup made after the erase ({os.path.basename(out)}) doesn't prove: {'; '.join(proof['problems'])}. "
+                         "The erase itself is done and can't be undone; only this backup failed. Make another backup and tell Andy.")
     return out
 
 
