@@ -294,5 +294,4 @@ def test_the_nightly_jobs_own_proof_path_says_not_proved_this_time_and_keeps_the
     out = nightly.backup(case.db, state)
     assert len(out) == 1 and "not proved this time" in out[0] and "record is busy" in out[0] and "doesn't prove out" not in out[0], out
     made = [n for n in os.listdir(case.folder) if n.endswith(".db.gz") and "-" in n.split("_")[-2] if os.path.exists(os.path.join(case.folder, n + ".sha256"))]
-    assert json.loads(state.read_text())["file"]                               # the backup was made whole and is on record as the last one
-    assert os.path.isfile(json.loads(state.read_text())["file"])
+    assert not state.exists()           # round 3 (P1): a busy night is not 'done': no state file, so the next night makes and proves a fresh backup

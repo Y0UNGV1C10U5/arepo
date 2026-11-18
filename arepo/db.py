@@ -315,6 +315,15 @@ def _busy(out: dict) -> bool:
 
 
 def verify_backup(live: str, backup_path: str) -> dict:
+    """_verify_backup, with `busy` true only when the busy line is the proof's ONLY problem: a busy moment never hides a real one
+    (a wrong fingerprint, a broken log, a record check that finds things), and a proof with any other problem is not 'busy'."""
+    out = _verify_backup(live, backup_path)
+    if out.get("busy") and out["problems"] != [BUSY_PROOF]:
+        out["busy"] = False
+    return out
+
+
+def _verify_backup(live: str, backup_path: str) -> dict:
     """Prove a backup, without changing anything: its bytes match the fingerprint written beside it when it was made
     (NAME.sha256, if there is one); it opens whole (SQLite's own integrity check); the record check finds nothing to fix
     in it (for a backup made by this schema); and its log is the live record's own beginning: its last entry is in the
