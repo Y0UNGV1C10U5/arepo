@@ -629,3 +629,136 @@ def test_lane_lock_matches_hermes_own_tool_naming(lw):
         assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH):
         assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat) is None, t
+
+
+# ---------------------------------------------------------------- round 3, P1: a WebUI turn with no folder is unknown, never the terminal's folder
+
+_UNSET_FAKE = object()
+
+
+@pytest.fixture
+def webui(monkeypatch):
+    """A stand-in for Hermes's gateway.session_context: the WebUI's session-id context variable, unbound at first."""
+    import contextvars
+    pkg = types.ModuleType("gateway")
+    pkg.__path__ = []
+    mod = types.ModuleType("gateway.session_context")
+    mod._UNSET = _UNSET_FAKE
+    mod._SESSION_UI_SESSION_ID = contextvars.ContextVar("HERMES_UI_SESSION_ID", default=_UNSET_FAKE)
+    monkeypatch.setitem(sys.modules, "gateway", pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", mod)
+    return mod
+
+
+def _seen(plugin):
+    seen = []
+    real = plugin._core.respond
+    plugin._core.respond = lambda payload, path: (seen.append(payload.get("chat_folder")), real(payload, path))[1]
+    return seen
+
+
+def test_p1_webui_turn_with_a_folder_uses_that_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = str(lane_dir(lw, "Strategy")), str(lw.case)
+    assert plugin._chat_folder() == box["scoped"]
+
+
+def test_p1_webui_turn_without_a_folder_is_unknown_not_the_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    seen = _seen(plugin)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = "", str(lw.case)           # the process-wide folder is the case folder: full rights
+    assert plugin._chat_folder() == ""
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen[-1] == "" and a["action"] == "block" and "can't tell which lane" in a["message"]
+    a = plugin._guard(tool_name="mcp__arepo__file_away", args={}, task_id="t1")
+    assert a["action"] == "block" and "can't tell which lane" in a["message"]
+    assert plugin._guard(tool_name="mcp_arepo_add_note", args={}, task_id="t1") is None   # a workbench write passes
+    assert plugin._guard(tool_name="read_file", args={"path": str(lw.case / "CASE.db")}, task_id="t1") is None
+
+
+def test_p1_webui_turn_without_a_folder_ignores_another_chats_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = "", str(lane_dir(lw, RECORD_LANE))   # another chat's folder, under concurrency
+    assert plugin._chat_folder() == ""
+    assert plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")["action"] == "block"
+
+
+def test_p1_no_webui_binding_falls_back_to_the_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    seen = _seen(plugin)
+    box["scoped"], box["terminal"] = "", str(lw.case)           # a scheduled job, messaging, the command line: as today
+    assert plugin._chat_folder() == str(lw.case)
+    assert plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1") is None and seen[-1] == str(lw.case)
+
+
+def test_p1_a_ui_session_id_bound_to_nothing_falls_back(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    for empty in ("", "   ", None, 0):
+        webui._SESSION_UI_SESSION_ID.set(empty)
+        assert plugin._chat_folder() == str(lw.case), repr(empty)
+
+
+def test_p1_a_missing_gateway_module_falls_back(lw, hermes_cwd, monkeypatch):
+    box, _ = hermes_cwd
+    monkeypatch.setitem(sys.modules, "gateway", None)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", None)
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    assert plugin._chat_folder() == str(lw.case)
+
+
+def test_p1_a_gateway_module_without_the_variable_falls_back(lw, hermes_cwd, monkeypatch):
+    box, _ = hermes_cwd
+    pkg = types.ModuleType("gateway")
+    pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, "gateway", pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", types.ModuleType("gateway.session_context"))
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    assert plugin._chat_folder() == str(lw.case)
+
+
+HERMES_AGENT = Path("/home/sonic/.hermes/hermes-agent")
+
+
+def test_p1_with_hermes_own_modules(lw, monkeypatch):
+    """Hermes's real gateway/session_context.py and agent/runtime_cwd.py, if they can be imported here."""
+    if not (HERMES_AGENT / "gateway" / "session_context.py").exists():
+        pytest.skip(f"no Hermes checkout at {HERMES_AGENT}")
+    for name in [m for m in sys.modules if m in ("agent", "gateway") or m.startswith(("agent.", "gateway."))]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(HERMES_AGENT))
+    try:
+        import importlib
+        sc = importlib.import_module("gateway.session_context")
+        rc = importlib.import_module("agent.runtime_cwd")
+    except Exception as e:                       # noqa: BLE001
+        pytest.skip(f"Hermes's own modules can't be imported here: {type(e).__name__}: {e}")
+    plugin = _plugin(lw)
+    lane = str(lane_dir(lw, "Strategy"))
+    # (c) no binding: the terminal fallback
+    monkeypatch.setenv("TERMINAL_CWD", str(lw.case))
+    assert plugin._chat_folder() == str(lw.case)
+    # (b) a WebUI turn with no folder
+    t1 = sc._SESSION_UI_SESSION_ID.set("ui-real-1")
+    try:
+        assert plugin._chat_folder() == ""
+        # (a) a WebUI turn with a folder
+        t2 = rc.set_session_cwd(lane)
+        try:
+            assert plugin._chat_folder() == lane
+        finally:
+            rc.reset_session_cwd(t2)
+        assert plugin._chat_folder() == ""
+    finally:
+        sc._SESSION_UI_SESSION_ID.reset(t1)
+    assert plugin._chat_folder() == str(lw.case)
