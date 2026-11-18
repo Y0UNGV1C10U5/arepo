@@ -474,6 +474,30 @@ def test_a_reader_holding_the_live_record_gets_a_plain_answer_and_nothing_is_hal
     assert w.b1 in r["scrubbed"]
 
 
+def test_a_reader_part_way_through_a_read_stops_the_save_and_the_work_files_go(w, monkeypatch):
+    """A reader that stays inside a read longer than Arepo waits lets the scrub build its copies but not save its line: the answer is
+    plain, every backup is exactly as it was, no work file (they hold the words) is left, and a later run goes through."""
+    from arepo import db as adb
+    from arepo import scrub
+    p = scrub.preview(w.con, [w.x])
+    monkeypatch.setattr(adb, "BUSY_SECONDS", 0.2)
+    con = connect(w.db)
+    reader = sqlite3.connect(w.db, timeout=0.2)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM audit").fetchone()
+    snap = snapshot(w.folder)
+    try:
+        with pytest.raises(ArepoError) as e:
+            scrub.scrub(con, [w.x], who="Andy", why=SCRUB_WHY, preview_sha256=p["preview_sha256"])
+    finally:
+        reader.rollback()
+        reader.close()
+    assert "busy" in str(e.value) and "Nothing was changed" in str(e.value)
+    assert snapshot(w.folder) == snap and not scrub_lines(w.db)         # no hidden work file either
+    assert everywhere(w.root, w.tok) != [] and not [n for n in os.listdir(w.folder) if n.startswith(".")]
+    assert w.b1 in do_scrub(w)["scrubbed"]
+
+
 # ------------------------------------------------------------------------------------------------ a second thing, later
 def test_a_scrubbed_backup_is_scrubbed_again_for_a_second_thing(planted):
     con, db, ids, words = planted
