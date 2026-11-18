@@ -179,8 +179,12 @@ def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> lis
     own = {item_id}
     if kind == "document":
         for sql in ("SELECT stamp FROM pages WHERE doc_id = ?", "SELECT page_id FROM pages WHERE doc_id = ?",
-                    "SELECT bank_id FROM pages WHERE doc_id = ? AND bank_id IS NOT NULL"):
-            own |= {r[0] for r in con.execute(sql, (item_id,))}
+                    "SELECT bank_id FROM pages WHERE doc_id = ? AND bank_id IS NOT NULL",
+                    # the document's own banked words too: the file-level entry (intakes.bank_file) and every entry under either
+                    "SELECT bank_file FROM intakes WHERE doc_id = ? AND bank_file IS NOT NULL",
+                    "SELECT b.bank_id FROM bank b WHERE b.parent_id IN (SELECT bank_id FROM pages WHERE doc_id = ? AND bank_id IS NOT NULL "
+                    "UNION SELECT bank_file FROM intakes WHERE doc_id = ? AND bank_file IS NOT NULL)"):
+            own |= {r[0] for r in con.execute(sql, (item_id,) * sql.count("?"))}
     out = []
     marks = ",".join("?" * len(own))
     args = tuple(sorted(own))

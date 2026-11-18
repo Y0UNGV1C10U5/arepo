@@ -392,3 +392,26 @@ def test_an_erased_evidence_number_is_never_given_to_the_next_evidence_item(plan
     erase_now(con, gone)
     con.commit()
     assert ev.add_evidence(con, title="A fresh wanted item", body="Fresh.", who="Hermes") != gone
+
+
+def test_a_gap_in_what_rests_on_it_still_cannot_leave_the_record_dangling(lanes_db, monkeypatch):
+    """Second line of defence: whatever the rests-on lists miss, the erase itself must refuse (and change nothing) rather than commit
+    a record in which a fact cites something that is gone."""
+    import hashlib
+    con = connect(lanes_db)
+    move_in(con, who="Andy")
+    doc, stamp, pdf = _taken_in(con, os.path.dirname(lanes_db))
+    pid = record.propose_fact(con, date_text="2025-03-02", title="Zqgap fact", body="The zqgap fact.", sources=[stamp], proposed_by="Hermes")["proposal_id"]
+    record.decide_proposal(con, pid, accept=True, who="Andy", note="ok")
+    con.commit()
+    hide(con, doc)
+    con.commit()
+    monkeypatch.setattr(hidden, "_rests_on", lambda *a, **k: [])          # pretend the list missed the fact
+    fp = erase.preview(con, [doc])["preview_sha256"]
+    before = hashlib.sha256("\n".join(con.iterdump()).encode()).hexdigest()
+    with pytest.raises(ArepoError) as e:
+        erase.erase(con, [doc], who="Andy", why=WHY, preview_sha256=fp)
+    assert "Nothing was erased" in str(e.value) or "Nothing was changed" in str(e.value), str(e.value)
+    con.rollback()
+    assert hashlib.sha256("\n".join(con.iterdump()).encode()).hexdigest() == before
+    assert con.execute("SELECT 1 FROM documents WHERE doc_id = ?", (doc,)).fetchone()

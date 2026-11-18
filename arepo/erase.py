@@ -705,6 +705,9 @@ def _transaction(con, plan, originals, who, why, fp) -> dict:
         con.execute("UPDATE audit SET detail_json = ? WHERE seq = ?", (canonical({"taken out": seq}), s_))
     _phase("log written")
     con.execute("DELETE FROM erasing")
+    left = [x for x in problems(con, files=False) if "still name something erased" in x or "still hold something erased" in x]
+    if left:          # whatever the rests-on lists missed: refuse here, before the commit, rather than leave a record that cites what is gone
+        raise ArepoError(f"Erasing would leave something in the record still resting on what is gone ({left[0]}). Nothing was erased.")
     bad = con.execute("PRAGMA foreign_key_check").fetchall()
     if bad:
         raise ArepoError(f"Erasing would leave {len(bad)} row(s) pointing at something that is gone ({bad[0][0]} points at {bad[0][2]}). "
