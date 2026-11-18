@@ -9,6 +9,7 @@ import sqlite3
 from importlib import resources
 
 SCHEMA_VERSION = "11"
+PROOF_WAIT = 5      # seconds a proof waits for the live record when another program is using it
 MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9", "10")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
@@ -198,25 +199,11 @@ def _broken_links(con: sqlite3.Connection) -> str:
     return f"{len(rows)} broken link{'' if len(rows) == 1 else 's'} between tables ({shown}{'; and more' if len(rows) > 5 else ''})" if rows else ""
 
 
-def migrate(path: str, who: str = "arepo") -> str:
-    """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost. All or nothing: if anything
-    goes wrong, the database is exactly as it was.
-    2 to 3 records a fingerprint for every file the record knows the location of.
-    3 to 4 adds the workbench (working notes) and settled statements.
-    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake.
-    5 to 6 lets new clocks, letters and contradictions be proposed and ticked in, and works out each clock's due day.
-    6 to 7 lets one already in the record change by a ticked change, every version kept, and gives a clock a status.
-    7 to 8 gives a clock a kind (a date, a window or a condition) and whose move it is, sorts a contradiction by side, and adds
-    the rulings, the decisions owed, how things depend on each other, and when each outside channel was last read.
-    8 to 9 adds the labels: the old record's own words for each moved-in item (arepo labels-from-legacy fills them in).
-    9 to 10 lets a thing come off a front, only on Andy's yes, as its own change, and lets Andy take things out of view and bring
-    them back, each as its own change (nothing has come off a front or out of view yet).
-    10 to 11 adds what erasing for good needs (R101, the second strength): the empty table `erasing`, and a way past every 'never
-    delete' trigger (and a narrow one past the log's 'never changed' trigger) that only arepo.erase can use, because it is filled and
-    emptied inside the one transaction that erases. Those triggers are made again; nothing else is touched, so with nothing erased
-    every existing row is byte for byte what it was (the only new row is this migration's own log line)."""
-    con = connect(path, check_version=False)
+def migrate_open(con: sqlite3.Connection, path: str, who: str = "arepo"):
+    """The whole of `migrate`, on a connection already open (opened with check_version=False): all or nothing, the same code whether
+    the file is on disk or a private in-memory copy of it. Returns the text 'already at ...', or (counts, printed). Leaves con open."""
     counts = {}
+    printed = 0
     try:
         v = get_meta(con, "schema_version")
         if v == SCHEMA_VERSION:
@@ -259,7 +246,34 @@ def migrate(path: str, who: str = "arepo") -> str:
         raise
     finally:
         con.execute("PRAGMA foreign_keys = ON")
+    return counts, printed
+
+
+def migrate(path: str, who: str = "arepo") -> str:
+    """Bring a database made by an earlier Arepo up to date in place; nothing in it is lost. All or nothing: if anything
+    goes wrong, the database is exactly as it was.
+    2 to 3 records a fingerprint for every file the record knows the location of.
+    3 to 4 adds the workbench (working notes) and settled statements.
+    4 to 5 adds the lanes (fronts, evidence wanted, drafts and filings), next moves and merged notes, and intake.
+    5 to 6 lets new clocks, letters and contradictions be proposed and ticked in, and works out each clock's due day.
+    6 to 7 lets one already in the record change by a ticked change, every version kept, and gives a clock a status.
+    7 to 8 gives a clock a kind (a date, a window or a condition) and whose move it is, sorts a contradiction by side, and adds
+    the rulings, the decisions owed, how things depend on each other, and when each outside channel was last read.
+    8 to 9 adds the labels: the old record's own words for each moved-in item (arepo labels-from-legacy fills them in).
+    9 to 10 lets a thing come off a front, only on Andy's yes, as its own change, and lets Andy take things out of view and bring
+    them back, each as its own change (nothing has come off a front or out of view yet).
+    10 to 11 adds what erasing for good needs (R101, the second strength): the empty table `erasing`, and a way past every 'never
+    delete' trigger (and a narrow one past the log's 'never changed' trigger) that only arepo.erase can use, because it is filled and
+    emptied inside the one transaction that erases. Those triggers are made again; nothing else is touched, so with nothing erased
+    every existing row is byte for byte what it was (the only new row is this migration's own log line)."""
+    con = connect(path, check_version=False)
+    try:
+        done = migrate_open(con, path, who)
+    finally:
         con.close()
+    if isinstance(done, str):
+        return done
+    counts, printed = done
     msg = f"Brought {path} up to version {SCHEMA_VERSION}."
     if printed:
         msg += (f" Fingerprinted what the record says in its own words ({printed} facts, banked texts, documents and old sections), "
@@ -287,6 +301,17 @@ def backup(src: str, dst: str) -> str:
         target.close()
         source.close()
     return f"Backed up {src} to {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)."
+
+
+BUSY_PROOF = "not proved this time: the record is busy (another program is using it); try again in a moment"
+
+
+def _busy(out: dict) -> bool:
+    """The live record was busy while a backup was being proved: say so plainly (it is not proved, and not found wrong). Returns True."""
+    out["busy"] = True
+    if BUSY_PROOF not in out["problems"]:
+        out["problems"].append(BUSY_PROOF)
+    return True
 
 
 def verify_backup(live: str, backup_path: str) -> dict:
@@ -345,14 +370,33 @@ def verify_backup(live: str, backup_path: str) -> dict:
                     out["problems"].append(f"the record check finds {blocking} thing(s) to fix in it")
         else:
             out["notes"].append(f"made by schema {version}: checked whole and by its log; the record check is for schema {SCHEMA_VERSION}")
+        scrubbed = False
+        try:
+            if os.path.isfile(live):     # a scrubbed backup: its own chain and check above, and the live log's `scrub` line on top (arepo.scrub)
+                from . import scrub
+                probs, notes, scrubbed = scrub.proof(con, live, backup_path, out["sha256"])
+                out["problems"] += probs
+                out["notes"] += notes
+        except sqlite3.OperationalError as e:
+            if not is_busy(e):
+                raise
+            scrubbed = _busy(out)
     finally:
         con.close()
-    if last is not None and os.path.isfile(live):
-        lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
+    if scrubbed:
+        pass
+    elif last is not None and os.path.isfile(live):
         try:
-            row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
-        finally:
-            lv.close()
+            lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True, timeout=PROOF_WAIT)
+            try:
+                row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
+            finally:
+                lv.close()
+        except sqlite3.OperationalError as e:
+            if not is_busy(e):
+                raise
+            _busy(out)
+            return out
         out["in_live_log"] = bool(row and row[0] == last["hash"])
         if not out["in_live_log"]:
             out["problems"].append(f"its last log entry ({last['seq']}) isn't in the live record's log with the same fingerprint: "
