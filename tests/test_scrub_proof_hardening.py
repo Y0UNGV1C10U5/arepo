@@ -224,7 +224,13 @@ def test_the_preview_treats_a_backup_with_a_stray_json_as_an_ordinary_backup_and
 
 
 def test_the_next_scrub_run_clears_a_stray_json_beside_a_backup_it_does_not_touch(case):
-    other = [n for n in os.listdir(case.folder) if n.endswith(".db.gz") and n not in case.names and "after" in n][0]
+    # A backup the full run has no reason to rewrite: one made after the erase that holds none of the word. (With two things erased
+    # there are two after-erase backups, and the first still holds the second thing: the full run scrubs that one for real and
+    # writes its real json. Taking whichever the folder listed first made this test fail now and then.)
+    quiet = sorted(n for n in os.listdir(case.folder) if n.endswith(".db.gz") and n not in case.names and "after" in n
+                   and count(os.path.join(case.folder, n), case.tok) == 0)
+    assert quiet, "the made-up world has no after-erase backup that holds nothing"
+    other = quiet[0]
     p = _stray(case, other)
     before = sha(p)
     case.scrub(backups=case.names)                                              # the stray json is beside a file this run didn't name
