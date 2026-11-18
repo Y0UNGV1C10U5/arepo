@@ -380,3 +380,15 @@ def test_the_taken_out_list_shows_the_erased_line_and_never_the_words(planted, c
     assert ids["draft"] in out and "rased" in out
     assert ids["front"] in out
     assert "zqdraft" not in out.lower() and "harbourmaster" not in out.lower() and "motion" not in out.lower()
+
+
+def test_an_erased_evidence_number_is_never_given_to_the_next_evidence_item(planted):
+    """Case 5, evidence-wanted items: the L number comes from its own counter (evidence.next_item_id), not db.next_id."""
+    from arepo import evidence as ev
+    con, db, ids, words = planted
+    gone = ids["evidence-wanted item"]
+    top = max(int(r[0][1:]) for r in con.execute("SELECT item_id FROM evidence_wanted") if r[0][1:].isdigit())
+    assert gone == f"L{top}", "the planted item is the newest"
+    erase_now(con, gone)
+    con.commit()
+    assert ev.add_evidence(con, title="A fresh wanted item", body="Fresh.", who="Hermes") != gone

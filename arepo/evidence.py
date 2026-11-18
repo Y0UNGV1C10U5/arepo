@@ -10,7 +10,7 @@ import re
 import sqlite3
 
 from . import lanes, sight
-from .db import ArepoError, audit, begin_write, get_meta
+from .db import ArepoError, audit, begin_write, get_meta, retired_ids
 from .hidden import is_hidden, not_hidden
 from .labels import add_label, label_of, with_labels
 from .lanes import EVIDENCE, clean
@@ -115,6 +115,7 @@ def next_item_id(con) -> str:
     while it waits to be moved in."""
     used = [n for (i,) in con.execute("SELECT item_id FROM evidence_wanted") for n in numbers(i)]
     used += [n for label in _ledger_labels(con) for n in numbers(label)]
+    used += [n for gone in retired_ids(con) for n in numbers(gone)]       # an L number erased for good is never given out again (R101)
     return f"L{max(used or [0]) + 1}"
 
 
