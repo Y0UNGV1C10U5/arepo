@@ -957,12 +957,19 @@ def cmd_taken_out(a):
         _print_json(show(con, a.show))      # the words of something out of view, for Andy; the guard asks first
         return 0
     got = taken_out_list(con)
-    if not got["count"]:
+    if not got["count"] and not got.get("erased"):
         print("Nothing is out of view.")
         return 0
-    print(f"{got['count']} {'thing' if got['count'] == 1 else 'things'} out of view:")
-    for r in got["out_of_view"]:
-        print(f"  {r['id']}  [{r['kind']}]  {r['when']}  on {r['who']}'s word: {r['why']}")
+    if got["count"]:
+        print(f"{got['count']} {'thing' if got['count'] == 1 else 'things'} out of view:")
+        for r in got["out_of_view"]:
+            print(f"  {r['id']}  [{r['kind']}]  {r['when']}  on {r['who']}'s word: {r['why']}")
+    else:
+        print("Nothing is out of view.")
+    if got.get("erased"):          # R101 erase: the line that is all that is left of each (its number, never its words)
+        print(f"{len(got['erased'])} erased for good (the numbers are never used again):")
+        for r in got["erased"]:
+            print(f"  {r['id']}  [{r['kind']}]  erased {r['when']}  on {r['who']}'s word: {r['why']}")
     print(got["note"])
     return 0
 
