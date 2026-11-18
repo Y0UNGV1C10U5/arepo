@@ -912,10 +912,13 @@ def _erase_preview(con, ids):
         print("  its own rows: " + (", ".join(f"{n} in {t}" for t, n in i["rows"].items()) or "none") + f"; {i['searchable_rows']} in search; {i['log_lines']} of its own log lines would lose their words")
         for r in i["rests_on_it"]:
             print(f"  rests on it ({r['side']}): {r['id']} ({r['kind']}): {r['how']}")
+        # No place of a file is printed here: this is a plain read, and a place carries words (a draft's folder holds its title, an
+        # original is named in the owner's own words). `arepo taken-out --show ID` (asked first) lists the places, to name an original.
         for f in i["files"]:
-            print(f"  Arepo's own file, {'there' if f['there'] else 'not there'}, would be deleted: {f['place']}")
+            print(f"  Arepo's own file, {'there' if f['there'] else 'not there'}, would be deleted (fingerprint {(f['sha256'] or '')[:12]})")
         for o in i["originals"]:
-            print(f"  your original, {'there' if o['there'] else 'not there'}, left alone unless you name it with --and-originals: {o['place']}")
+            print(f"  your original, {'there' if o['there'] else 'not there'}, left alone unless you name it with --and-originals (fingerprint {(o['sha256'] or '')[:12]}; "
+                  f"`arepo taken-out --show {i['id']}` lists its place)")
     if p["mentioned_in"]:
         print("  other things whose words mention it (not changed): " + ", ".join(p["mentioned_in"]))
     held = [b for b in p["backups_detail"] if b["may_hold_it"]]

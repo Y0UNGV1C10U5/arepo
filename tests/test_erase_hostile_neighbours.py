@@ -415,3 +415,22 @@ def test_a_gap_in_what_rests_on_it_still_cannot_leave_the_record_dangling(lanes_
     con.rollback()
     assert hashlib.sha256("\n".join(con.iterdump()).encode()).hexdigest() == before
     assert con.execute("SELECT 1 FROM documents WHERE doc_id = ?", (doc,)).fetchone()
+
+
+def test_the_erase_preview_of_something_out_of_view_never_prints_its_words_or_file_names(planted, capsys):
+    """`arepo take-out-preview` is a plain read the AI runs: for a thing already out of view it must not print the title-bearing
+    places of its files (the folder of a draft's kept copy carries the draft's title) or the name of Andy's original."""
+    con, db, ids, words = planted
+    d = ids["draft"]
+    hide(con, d)
+    con.commit()
+    capsys.readouterr()
+    assert main(["take-out-preview", d, "--db", db]) == 0
+    out = capsys.readouterr().out
+    assert "ERASE FOR GOOD" in out and "Preview fingerprint:" in out
+    assert "zqdraft" not in out.lower() and "harbourmaster" not in out.lower() and "motion" not in out.lower(), out
+    assert "Drafts and filings" not in out
+    # Andy can still see the places, on the card-asked route that prints words (`taken-out --show`), to name an original
+    assert main(["taken-out", "--show", d, "--db", db]) == 0
+    shown = capsys.readouterr().out
+    assert "zqdraft motion.txt" in shown, shown

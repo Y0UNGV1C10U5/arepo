@@ -383,5 +383,12 @@ def show(con: sqlite3.Connection, item_id: str) -> dict:
         raise ArepoError(notice(con, item_id))
     if not r or r["change"] == "brought back":
         raise ArepoError(f"{item_id} isn't out of view.")
-    return {"id": item_id, "kind": r["kind"], "taken_out": {"when": r["at"], "who": r["by"], "why": r["why"]},
-            "its_words": _rows(con, r["kind"], item_id)}
+    out = {"id": item_id, "kind": r["kind"], "taken_out": {"when": r["at"], "who": r["by"], "why": r["why"]},
+           "its_words": _rows(con, r["kind"], item_id)}
+    try:          # R101 erase: where its files are (the places carry words, so only here, asked first): a place to name with --and-originals
+        from .erase import _spec
+        spec = _spec(con, r["kind"], item_id)
+        out["its_files"] = {"arepos_own_copies": [f["place"] for f in spec["files"]], "your_originals": [o["place"] for o in spec["originals"]]}
+    except Exception:
+        pass
+    return out

@@ -59,10 +59,10 @@ def test_a_the_step_is_in_place_and_after_it_a_format_9_backup_still_proves_agai
     live, plain, gz, folder = v9
     before = sorted(os.listdir(folder))
     ino = os.stat(live).st_ino
-    assert "up to version 10" in migrate(live, who="Andy")
+    assert "up to version 11" in migrate(live, who="Andy")      # R101 erase: the record format is 11 now (the step from 9 takes every step)
     assert sorted(os.listdir(folder)) == before                # (e) no new database file, no side file left
     assert os.stat(live).st_ino == ino                         # (e) changed in place
-    assert connect(live).execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+    assert connect(live).execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"      # (format 11 now, R101 erase)
     assert run_check(connect(live))[1] == 0
     for b in (plain, gz):
         r = verify_backup(live, b)
@@ -81,7 +81,7 @@ def test_b_the_format_9_backup_is_refused_by_the_new_code_until_it_is_migrated_a
         connect(plain)
     copy = str(tmp_path / "restored.db")
     shutil.copy(plain, copy)
-    assert "up to version 10" in migrate(copy, who="Andy")
+    assert "up to version 11" in migrate(copy, who="Andy")      # R101 erase: the record format is 11 now (the step from 9 takes every step)
     c = connect(copy)
     assert run_check(c)[1] == 0
     assert c.execute("SELECT count(*) FROM taken_out").fetchone()[0] == 0 and hidden_ids(c) == set()
@@ -92,7 +92,7 @@ def test_b_the_format_9_backup_is_refused_by_the_new_code_until_it_is_migrated_a
     gzcopy = str(tmp_path / "gzrestored.db")
     with gzip.open(gz, "rb") as g, open(gzcopy, "wb") as f:
         f.write(g.read())
-    assert "up to version 10" in migrate(gzcopy, who="Andy")
+    assert "up to version 11" in migrate(gzcopy, who="Andy")      # R101 erase: the record format is 11 now (the step from 9 takes every step)
     assert run_check(connect(gzcopy))[1] == 0
 
 
@@ -102,7 +102,7 @@ def test_c_a_backup_taken_after_the_step_proves_and_so_does_the_nightly_one(v9, 
     after = str(tmp_path / "bk10.db")
     db.backup(live, after)
     assert verify_backup(live, after)["problems"] == []
-    assert verify_backup(live, after)["schema"] == "10"
+    assert verify_backup(live, after)["schema"] == "11"      # (the live record is format 11 now, R101 erase)
     # and one with something out of view in it
     con = connect(live)
     nid = wb.add_note(con, kind="lead", title="Zqbk harbour ledger", body="The zqbk tide table.", who="Hermes")
