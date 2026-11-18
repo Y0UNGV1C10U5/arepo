@@ -762,3 +762,102 @@ def test_p1_with_hermes_own_modules(lw, monkeypatch):
     finally:
         sc._SESSION_UI_SESSION_ID.reset(t1)
     assert plugin._chat_folder() == str(lw.case)
+
+
+# ---------------------------------------------------------------- round 3, P6: the shared "since last time" bookmark
+
+BOOKMARK_TOOLS = ["session_start", "progress"]
+TOOL_FORMS = ["mcp__arepo__{}", "mcp_arepo_{}"]
+
+
+def _is_bookmark_block(a, lane_text, tool=None):
+    return (a is not None and a["action"] == "block" and lane_text in a["message"]
+            and "Only Record and court moves the 'since last time' bookmark" in a["message"]
+            and (tool is None or tool in a["message"]) and "mark set to false" in a["message"])
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_a_non_record_lane_may_not_move_the_bookmark(lw, tool, form):
+    name = form.format(tool)
+    for lane in NON_RECORD_LANES:
+        chat = lane_dir(lw, lane)
+        for args in ({"given_to": "Andy"}, {"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": "true"},
+                     {"given_to": "Andy", "mark": 1}, {"given_to": "Andy", "mark": "0"}, {"given_to": "Andy", "mark": None},
+                     {"given_to": "Andy", "mark": ""}, {"given_to": "Andy", "mark": "no"}, {"given_to": "Andy", "mark": 0},
+                     {"given_to": "Andy", "mark": [False]}, {}):
+            a = lw.ask(name, args, chat=chat)
+            assert _is_bookmark_block(a, f"this is the {lane} lane", tool), (lane, args, a)
+        for ok in (False, "false", "False", "FALSE"):
+            assert lw.ask(name, {"given_to": "Andy", "mark": ok}, chat=chat) is None, (lane, ok)
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_an_unknown_chat_may_not_move_the_bookmark_either(lw, tool, form):
+    name = form.format(tool)
+    for chat in (None, "", "relative/folder"):
+        a = lw.ask(name, {"given_to": "Andy"}, chat=chat)
+        assert _is_bookmark_block(a, "can't tell which lane", tool), (chat, a)
+        assert lw.ask(name, {"given_to": "Andy", "mark": False}, chat=chat) is None
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_the_record_lane_the_case_folder_and_no_lanes_are_unchanged(lw, tool, form):
+    name = form.format(tool)
+    for args in ({"given_to": "Andy"}, {"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": False}):
+        assert lw.ask(name, args, chat=lane_dir(lw, RECORD_LANE)) is None
+        assert lw.ask(name, args, chat=lw.case) is None
+        assert lw.ask(name, args, chat=lw.tmp) is None
+        assert lw.ask(name, args, chat=lane_dir(lw, "Strategy"), settings=lw.off) is None
+        assert lw.ask(name, args, chat=None, settings=lw.off) is None
+
+
+def test_p6_other_reads_in_a_lane_are_still_free(lw):
+    for tool in ("open_statement", "check", "fronts_now", "list_proposals", "waiting_on_you"):
+        assert lw.ask("mcp_arepo_" + tool, {}, chat=lane_dir(lw, "Strategy")) is None, tool
+
+
+def test_p6_the_bookmark_tools_are_the_only_ones_with_a_mark(lw):
+    """Every plug tool that takes a `mark` argument is in the bookmark list, so a new one can't slip past."""
+    tree = ast.parse((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8"))
+    with_mark = sorted(n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                       and any(d for d in n.decorator_list if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "tool")
+                       and any(a.arg == "mark" for a in n.args.args))
+    assert with_mark == sorted(core.PLUG_BOOKMARK)
+
+
+def test_p6_the_command_line_progress_verb(lw):
+    for lane in NON_RECORD_LANES:
+        chat = lane_dir(lw, lane)
+        for cmd in ("arepo progress --who Andy", "arepo progress", "arepo progress --who Andy --json",
+                    "arepo --db x.db progress --who Andy", "python3 -m arepo progress --who Andy", "uv run arepo progress --who Andy",
+                    "bash -c 'arepo progress --who Andy'", "arepo progress --who Andy --no-m", "arepo progress --who Andy --mark",
+                    "arepo progress --who Andy --no-mark-not", "arepo progress --who Andy --clock-days 5 --memories",
+                    "cd /tmp && arepo progress --who Andy; echo --no-mark", "echo --no-mark; arepo progress --who Andy",
+                    "arepo progress --who Andy -- --no-mark", "nohup arepo progress --who Andy"):
+            a = lw.ask(*term(cmd), chat=chat)
+            assert _is_bookmark_block(a, f"this is the {lane} lane", "--no-mark"), (cmd, a)
+        for cmd in ("arepo progress --who Andy --no-mark", "arepo progress --no-mark --who Andy --json",
+                    "bash -c 'arepo progress --who Andy --no-mark'", "arepo --db x.db progress --no-mark",
+                    "uv run arepo progress --who Andy --no-mark"):
+            a = lw.ask(*term(cmd), chat=chat)
+            assert a is None or a["action"] != "block", (cmd, a)
+    a = lw.ask(*term("arepo progress --who Andy"), chat=None)
+    assert _is_bookmark_block(a, "can't tell which lane", "--no-mark")
+    assert lw.ask(*term("arepo progress --who Andy --no-mark"), chat=None) is None
+
+
+def test_p6_the_command_line_progress_is_unchanged_elsewhere(lw):
+    for chat, settings in ((lane_dir(lw, RECORD_LANE), None), (lw.case, None), (lane_dir(lw, "Strategy"), lw.off), (None, lw.off)):
+        for cmd in ("arepo progress --who Andy", "arepo progress --who Andy --no-mark"):
+            a = lw.ask(*term(cmd), chat=chat, settings=settings)
+            assert a is None or a["action"] != "block", (chat, cmd, a)
+
+
+def test_p6_progress_is_the_only_command_line_verb_that_moves_the_bookmark():
+    """The command line has one verb that moves the bookmark: progress, which has --no-mark. No other verb calls progress()."""
+    src = (ROOT / "arepo" / "cli.py").read_text(encoding="utf-8")
+    assert src.count("progress(con") == 1 and "mark=not a.no_mark" in src
+    assert core.CLI_BOOKMARK == frozenset({"progress"})
