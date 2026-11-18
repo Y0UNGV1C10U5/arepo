@@ -632,6 +632,72 @@ def _dup_redirects(words: list[str]) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------- instructions files and the Lanes folder
+# Hermes reads project instructions from the folder a chat opens on (.hermes.md or HERMES.md, else AGENTS.override.md / AGENTS.md /
+# agents.md, else CLAUDE.md / claude.md, else .cursorrules and .cursor/rules/*.mdc). A new file in a case folder is allowed, so
+# without this a chat could write one there and every later chat opening there would obey it. Compared case-insensitively.
+INSTR_NAMES = frozenset({".hermes.md", "hermes.md", "agents.override.md", "agents.md", "claude.md", ".cursorrules"})
+INSTR_FOLDER = ".cursor"
+_LANES_FOLDER = ("the Lanes folder holds only the lanes' instructions, written by Andy's go-live. Save your work in the case "
+                 "folder's Outputs with its full path.")
+
+
+def _instr_text(name: str) -> str:
+    return (f"{name} is an instructions file. In the case folder these are written only by Andy's go-live, never from a chat, "
+            "because every chat that opens there would obey it. Save your text as a new file in the case folder's Outputs instead.")
+
+
+def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: str = "", name_known: bool = True,\
+                   instructions: bool = True) -> str | None:
+    """Why a write to this path (a file made, written, copied or moved onto, linked as, a folder made) is refused, or None.
+    into_name: what a copy puts there if the path is a folder. name_known False: only the folder is known. instructions False:
+    judge only the Lanes folder (a delete or a move away). A path worked out as it runs ($VAR, wildcards that match nothing) is
+    not judged here; where the guard asked about it before, it still asks."""
+    if not raw or re.search(r"[$`]", raw):
+        return None
+    p = _flatten_home(raw, s.home)
+    if not p.startswith("/"):
+        if cwd:
+            p = os.path.join(cwd, p)
+        else:
+            # The folder it runs in isn't known and may be a case folder: a relative instructions-file name is refused (not sure is
+            # a refusal, as in R98).
+            parts = [x.lower() for x in p.split("/") if x not in ("", ".")]
+            if instructions and parts and ((name_known and parts[-1] in INSTR_NAMES) or INSTR_FOLDER in parts):
+                return _instr_text(INSTR_FOLDER if INSTR_FOLDER in parts else os.path.basename(p.rstrip("/")))
+            return None
+    if any(c in p for c in "*?["):
+        import glob
+        found = glob.glob(p)
+        for f in found:
+            why = _write_refusal(s, f, None, into_name, name_known, instructions)
+            if why:
+                return why
+        return None
+    base = p.rstrip("/") or "/"
+    # The place itself, with each shortcut in front of it followed, and the entry's own name kept (a shortcut named AGENTS.md that
+    # points elsewhere is still that name here).
+    spots = [_real(base), os.path.join(_real(os.path.dirname(base) or "/"), os.path.basename(base)), os.path.normpath(base)]
+    if into_name and os.path.isdir(spots[0]):
+        spots += [os.path.join(x, into_name) for x in spots[:3]]
+    if instructions:
+        for spot in spots:
+            for root in s.case_roots:
+                if not _under(spot, root):
+                    continue
+                parts = [x for x in os.path.relpath(spot, root).split(os.sep) if x not in ("", ".")]
+                low = [x.lower() for x in parts]
+                if INSTR_FOLDER in low:
+                    return _instr_text(INSTR_FOLDER)
+                if name_known and low and low[-1] in INSTR_NAMES:
+                    return _instr_text(parts[-1])
+    if s.lanes:
+        for spot in spots:
+            if _under(spot, s.lanes["folder"]):
+                return _LANES_FOLDER
+    return None
+
+
 class Shell:
     """Reads shell text the way the guard needs: who's being run, on what, from which folder."""
 
@@ -644,7 +710,20 @@ class Shell:
         self.removed: set[str] = set()                               # files it deletes, moves away or empties
         self.aliases: dict[str, str] = {}                            # alias NAME=VALUE seen so far in this command
         self.prose: set[tuple] = set()                               # lines of a note being written (cat/tee heredoc bodies): words, not commands
+        self.hits: list[str] = []                                    # refusals about instructions files and the Lanes folder (always said first)
         self.unfollowed = False                                      # it met shell it can't read through (a variable as the program, a pipe into a shell ...)
+
+    def _refuse(self, word: str, **how) -> None:
+        """Refuse a write to this word's path if it is an instructions file in a case folder or is in the Lanes folder."""
+        why = _write_refusal(self.s, word, self.cwd, **how)
+        if why and why not in self.hits:
+            self.hits.append(why)
+            self.blocks.insert(0, why)
+
+    def _refuse_text(self, why: str) -> None:
+        if why not in self.hits:
+            self.hits.append(why)
+            self.blocks.insert(0, why)
 
     def path(self, word: str) -> str | None:
         if not word or word.startswith("-"):
@@ -819,6 +898,9 @@ class Shell:
                     self._lands(files[-1], files[:-1], "mv")
         elif prog in ("cp", "install", "ln", "rsync"):
             self._shortcut(prog, args)
+            if prog == "install" and any(re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", a) or a == "--directory" for a in args):
+                for f in _operands(args):            # install -d makes folders
+                    self._refuse(f)
             # rsync's -t keeps times and takes no folder; for the others -t FOLDER, -tFOLDER, --target-directory FOLDER and
             # --target-directory=FOLDER all name where the files land (the outside review of 17 November 2026, finding 1).
             # Each program's own options decide which words are files: -f takes a value for rsync only, and letters can be
@@ -827,6 +909,9 @@ class Shell:
             if prog == "rsync" and any(a.startswith("--delete") or a == "--remove-source-files" for a in args):
                 self._destroy(files, "rsync")
             sources, dest = (files, t) if t else (files[:-1], files[-1] if len(files) > 1 else None)
+            if prog == "ln":                       # a link is made at its name even without -f
+                for src in sources:
+                    self._refuse(dest if dest else os.path.basename(src.rstrip("/")), into_name=os.path.basename(src.rstrip("/")))
             # ln replaces what is at the link's name with -f, and with -b (--backup), which moves the old file aside first.
             if dest and (prog != "ln" or letters & set("fb") or longs & {"--force", "--backup"}):
                 whole = ((prog == "cp" and (letters & set("rRa") or longs & {"--recursive", "--archive"})) or
@@ -836,6 +921,8 @@ class Shell:
                 self._lands(dest, sources, prog, whole=bool(whole), exact=exact)
         elif prog == "link":
             self._shortcut(prog, args)
+            if len(args) > 1:
+                self._refuse(args[-1])
         elif prog in ("perl", "ruby", "node", "php", "lua") and any(a in ("-e", "-E", "-r", "--eval") for a in args):
             if self.s.names_case(self.flat):
                 if re.search(r"\b(unlink|unlinkSync|rmSync|rmdirSync|rmtree|remove|rename|renameSync|delete|truncate)\b", self.flat):
@@ -846,6 +933,8 @@ class Shell:
             for f in _operands(args):
                 self._overwrite(f, "tee")
         elif prog in ("touch", "mkdir"):
+            for f in _operands(args):
+                self._refuse(f)
             self.wrote |= {q for q in (self.path(f) for f in _operands(args)) if q}
         elif prog == "dd":
             for a in args:
@@ -853,6 +942,8 @@ class Shell:
                     self._overwrite(a[3:], "dd")
         elif prog in ("sed", "perl") and any(re.fullmatch(r"-[a-zA-Z]*i.*|--in-place.*", a) for a in args):
             ops = _operands(args)
+            for f in (ops[1:] if prog == "sed" and not any(a in ("-e", "-f") for a in args) else ops):
+                self._refuse(f)
             self.wrote |= {q for q in (self.path(o) for o in ops) if q}
             self._destroy(ops[1:] if prog == "sed" and not any(a in ("-e", "-f") for a in args) else ops, prog + " -i")
         elif prog == "find":
@@ -864,6 +955,17 @@ class Shell:
             joined = " ".join(args)
             if "-delete" in args or re.search(r"-(exec|execdir|ok|okdir)\s+\S*(rm|mv|shred|unlink|truncate)\b", joined):
                 self._destroy(starts or ["."], "find")
+            # What -exec runs is read as the same command typed on its own ({} standing for each place searched); only its
+            # refusals about instructions files and the Lanes folder are taken.
+            for k, a in enumerate(args):
+                if a in ("-exec", "-execdir", "-ok", "-okdir"):
+                    end = next((j for j in range(k + 1, len(args)) if args[j] in (";", "\\;", "+")), len(args))
+                    for place in starts or ["."]:
+                        sub = Shell(self.s, self.cwd, self.scripts)
+                        if depth < MAX_DEPTH:
+                            sub._one([w.replace("{}", place) for w in args[k + 1:end]], flat, depth + 1)
+                        for why in sub.hits:
+                            self._refuse_text(why)
         elif prog in ("unzip",) and "-o" in args:
             d = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "-d"), ".")
             self._overwrite_dir(d, "unzip -o")
@@ -984,6 +1086,7 @@ class Shell:
                 self.blocks.append(_KEEP)
             return
         for f in operands:
+            self._refuse(f, instructions=False)          # a move or delete out of the Lanes folder
             p = self.path(f)
             if p is not None:
                 self.removed.add(p)
@@ -1026,6 +1129,7 @@ class Shell:
         self.asks.append(_SCRIPT_UNREAD)
 
     def _overwrite(self, word: str, how: str) -> None:
+        self._refuse(word)
         p = self.path(word)
         if p is not None:
             self.wrote.add(p)
@@ -1052,6 +1156,7 @@ class Shell:
                 name = os.path.basename(src.rstrip("/"))
                 onto_itself = exact or name in ("", ".") or (how == "rsync" and src.endswith("/"))    # the folder's contents land in dest
                 land = d if onto_itself else os.path.join(d, name)
+                self._refuse(land)
                 if whole and os.path.isdir(land) and _holds_files(land):
                     self.blocks.append(_ONTO_FOLDER)
                 elif not onto_itself:
@@ -1885,6 +1990,39 @@ class _PyPaths:
         return out
 
 
+def _py_extra_targets(tree: ast.AST, paths: "_PyPaths", pathlib: bool, away: list | None = None) -> list[tuple[str, str, str]]:
+    """Places Python makes or moves things to that the main reading above doesn't count as saving a file: a rename onto a name, a
+    shortcut made, a file touched, a folder made. Read only for instructions files and the Lanes folder. What a rename or move takes
+    away from is added to `away` (judged for the Lanes folder only)."""
+    out: list[tuple[str, str, str]] = []
+
+    def at(node: ast.AST | None, name: str = "") -> None:
+        for k, v in paths.resolve(node):
+            out.append((("into" if name and k == "file" else k), v, name))
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node.func)
+        recv = node.func.value if isinstance(node.func, ast.Attribute) else None
+        module = recv.id if isinstance(recv, ast.Name) else ""
+        if module in ("os", "shutil") and name in ("rename", "renames", "replace", "move", "symlink", "link"):
+            src = paths.resolve(_arg(node, 0, ("src", "old")))
+            src_name = os.path.basename(src[0][1].rstrip("/")) if name == "move" and len(src) == 1 and src[0][0] == "file" else ""
+            if away is not None and name in ("rename", "renames", "replace", "move"):
+                away.extend(src)
+            at(_arg(node, 1, ("dst", "new", "link_name", "dest")), src_name)
+        elif module == "os" and name in ("mkdir", "makedirs", "mknod", "mkfifo"):
+            at(_arg(node, 0, ("path", "name")))
+        elif name in ("rename", "replace") and recv is not None and module not in ("os", "shutil") and pathlib and node.args:
+            at(node.args[0])
+            if away is not None:
+                away.extend(paths.resolve(recv))
+        elif name in ("symlink_to", "hardlink_to", "link_to", "touch", "mkdir") and recv is not None:
+            at(recv)
+    return out
+
+
 def _judge_writes(s: Settings, targets: list[tuple[str, str, str]], names_case: bool, moves: bool,
                   cwd: str | None = None) -> str | None:
     """"keep" if a write would land on a file already in the case folder, "unseen" if the guard can't tell
@@ -1948,7 +2086,22 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
             else re.search(r"\b(symlink|symlink_to|hardlink_to|link_to)\s*\(|\bos\.link\s*\(", flat)):
         blocks.append(_SHORTCUT)                  # R99: a shortcut into the case folder hides it from the guard
     if tree is not None:
-        verdict = _judge_writes(s, _PyPaths(tree).targets(), bool(names_case or case_paths or s.in_case(cwd)),
+        paths_read = _PyPaths(tree)
+        away: list = []
+        for kind, where, name in paths_read.targets() + _py_extra_targets(tree, paths_read, bool(PATHLIB.search(flat)), away):
+            if kind == "?":
+                continue
+            why = _write_refusal(s, where, cwd, into_name=name if kind == "into" else "", name_known=kind != "dir")
+            if why:
+                blocks.insert(0, why)
+                break
+        else:
+            for kind, where in away:
+                why = _write_refusal(s, where, cwd, name_known=kind != "dir", instructions=False) if kind != "?" else None
+                if why:
+                    blocks.insert(0, why)
+                    break
+        verdict = _judge_writes(s, paths_read.targets(), bool(names_case or case_paths or s.in_case(cwd)),
                                 "chdir" in flat, cwd)
         if verdict == "control":
             blocks.append(_RULES)
@@ -1977,9 +2130,13 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
             elif not files:
                 asks.append(_PY_UNSEEN)
         if PY_SHELL.search(flat):
+            inner = Shell(s, cwd)                       # a command given as a list of words: ["touch", path], read in order
+            inner.run(shlex.join([l for l in lits if l and "\n" not in l]))
+            blocks[:0] = inner.hits
             for l in lits:
                 inner = Shell(s, None)
                 inner.run(l)
+                blocks[:0] = inner.hits
                 blocks += inner.blocks
                 asks += inner.asks
             if not any(PY_SHELL.search(l) for l in lits):
@@ -2084,6 +2241,10 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             for m in _V4A_MOVE.finditer(text):
                 reach += [(m.group(1).strip(), "gone"), (m.group(2).strip(), "new")]
         for raw, how in reach:
+            # An instructions file in a case folder, or anything in the Lanes folder: refused, said first.
+            why = _write_refusal(s, raw, None, instructions=how != "gone")
+            if why:
+                blocks.insert(0, why)
             if not raw.startswith("/") or "$" in raw:
                 # A short path lands in the folder the chat's terminal last finished in, in the box, never in Hermes's own
                 # folder on Sonic, and the guard can't be sure which folder that is (a cd in a batch, a subshell, a failed

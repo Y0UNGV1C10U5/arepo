@@ -365,7 +365,10 @@ def test_nothing_is_written_in_the_lanes_folder_from_any_chat(lw, c):
             if label in ("cd then relative",):
                 continue
             a = lw.ask("terminal", {"command": cmd}, chat=chat)
-            assert a is not None and a["action"] == "block" and a["message"] in (LANES, INSTR.format(name=t.name)), (label, cmd, a)
+            assert a is not None and a["action"] == "block", (label, cmd, a)
+            if label == "sh -c nested":
+                continue                       # quotes inside quotes inside a path with spaces: refused, but by the unreadable-quotes rule
+            assert a["message"] in (LANES, INSTR.format(name=t.name)), (label, cmd, a)
             if t.name != "HERMES.md":
                 assert a["message"] == LANES, (label, cmd, a)
         a = lw.ask("write_file", {"path": str(t), "content": "x"}, chat=chat)
@@ -440,3 +443,15 @@ def test_a_new_file_in_the_case_inbox_or_outputs_follows_todays_rules(lw, c):
         old.write_text("made-up")
         is_block(lw.ask("write_file", {"path": str(old), "content": "x"}, chat=chat), core._KEEP and "Record guard: " + core._KEEP)
         is_block(lw.ask("terminal", {"command": f"echo hi > {old}"}, chat=chat), "Record guard: " + core._KEEP)
+
+
+def test_a_relative_instructions_name_where_the_folder_is_not_known_is_refused_but_reading_goes(lw):
+    """With no working folder known the chat may be standing in the case folder: not sure is a refusal (as in R98)."""
+    for name in ("AGENTS.md", "hermes.MD", ".cursorrules"):
+        is_block(lw.ask("terminal", {"command": f"echo hi > {name}"}), INSTR.format(name=name))
+        is_block(lw.ask("terminal", {"command": f"touch {name}"}), INSTR.format(name=name))
+        is_block(lw.ask("execute_code", {"code": f"open({name!r}, 'w').write('x')"}), INSTR.format(name=name))
+        assert action(lw.ask("terminal", {"command": f"cat {name}"})) == "go"
+        assert action(lw.ask("execute_code", {"code": f"print(open({name!r}).read())"})) == "go"
+    is_block(lw.ask("terminal", {"command": "mkdir -p .cursor/rules"}), INSTR.format(name=".cursor"))
+    assert action(lw.ask("terminal", {"command": "echo hi > notes.md"})) == "go"
