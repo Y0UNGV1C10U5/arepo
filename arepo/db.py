@@ -345,9 +345,17 @@ def verify_backup(live: str, backup_path: str) -> dict:
                     out["problems"].append(f"the record check finds {blocking} thing(s) to fix in it")
         else:
             out["notes"].append(f"made by schema {version}: checked whole and by its log; the record check is for schema {SCHEMA_VERSION}")
+        scrubbed = False
+        if os.path.isfile(live):         # a scrubbed backup: its own chain and check above, and the live log's `scrub` line on top (arepo.scrub)
+            from . import scrub
+            probs, notes, scrubbed = scrub.proof(con, live, backup_path, out["sha256"])
+            out["problems"] += probs
+            out["notes"] += notes
     finally:
         con.close()
-    if last is not None and os.path.isfile(live):
+    if scrubbed:
+        pass
+    elif last is not None and os.path.isfile(live):
         lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
         try:
             row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()

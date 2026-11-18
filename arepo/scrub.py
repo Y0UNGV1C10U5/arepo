@@ -1,0 +1,743 @@
+"""Scrubbing the older backups of what was erased for good (R101, design B5: backups and older copies).
+
+Erasing deletes a thing from the live record. Every backup made while it was in the record still holds it, and Arepo never deletes
+a backup. This is the separate, owner-only step that rewrites those backups so they no longer hold it either.
+
+Each backup that holds the thing is unpacked to a private work file BESIDE it (never a system temp folder), and there the thing is
+dealt with exactly as in the live record, by the same code: if it is in view in that backup it is first taken out of view the normal
+way (arepo.hidden.take_out), then erased the normal way (arepo.erase's plan, its blockers and its transaction, then its clean-up and
+VACUUM with secure_delete). The copy so ends as a record that was erased in the ordinary way: its own chain proves, its own record
+check is clean, and it works as a restore. If something in that old backup still rests on the thing (the live record may have
+dropped it since), erasing it there would leave a backup that can't be restored: that backup is refused, named, and not touched.
+
+Order of work, so that a stop anywhere leaves each backup either as it was or as it will be, never half, and a re-run finishes:
+  1. every rewritten copy is built beside its backup (hidden names), packed, fsynced, and checked;
+  2. the live log gets ONE `scrub` line (each backup's old and new fingerprints, the line before the scrub's own lines, the table
+     counts before): the point of no return, saved in one transaction;
+  3. each backup is replaced by its new copy (os.replace), then its .sha256 and its NAME.scrubbed.json (both written again from
+     the log line, so a re-run can always finish them).
+
+The proof of a scrubbed backup (verify_backup) is its own chain and check, PLUS: the line just before the scrub's own lines is the
+live log's own line (same fingerprint); the live log's `scrub` line names this very file by its fingerprint; and no row went but
+the ones the scrub's own take-out line says went. The `scrub` line is an extra condition, never a replacement.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import gzip
+import hashlib
+import json
+import os
+import sqlite3
+
+from . import erase, hidden
+from .db import ArepoError, SCHEMA_VERSION, audit, begin_write, canonical, is_busy, sha256_file
+
+SCRUBBED = ".scrubbed.json"
+HIDE_WHY = "Taken out of view first, as in the live record, so that it could be erased in this older backup too."
+SKIP_COUNT = {"audit", "taken_out", "erasing", "meta"}
+BUSY = "The record is busy: another program is using it. Try again in a moment. Nothing was changed."
+
+
+def _phase(name: str, **kw) -> None:
+    """A place the tests can stop a scrub, to prove it is safe to be stopped there. Does nothing."""
+
+
+class _Left(Exception):
+    """A backup that is left alone, with the plain reason."""
+
+
+# ------------------------------------------------------------------------------------------------------------ small things
+def _live_path(con: sqlite3.Connection) -> str:
+    for r in con.execute("PRAGMA database_list"):
+        if r[1] == "main" and r[2]:
+            return os.path.realpath(r[2])
+    raise ArepoError("This record has no file on disk, so it has no backups beside it.")
+
+
+def _folder(con: sqlite3.Connection) -> str:
+    return os.path.join(os.path.dirname(_live_path(con)), *erase.BACKUPS)
+
+
+def _iso(t: float) -> str:
+    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _fsync_dir(folder: str) -> None:
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _write_file(path: str, data: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _hidden(folder: str, name: str, what: str) -> str:
+    return os.path.join(folder, f".{name}.scrub-{what}")
+
+
+def counts(con: sqlite3.Connection) -> dict:
+    """Rows per table (the log, the take-out table, the table `erasing`, meta and the search index's own tables left out)."""
+    out = {}
+    for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                            "AND name NOT LIKE 'search_index%' ORDER BY name").fetchall():
+        if t not in SKIP_COUNT:
+            out[t] = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+    return out
+
+
+def _erased(con: sqlite3.Connection, ids: list) -> dict:
+    """{id: seq of the live log's take-out line that erased it}. Anything not erased for good is refused, plainly."""
+    lines = {}
+    for seq, detail in con.execute("SELECT seq, detail_json FROM audit WHERE action = 'take-out' AND detail_json LIKE '%\"erased\"%' ORDER BY seq"):
+        try:
+            d = json.loads(detail)
+        except ValueError:
+            continue
+        if d.get("change") == "erased":
+            for it in d.get("items") or []:
+                if it.get("id") in ids:
+                    lines[it["id"]] = seq
+    for i in ids:
+        if i not in lines:
+            last = hidden.last_change(con, i)
+            how = " It is only out of view: erase it first (`arepo take-out-preview`, then `arepo take-out --erase`)." if last and last["change"] == "out of view" else ""
+            raise ArepoError(f"{i} isn't erased for good in the record, and scrubbing backups only follows an erase for good.{how} Nothing was changed.")
+    return lines
+
+
+def _chain(live: sqlite3.Connection, name: str) -> list:
+    """The live log's `scrub` lines that name this file, oldest first: [{seq, at, actor, **entry}]."""
+    out = []
+    for r in live.execute("SELECT seq, at, actor, detail_json FROM audit WHERE action = 'scrub' ORDER BY seq"):
+        try:
+            d = json.loads(r[3])
+        except ValueError:
+            continue
+        e = (d.get("backups") or {}).get(name)
+        if isinstance(e, dict):
+            out.append({"seq": r[0], "at": r[1], "actor": r[2], "take_out_seqs": d.get("take_out_seqs") or [], **e})
+    return out
+
+
+def _read_gz_or_plain(path: str) -> bytes:
+    if path.endswith(".gz"):
+        with gzip.open(path, "rb") as g:
+            return g.read()
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _open_mem(data: bytes) -> sqlite3.Connection:
+    c = sqlite3.connect(":memory:")
+    c.deserialize(data)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def _ro(path: str) -> sqlite3.Connection:
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+# ------------------------------------------------------------------------------------------------------------ the proof
+def row_problems(con: sqlite3.Connection, kept_through: int, before: dict) -> list:
+    """What is wrong with the rows of a scrubbed copy: after the line `kept_through` there are only the scrub's own take-out lines,
+    and no table has fewer rows than it had before minus the rows its own erase line says went."""
+    out = []
+    rows = con.execute("SELECT seq, action, detail_json FROM audit WHERE seq > ? ORDER BY seq", (kept_through,)).fetchall()
+    removed = {}
+    for r in rows:
+        if r["action"] != "take-out":
+            out.append(f"line {r['seq']}, after the scrub's own lines begin, isn't a take-out line ({r['action']})")
+            continue
+        try:
+            d = json.loads(r["detail_json"])
+        except ValueError:
+            out.append(f"line {r['seq']} can't be read")
+            continue
+        for it in d.get("items") or []:
+            for t, n in (it.get("rows") or {}).items():
+                removed[t] = removed.get(t, 0) + n
+    after = counts(con)
+    for t, n in (before or {}).items():
+        want = n - removed.get(t, 0)
+        if after.get(t, 0) < want:
+            out.append(f"{t} has {after.get(t, 0)} rows but at least {want} were expected: a row went that its erase line doesn't account for")
+    return out
+
+
+def _own_lines_ok(con: sqlite3.Connection, kept_through: int, added: int) -> list:
+    n = con.execute("SELECT count(*) FROM audit WHERE seq > ?", (kept_through,)).fetchone()[0]
+    return [] if n == added else [f"it has {n} log lines after line {kept_through}, but the scrub recorded {added}"]
+
+
+def proof(con: sqlite3.Connection, live_path: str, backup_path: str, sha: str):
+    """For verify_backup: (problems, notes, handled). `handled` is False when this file isn't a scrubbed one at all (no
+    NAME.scrubbed.json and no `scrub` line in the live log for this file's present fingerprint)."""
+    name = os.path.basename(backup_path)
+    meta_path = backup_path + SCRUBBED
+    has_meta = os.path.isfile(meta_path)
+    if not os.path.isfile(live_path):
+        return ([], ["it was scrubbed, so its own log ends in its own take-out line; the live record isn't there to prove it against"], True) if has_meta \
+            else ([], [], False)
+    try:
+        live = _ro(live_path)
+    except sqlite3.Error:
+        return [], [], False
+    try:
+        try:
+            chain = _chain(live, name)
+        except sqlite3.Error:
+            return [], [], False
+        if not has_meta and not (chain and chain[-1].get("new_sha256") == sha):
+            return [], [], False
+        p = []
+        try:
+            j = json.load(open(meta_path, encoding="utf-8")) if has_meta else None
+        except (OSError, ValueError):
+            j = None
+        if j is None or not isinstance(j, dict):
+            p.append("it was scrubbed but its NAME.scrubbed.json is missing or can't be read")
+        if not chain:
+            p.append("it says it was scrubbed, but the live record's log has no `scrub` line for it")
+            return p, [], True
+        for a, b in zip(chain, chain[1:]):
+            if b.get("old_sha256") != a.get("new_sha256"):
+                p.append("the live log's scrub lines for it don't follow one another")
+        first, last = chain[0], chain[-1]
+        if last.get("new_sha256") != sha:
+            p.append("it isn't the copy the live log recorded as the scrubbed one (its fingerprint isn't the one in the `scrub` line)")
+        if j is not None and (j.get("new_sha256") != sha or j.get("old_sha256") != last.get("old_sha256")
+                              or j.get("kept_through") != first.get("kept_through") or j.get("kept_hash") != first.get("kept_hash")):
+            p.append("its NAME.scrubbed.json doesn't match the file and the live log's `scrub` line")
+        kept = first.get("kept_through")
+        if not isinstance(kept, int):
+            p.append("the `scrub` line doesn't say which log line was kept")
+            return p, [], True
+        # the line just before the scrub's own lines: the live log's own line, with the same fingerprint (blanking keeps it)
+        lv = live.execute("SELECT hash FROM audit WHERE seq = ?", (kept,)).fetchone()
+        bk = con.execute("SELECT hash FROM audit WHERE seq = ?", (kept,)).fetchone()
+        if not lv or lv[0] != first.get("kept_hash"):
+            p.append(f"the live log's line {kept} isn't the one the `scrub` line recorded")
+        if not bk or bk[0] != first.get("kept_hash") or (lv and bk and bk[0] != lv[0]):
+            p.append(f"its line {kept} isn't the live record's line {kept} (the same fingerprint): it isn't a copy of this record as it was")
+        p += _own_lines_ok(con, kept, last.get("added_total"))
+        p += row_problems(con, kept, first.get("before") or {})
+        notes = [f"scrubbed: its own log ends in its own take-out line; line {kept} is the live record's line {kept}, and the live log's `scrub` line "
+                 f"(line {last['seq']}) names this file"]
+        return p, notes, True
+    finally:
+        live.close()
+
+
+# ------------------------------------------------------------------------------------------------------------ looking at a file
+def _names(folder: str) -> list:
+    out = []
+    for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if n.startswith(".") or n.endswith((".sha256", ".json", ".part", ".new", ".tmp")):
+            continue
+        if n.endswith(".db.gz") or n.endswith(".db"):
+            out.append(n)
+    return out
+
+
+def _classify(live: sqlite3.Connection, live_path: str, path: str, ids: list, kind: str) -> dict:
+    """Everything the preview and the run need to know about one file. Never writes."""
+    name = os.path.basename(path)
+    st = os.stat(path)
+    e = {"name": name, "kind": kind, "path": path, "made": _iso(st.st_mtime), "size": st.st_size, "sha256": sha256_file(path),
+         "state": "", "reason": "", "hold": [], "chain": []}
+    try:
+        _inspect(live, live_path, path, ids, kind, e)
+    except _Left as x:
+        e["state"], e["reason"] = "not scrubbed", str(x)
+    return e
+
+
+def _inspect(live, live_path, path, ids, kind, e) -> None:
+    name = e["name"]
+    side = path + ".sha256"
+    if os.path.isfile(side):
+        said = (open(side, encoding="utf-8").read().split() or [""])[0].lower()
+        if said != e["sha256"]:
+            raise _Left("its bytes don't match the fingerprint file beside it, so it was changed after it was made: left alone")
+    elif kind == "backup":
+        raise _Left("it has no fingerprint file (.sha256) beside it, so there is no way to know it is whole and unchanged: left alone, "
+                    "and it may still hold the thing")
+    try:
+        data = _read_gz_or_plain(path)
+        mem = _open_mem(data)
+    except (OSError, EOFError, sqlite3.DatabaseError, ValueError, gzip.BadGzipFile) as x:
+        raise _Left(f"it can't be opened ({type(x).__name__}), so nothing can be said about what it holds: left alone") from None
+    try:
+        try:
+            ok = mem.execute("PRAGMA integrity_check").fetchone()[0]
+            version = mem.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+            version = version[0] if version else None
+        except sqlite3.DatabaseError as x:
+            raise _Left(f"it can't be opened ({x}), so nothing can be said about what it holds: left alone") from None
+        if ok != "ok":
+            raise _Left("it isn't whole (SQLite's own check fails): left alone")
+        if version != SCHEMA_VERSION:
+            raise _Left(f"it was made by an earlier format (schema {version}); this Arepo reads schema {SCHEMA_VERSION} and can't change it safely. "
+                        "It is left alone and still holds the thing")
+        meta = os.path.isfile(path + SCRUBBED)
+        e["chain"] = _chain(live, name) if meta else []
+        if meta:
+            from .db import verify_backup
+            pr = verify_backup(live_path, path)
+            if pr["problems"]:
+                raise _Left("it was scrubbed before and doesn't prove now (" + "; ".join(pr["problems"]) + "): left alone")
+        else:
+            last = mem.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+            lrow = live.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone() if last else None
+            if last is None or not lrow or lrow[0] != last["hash"]:
+                raise _Left("it isn't a copy of this record (its last log entry isn't in the live record's log with the same fingerprint): left alone")
+        held = [i for i in ids if hidden.kind_of(mem, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
+        e["hold"] = held
+        if not held:
+            e["state"] = "holds nothing"
+            return
+        block = erase._blockers(mem, [{"kind": hidden.kind_of(mem, i), "id": i} for i in held], set(held))
+        if block:
+            raise _Left("not scrubbed, because " + "; ".join(f"{b['id']} ({b['kind']}) {b['how']}" for b in block)
+                        + f" -- it rests on it there. Erasing {', '.join(sorted({b['of'] for b in block}))} in this older backup would leave a backup that "
+                        "can't be restored, so it is left exactly as it is and still holds it. Erase those in the live record too and name them in the "
+                        "same command")
+        e["state"] = "holds it"
+    finally:
+        mem.close()
+
+
+def _selection(live, live_path, folder, ids, backups, records) -> list:
+    out = []
+    names = _names(folder)
+    if backups:
+        for b in backups:
+            if os.path.basename(b) not in names:
+                raise ArepoError(f"There is no backup called {b} in {os.path.join(*erase.BACKUPS)}. Nothing was changed.")
+        names = [os.path.basename(b) for b in dict.fromkeys(backups)]
+    for n in names:
+        out.append(_classify(live, live_path, os.path.join(folder, n), ids, "backup"))
+    for r in dict.fromkeys(records or ()):
+        out.append(_record(live, live_path, r, ids))
+    return out
+
+
+def _record(live, live_path, given: str, ids: list) -> dict:
+    """An older record kept beside the live one, named one by one. One at an earlier format is refused plainly, never migrated."""
+    root = os.path.dirname(live_path)
+    path = given if os.path.isabs(given) else os.path.join(root, given)
+    name = os.path.basename(path)
+    e = {"name": name, "kind": "record", "path": path, "made": "", "size": 0, "sha256": "", "state": "not scrubbed", "reason": "", "hold": [], "chain": []}
+    if not os.path.isfile(path):
+        e["reason"] = "there is no such file"
+        return e
+    st = os.stat(path)
+    e.update(made=_iso(st.st_mtime), size=st.st_size, sha256=sha256_file(path))
+    if os.path.realpath(path) == live_path or os.path.samefile(path, live_path):
+        raise ArepoError("That is the live record itself, not an older one. Nothing was changed.")
+    if os.path.dirname(os.path.realpath(path)) != root:
+        raise ArepoError(f"{given} isn't beside the live record. Only older records kept in the same folder can be named. Nothing was changed.")
+    try:
+        c = _ro(path)
+        try:
+            v = c.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        finally:
+            c.close()
+    except sqlite3.Error:
+        raise ArepoError(f"{name} can't be opened as an Arepo record, so it can't be scrubbed. It is left alone. Nothing was changed.") from None
+    v = v[0] if v else None
+    if v != SCHEMA_VERSION:
+        raise ArepoError(
+            f"{name} is an older record (format {v}); this Arepo reads format {SCHEMA_VERSION} and can't open it, and it is not changed or migrated "
+            "here. It still holds whatever it held. What to do: scrub it with the Arepo that made it (tell Andy: it needs a build session), or leave "
+            "it and accept that it still holds the erased thing, or take it out of the way yourself once you no longer need the way back. Nothing was changed.")
+    try:
+        _inspect(live, live_path, path, ids, "record", e)
+    except _Left as x:
+        e["state"], e["reason"] = "not scrubbed", str(x)
+    return e
+
+
+def _fresh(live: sqlite3.Connection, live_path: str, folder: str, need_seq: int):
+    """The newest unscrubbed backup that was made after the erase and proves now, or None."""
+    from .db import verify_backup
+    files = [os.path.join(folder, n) for n in _names(folder) if n.endswith(".gz") and not os.path.exists(os.path.join(folder, n + SCRUBBED))]
+    for p in sorted(files, key=lambda x: (os.path.getmtime(x), x), reverse=True):
+        try:
+            mem = _open_mem(_read_gz_or_plain(p))
+            try:
+                last = mem.execute("SELECT max(seq) FROM audit").fetchone()[0]
+            finally:
+                mem.close()
+        except (OSError, EOFError, sqlite3.DatabaseError, ValueError):
+            continue
+        if last is None or last < need_seq:
+            continue
+        if not verify_backup(live_path, p)["problems"]:
+            return os.path.basename(p)
+    return None
+
+
+# ------------------------------------------------------------------------------------------------------------ the preview
+def _pending(live: sqlite3.Connection, folder: str) -> list:
+    """Scrubs the live log recorded that were stopped before every file was replaced and written: [(entry, line)]."""
+    root = os.path.dirname(_live_path(live))
+    last = {}
+    for r in live.execute("SELECT seq, at, actor, detail_json FROM audit WHERE action = 'scrub' ORDER BY seq"):
+        try:
+            d = json.loads(r[3])
+        except ValueError:
+            continue
+        for name, e in (d.get("backups") or {}).items():
+            last[name] = ({"seq": r[0], "at": r[1], "actor": r[2], "ids": d.get("taken_out") or [], "take_out_seqs": d.get("take_out_seqs") or []}, e)
+    out = []
+    for name, (line, e) in sorted(last.items()):
+        path = os.path.join(root if e.get("kind") == "record" else folder, name)
+        if not os.path.isfile(path):
+            continue
+        tmp = _hidden(os.path.dirname(path), name, "new")
+        todo = os.path.isfile(tmp) and sha256_file(path) == e["old_sha256"]
+        if not todo and not _written(path, e):
+            todo = sha256_file(path) == e["new_sha256"]
+        if todo:
+            out.append(({"name": name, "path": path, **e}, line))
+    return out
+
+
+def _written(path: str, e: dict) -> bool:
+    """The fingerprint file and the NAME.scrubbed.json beside a scrubbed file are both there and say its new fingerprint."""
+    try:
+        j = json.load(open(path + SCRUBBED, encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if j.get("new_sha256") != e["new_sha256"]:
+        return False
+    side = path + ".sha256"
+    if os.path.isfile(side):
+        return (open(side, encoding="utf-8").read().split() or [""])[0] == e["new_sha256"]
+    return e.get("kind") == "record"
+
+
+def _listing(sel: list) -> list:
+    return [{"name": e["name"], "kind": e["kind"], "made": e["made"], "size": e["size"], "sha256": e["sha256"], "state": e["state"],
+             "reason": e["reason"]} for e in sel]
+
+
+def preview(con: sqlite3.Connection, ids, backups=None, records=()) -> dict:
+    """Which backup files still hold these erased things (names, dates, sizes, never their words), which would be scrubbed, which are
+    left alone and why, and a fingerprint the real run must match. A plain read: nothing is written."""
+    try:
+        return _preview(con, ids, backups, records)
+    except sqlite3.OperationalError as e:
+        if is_busy(e):
+            raise ArepoError(BUSY) from None
+        raise
+
+
+def _preview(con, ids, backups, records) -> dict:
+    ids = hidden._ids(ids)
+    lines = _erased(con, ids)
+    live_path, folder = _live_path(con), _folder(con)
+    sel = _selection(con, live_path, folder, ids, backups, records)
+    pend = _pending(con, folder)
+    last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    fresh = _fresh(con, live_path, folder, max(lines.values()))
+    body = {"ids": ids, "take_out_seqs": sorted(set(lines.values())), "log_last": [last["seq"], last["hash"]] if last else None,
+            "backups": _listing(sel), "pending": [e["name"] for e, _ in pend], "fresh_backup": fresh,
+            "selected": sorted(backups or []), "records": sorted(records or [])}
+    fp = hashlib.sha256(canonical(["scrub preview", body]).encode("utf-8")).hexdigest()
+    return {"preview_sha256": fp, **body,
+            "what_happens": ("Each backup listed as 'holds it' is rewritten for good so it no longer holds the erased things: in a private copy beside it, "
+                             "each is taken out of view if it was in view there, then erased the way the live record's erase did it, the file is rewritten "
+                             "(VACUUM, secure delete) and replaced in one step, and its fingerprint file is written again. The live log gets one `scrub` "
+                             "line with each file's old and new fingerprints. A backup that doesn't hold them is not touched. A backup where something "
+                             "rests on them is not touched and is named. This can't be undone: the old copy of each rewritten backup is gone.")}
+
+
+# ------------------------------------------------------------------------------------------------------------ the run
+def scrub(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: str, backups=None, records=()) -> dict:
+    """Scrub the backups, on the owner's word only, only for what is already erased for good, only after a preview of exactly this
+    (its fingerprint must still match) and only when a fresh backup of the live record, made after the erase, proves."""
+    try:
+        return _scrub(con, ids, who, why, preview_sha256, backups, records)
+    except sqlite3.OperationalError as e:
+        if is_busy(e):
+            con.rollback()
+            raise ArepoError(BUSY) from None
+        raise
+
+
+def _scrub(con, ids, who, why, preview_sha256, backups, records) -> dict:
+    ids = hidden._ids(ids)
+    why = (why or "").strip()
+    who = (who or "").strip()
+    owner = hidden.owner(con)
+    if who.casefold() != owner.casefold():
+        raise ArepoError(f"Only {owner}, whose record this is, can scrub backups. `--who {who or '(nothing)'}` isn't him. Nothing was changed.")
+    who = owner
+    if not why:
+        raise ArepoError("Say why: a few words, kept for good with the change. Nothing was changed.")
+    if not (preview_sha256 or "").strip():
+        raise ArepoError("Run `arepo scrub-backups-preview` for exactly these first and give its fingerprint as --preview. Nothing was changed.")
+    if con.in_transaction:
+        con.commit()
+    p = _preview(con, ids, backups, records)
+    if p["preview_sha256"] != preview_sha256.strip().lower():
+        raise ArepoError("That preview is out of date: the record or its backups have changed since it was made, or it was made for other things. "
+                         "Run `arepo scrub-backups-preview` again and show Andy what it says now. Nothing was changed.")
+    if not p["fresh_backup"]:
+        raise ArepoError("There is no fresh backup of the live record, made after the erase, that proves. Make one first (the nightly job does, or "
+                         "`arepo backup`), so there is a whole copy to come back to. Nothing was changed.")
+    live_path, folder = _live_path(con), _folder(con)
+    finished = _finish_pending(con, folder)
+    _clear_stale(folder, [e["name"] for e, _ in _pending(con, folder)])
+    sel = _selection(con, live_path, folder, ids, backups, records)
+    lines = _erased(con, ids)
+    targets = [e for e in sel if e["state"] == "holds it"]
+    built, temps = [], []
+    try:
+        for e in targets:
+            try:
+                built.append(_build(con, e, ids, who, why, p["preview_sha256"], temps))
+            except _Left as x:
+                e["state"], e["reason"] = "not scrubbed", str(x)
+        if not built:
+            return _result(sel, [], finished, None, "Nothing was rewritten.")
+        _phase("all built")
+        line = _write_line(con, who, ids, lines, why, p["preview_sha256"], built)
+    except BaseException:
+        if con.in_transaction:
+            con.rollback()
+        for t in temps:
+            _remove(t)
+        raise
+    for b in built:
+        _finish_one(b["name"], b["path"], b["entry"], line)
+    return _result(sel, built, finished, line["seq"], "")
+
+
+def _write_line(con, who, ids, lines, why, fp, built) -> dict:
+    begin_write(con)
+    for b in built:                                    # still the file the copy was made from
+        if sha256_file(b["path"]) != b["entry"]["old_sha256"]:
+            raise ArepoError(f"{b['name']} changed while it was being scrubbed, so nothing was changed. Run the preview again.")
+    detail = {"taken_out": ids, "take_out_seqs": sorted(set(lines.values())), "why": why, "preview_sha256": fp,
+              "backups": {b["name"]: b["entry"] for b in built}}
+    audit(con, who, "scrub", ids[0], detail)
+    row = con.execute("SELECT seq, at, actor FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+    con.commit()
+    _phase("line written")
+    return {"seq": row["seq"], "at": row["at"], "actor": row["actor"], "ids": ids, "take_out_seqs": sorted(set(lines.values()))}
+
+
+def _result(sel, built, finished, line_seq, note) -> dict:
+    done = [b["name"] for b in built]
+    for e in sel:
+        if e["name"] in done:
+            e["state"], e["reason"] = "scrubbed", ""
+    not_scrubbed = {e["name"]: e["reason"] for e in sel if e["state"] == "not scrubbed"}
+    still = [e["name"] for e in sel if e["state"] == "not scrubbed" and e["hold"]]
+    msg = (f"Scrubbed {len(done)} {'file' if len(done) == 1 else 'files'}: {', '.join(done)}. " if done else "") + note
+    if finished:
+        msg += f" Finished from an earlier stopped scrub: {', '.join(finished)}."
+    if not_scrubbed:
+        msg += " NOT scrubbed: " + "; ".join(f"{n}: {r}" for n, r in not_scrubbed.items()) + "."
+    return {"scrubbed": done, "not_scrubbed": not_scrubbed, "still_holding": still, "finished_earlier": finished, "log_line": line_seq,
+            "backups": _listing(sel), "message": msg.strip() or "Nothing holds it: there was nothing to scrub."}
+
+
+def _build(live, e, ids, who, why, fp, temps) -> dict:
+    """_build_inner, and whatever stops it (a refusal, an error) leaves no work file behind: they hold the thing's words."""
+    folder, name = os.path.dirname(e["path"]), e["name"]
+    work, new = _hidden(folder, name, "work"), _hidden(folder, name, "new")
+    try:
+        return _build_inner(live, e, ids, who, why, fp, temps)
+    except BaseException:
+        for t in (work, work + "-journal", work + "-wal", work + "-shm", new):
+            _remove(t)
+        raise
+
+
+def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
+    """Make the rewritten copy of one file beside it, packed and checked. Writes only hidden files beside it. Raises _Left if this
+    file can't be scrubbed (and is then left exactly as it is)."""
+    path, name = e["path"], e["name"]
+    folder = os.path.dirname(path)
+    work, new = _hidden(folder, name, "work"), _hidden(folder, name, "new")
+    for t in (work, work + "-journal", work + "-wal", work + "-shm", new):
+        _remove(t)
+    temps += [work, work + "-journal", work + "-wal", work + "-shm", new]
+    data = _read_gz_or_plain(path)
+    old_sha = sha256_file(path)
+    if old_sha != e["sha256"]:
+        raise _Left("it changed while the preview was being turned into a scrub: left alone")
+    _write_file(work, data)
+    _phase("unpacked", work=work)
+    from .db import connect
+    wc = connect(work)
+    try:
+        wc.execute("PRAGMA journal_mode = DELETE")
+        wc.execute("PRAGMA secure_delete = ON")
+        chain = e["chain"]
+        last = wc.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+        kept, kept_hash = (chain[0]["kept_through"], chain[0]["kept_hash"]) if chain else (last["seq"], last["hash"])
+        before = chain[0]["before"] if chain else counts(wc)
+        present = [i for i in ids if hidden.kind_of(wc, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
+        try:
+            view = [i for i in present if not hidden.is_hidden(wc, i)]
+            if view:                                                        # in view in that backup: out of view first, the normal way
+                hidden.take_out(wc, view, who=who, why=HIDE_WHY, preview_sha256=hidden.preview(wc, view)["preview_sha256"])
+            _phase("taken out of view", work=work)
+            plan = erase._plan(wc, present)
+            block = erase._blockers(wc, plan["specs"], set(present))
+            if block:
+                raise _Left("not scrubbed, because " + "; ".join(f"{b['id']} ({b['kind']}) {b['how']}" for b in block) + " -- it rests on it there: "
+                            "erasing it in this older backup would leave a backup that can't be restored, so it is left exactly as it is and still holds it")
+            for s in plan["specs"]:
+                if hidden.why_repeats_it(wc, s["kind"], s["id"], why):
+                    raise _Left(f"the why repeats {s['id']}'s own words, and the log keeps a why for good: say it in your own words")
+            begin_write(wc)
+            erase._transaction(wc, plan, [], who, why, fp)
+            wc.commit()
+        except ArepoError as x:
+            raise _Left(f"not scrubbed: erasing it in this older backup was refused ({x}): left exactly as it is") from None
+        _phase("erased", work=work)
+        erase._clean(wc)
+    finally:
+        wc.close()
+    _phase("vacuumed", work=work)
+    problems = _check_copy(work, kept, before)
+    if problems:
+        raise _Left("not scrubbed: the rows don't add up after the change (" + "; ".join(problems) + "): left exactly as it is")
+    wc = connect(work)
+    try:
+        added = wc.execute("SELECT count(*) FROM audit WHERE seq > ?", (kept,)).fetchone()[0]
+    finally:
+        wc.close()
+    if e["kind"] == "backup":
+        with open(work, "rb") as f:
+            body = f.read()
+        with open(new, "xb") as f:
+            with gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as g:
+                g.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        _remove(work)
+    else:
+        os.replace(work, new)
+        with open(new, "rb") as f:
+            os.fsync(f.fileno())
+    _fsync_dir(folder)
+    _phase("packed", work=work)
+    entry = {"old_sha256": old_sha, "new_sha256": sha256_file(new), "kept_through": kept, "kept_hash": kept_hash, "added_total": added,
+             "before": before, "kind": e["kind"]}
+    return {"name": name, "path": path, "entry": entry}
+
+
+def _check_copy(work: str, kept: int, before: dict) -> list:
+    """The scrub's own look at its work file before anything is replaced: whole, its chain proves, the record check is clean, and no
+    row went that its own erase line doesn't account for."""
+    from .check import run_check
+    from .db import verify_audit
+    c = _ro(work)
+    try:
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            return ["SQLite's integrity check fails on the copy"]
+        out = []
+        _, bad = verify_audit(c)
+        if bad is not None:
+            out.append(f"its log breaks at entry {bad}")
+        try:
+            _, blocking, _ = run_check(c, files=False)
+            if blocking:
+                out.append(f"the record check finds {blocking} thing(s) to fix in it")
+        except Exception as x:
+            out.append(f"the record check couldn't run on it ({type(x).__name__})")
+        return out + row_problems(c, kept, before)
+    finally:
+        c.close()
+
+
+# ------------------------------------------------------------------------------------------------------------ finishing
+def _sidecar_text(name: str, sha: str) -> bytes:
+    return f"{sha}  {name}\n".encode("utf-8")
+
+
+def _meta_json(name: str, entry: dict, line: dict) -> bytes:
+    j = {"file": name, "old_sha256": entry["old_sha256"], "new_sha256": entry["new_sha256"], "take_out_seq": (line["take_out_seqs"] or [None])[0],
+         "take_out_seqs": line["take_out_seqs"], "taken_out": line["ids"], "when": line["at"], "who": line["actor"], "scrub_line": line["seq"],
+         "kept_through": entry["kept_through"], "kept_hash": entry["kept_hash"], "added_lines": entry["added_total"], "before": entry["before"]}
+    return (json.dumps(j, sort_keys=True, indent=1) + "\n").encode("utf-8")
+
+
+def _finish_one(name: str, path: str, entry: dict, line: dict) -> str:
+    """Replace the file by its new copy, then write its fingerprint file and its .scrubbed.json again from the log line. Safe to run
+    again at any point: each step is one atomic replace and is skipped when already done."""
+    folder = os.path.dirname(path)
+    new = _hidden(folder, name, "new")
+    cur = sha256_file(path)
+    if cur == entry["old_sha256"]:
+        if not os.path.isfile(new) or sha256_file(new) != entry["new_sha256"]:
+            raise ArepoError(f"{name}: the log says it was scrubbed but the rewritten copy is missing, so it can't be finished. "
+                             "It is still the old, whole backup. Run the scrub again.")
+        side_tmp = _hidden(folder, name, "sha-new")
+        had_side = os.path.isfile(path + ".sha256") or entry.get("kind") == "backup"
+        if had_side:
+            _write_file(side_tmp, _sidecar_text(name, entry["new_sha256"]))
+        os.replace(new, path)
+        _fsync_dir(folder)
+        _phase("file replaced")
+        if had_side:
+            os.replace(side_tmp, path + ".sha256")
+        _phase("fingerprint written")
+    elif cur == entry["new_sha256"]:
+        if (os.path.isfile(path + ".sha256") or entry.get("kind") == "backup") and \
+                (not os.path.isfile(path + ".sha256") or (open(path + ".sha256", encoding="utf-8").read().split() or [""])[0] != entry["new_sha256"]):
+            side_tmp = _hidden(folder, name, "sha-new")
+            _write_file(side_tmp, _sidecar_text(name, entry["new_sha256"]))
+            os.replace(side_tmp, path + ".sha256")
+    else:
+        raise ArepoError(f"{name} is neither the backup that was scrubbed nor its rewritten copy (it was changed some other way): left alone.")
+    meta_tmp = _hidden(folder, name, "json-new")
+    _write_file(meta_tmp, _meta_json(name, entry, line))
+    os.replace(meta_tmp, path + SCRUBBED)
+    _fsync_dir(folder)
+    _phase("json written")
+    return name
+
+
+def _finish_pending(con, folder: str) -> list:
+    done = []
+    for e, line in _pending(con, folder):
+        _finish_one(e["name"], e["path"], {k: v for k, v in e.items() if k not in ("path", "name")}, line)
+        done.append(e["name"])
+    return done
+
+
+def _clear_stale(folder: str, keep_names: list) -> None:
+    """Work files of a scrub that was stopped before its log line was saved: nothing refers to them, so they go."""
+    if not os.path.isdir(folder):
+        return
+    for n in os.listdir(folder):
+        if n.startswith(".") and ".scrub-" in n and not any(n.startswith(f".{k}.scrub-") for k in keep_names):
+            _remove(os.path.join(folder, n))

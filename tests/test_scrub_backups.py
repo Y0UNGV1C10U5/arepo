@@ -148,8 +148,10 @@ def test_it_needs_a_why(w):
 
 def test_it_refuses_without_a_fresh_proved_backup_made_after_the_erase(w):
     from arepo import scrub
+    away = os.path.join(w.root, "set-aside")
+    os.makedirs(away)
     for n in (w.after, w.after + ".sha256"):
-        os.rename(os.path.join(w.folder, n), os.path.join(w.folder, "moved-" + n))
+        os.rename(os.path.join(w.folder, n), os.path.join(away, n))
     snap = snapshot(w.folder)
     p = scrub.preview(w.con, [w.x])
     assert p["fresh_backup"] is None
@@ -157,8 +159,8 @@ def test_it_refuses_without_a_fresh_proved_backup_made_after_the_erase(w):
         scrub.scrub(w.con, [w.x], who="Andy", why=SCRUB_WHY, preview_sha256=p["preview_sha256"])
     assert snapshot(w.folder) == snap
     # one that does not prove (its bytes changed) does not count either
-    os.rename(os.path.join(w.folder, "moved-" + w.after), os.path.join(w.folder, w.after))
-    os.rename(os.path.join(w.folder, "moved-" + w.after + ".sha256"), os.path.join(w.folder, w.after + ".sha256"))
+    for n in (w.after, w.after + ".sha256"):
+        os.rename(os.path.join(away, n), os.path.join(w.folder, n))
     with open(os.path.join(w.folder, w.after), "ab") as f:
         f.write(b"tampered")
     p = scrub.preview(w.con, [w.x])
@@ -261,6 +263,7 @@ def test_a_faulty_scrub_that_also_drops_another_row_does_not_prove_even_with_jso
     assert open(p + ".sha256").read().split()[0] == sha(p)
     proof = verify_backup(w.db, p)
     assert proof["problems"], proof
+    assert any("evidence_wanted has" in x and "a row went" in x for x in proof["problems"]), proof          # the row count itself caught it
     assert verify_backup(w.db, os.path.join(w.folder, w.b2))["problems"]
 
 
