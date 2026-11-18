@@ -40,7 +40,7 @@ BACKUPS = ("Backups", "arepo")
 # Log lines that name a thing among many and hold none of its words (the bulk loads, the migration, the progress marks):
 # they are left alone, and the check excuses what they say about a thing that has since been erased.
 LEAVE = {"migrate", "progress", "labels-from-legacy", "notes-from-legacy", "fronts-from-legacy", "evidence-from-legacy",
-         "drafts-seed", "hang-theories", "fingerprint", "channel-read", "setting", "report-written", "take-out", "bring-back"}
+         "drafts-seed", "hang-theories", "fingerprint", "channel-read", "setting", "report-written", "take-out", "bring-back", "scrub"}
 # The part of a blanked line that proves things about OTHER things: fingerprints, versions and ids (never free words).
 CARRY = ("version", "sha256", "stamp", "file_no", "file_sha256", "prints", "prints_sha256", "targets", "hung", "rests_on",
          "by_front_column", "changes", "links")
