@@ -402,10 +402,20 @@ def highest_retired(con: sqlite3.Connection, prefix: str) -> int:
     return best
 
 
+def is_busy(e: BaseException) -> bool:
+    """Another program holds the record for longer than Arepo waits (SQLite 'database is locked' or 'busy')."""
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is not None and (code & 0xFF) in (5, 6):
+        return True
+    return isinstance(e, sqlite3.OperationalError) and ("locked" in str(e) or "busy" in str(e))
+
+
 def get_meta(con: sqlite3.Connection, key: str):
     try:
         row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if is_busy(e):          # R124: another program holds the record, which is not the same as the record being foreign
+            raise ArepoError("The record is busy: another program is using it. Try again in a moment. Nothing was changed.") from None
         return None
     return row["value"] if row else None
 
