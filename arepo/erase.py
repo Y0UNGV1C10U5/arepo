@@ -53,6 +53,11 @@ LINKS = (("note_links", "note_id = ? OR target_id = ?", 2, ("note_id", "target_i
 NOT_BUILT = "Erasing {kind} for good isn't built yet. Taking it out of view works. Nothing was changed."
 
 
+def _locked(e: BaseException) -> bool:
+    """Another program held the record for longer than Arepo waits (db.BUSY_SECONDS)."""
+    return isinstance(e, sqlite3.OperationalError) and ("locked" in str(e) or "busy" in str(e))
+
+
 def _phase(name: str) -> None:
     """A place the tests can stop an erase, to prove it is safe to be stopped there. Does nothing."""
 
@@ -623,14 +628,25 @@ def erase(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: s
         _phase("before commit")
         if commit:
             con.commit()
-    except Exception:
+    except Exception as e:
         con.rollback()
         if hold and os.path.isdir(hold):
             _put_files_back(hold)
+        if _locked(e):
+            raise ArepoError("Another program was reading the record the whole time Arepo waited, so the erase couldn't be saved. "
+                             "Nothing was erased and the record is as it was. Try again in a moment.") from None
         raise
     _phase("committed")
     if commit:
-        _clean(con)
+        try:
+            _clean(con)
+        except sqlite3.OperationalError as e:
+            if not _locked(e):
+                raise
+            con.rollback()        # let go of the record: a half-taken write lock would keep every other program out
+            raise ArepoError(f"The erase is saved: {', '.join(plan['ids'])} can't be read or brought back. But its last step, rewriting the "
+                             "database file so the words aren't left inside it, couldn't finish because another program was reading the "
+                             "record. Run `arepo finish-take-out` to finish it; until then the record check says an erase isn't finished.") from None
         if hold:
             _drop_hold(hold)
         _phase("folder deleted")
@@ -749,7 +765,14 @@ def finish(con: sqlite3.Connection) -> dict:
         if mine <= erased:
             if con.in_transaction:
                 con.commit()
-            _clean(con)
+            try:
+                _clean(con)
+            except sqlite3.OperationalError as e:
+                if not _locked(e):
+                    raise
+                con.rollback()        # let go of the record: a half-taken write lock would keep every other program out
+                raise ArepoError("Another program was reading the record the whole time Arepo waited, so the database file couldn't be "
+                                 "rewritten. Nothing was changed. Run `arepo finish-take-out` again in a moment.") from None
             _drop_hold(hold)
             _backup(con, "after-erase")
             said.append(f"Finished erasing {', '.join(plan['ids'])}: the database file was rewritten and the held files were deleted.")
