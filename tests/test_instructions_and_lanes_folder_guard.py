@@ -455,3 +455,126 @@ def test_a_relative_instructions_name_where_the_folder_is_not_known_is_refused_b
         assert action(lw.ask("execute_code", {"code": f"print(open({name!r}).read())"})) == "go"
     is_block(lw.ask("terminal", {"command": "mkdir -p .cursor/rules"}), INSTR.format(name=".cursor"))
     assert action(lw.ask("terminal", {"command": "echo hi > notes.md"})) == "go"
+
+
+# ---------------------------------------------------------------- 3. round 3: project skill folders (.hermes, .agents)
+
+SKILL_FOLDER = ("Record guard: {name} is a folder Hermes can read instructions or skills from. "
+                "In the case folder it is never made from a chat.")
+SKILL_SPELLINGS = [".hermes", ".Hermes", ".HERMES", ".agents", ".Agents", ".AGENTS", ".hErMeS"]
+
+
+def skill_msg(spelling):
+    return SKILL_FOLDER.format(name=spelling.lower())
+
+
+def skill_tails():
+    return ("", "/skills", "/skills/made-up/SKILL.md", "/anything.txt")
+
+
+@pytest.mark.parametrize("settings", ["off", "on"])
+def test_p_folders_a_skill_folder_in_a_case_folder_cannot_be_made_or_written(lw, settings):
+    cfg = lw.off if settings == "off" else lw.on
+    src = outside(lw) / "source.md"
+    for base in (lw.case, lw.case / "Outputs", lw.case / "Outputs" / "deep"):
+        base.mkdir(parents=True, exist_ok=True)
+        for sp in SKILL_SPELLINGS:
+            for tail in skill_tails():
+                t = f"{base}/{sp}{tail}"
+                for cmd in (f"mkdir {t}", f"mkdir -p {t}", f"install -d {t}", f"echo x > {t}", f"touch {t}", f"cp {src} {t}",
+                            f"bash -c 'mkdir -p {t}'", f"ln -s {src} {t}", f"cp -r {outside(lw)} {t}", f"mv {src} {t}"):
+                    for chat in (None, lw.case):
+                        is_block(lw.ask("terminal", {"command": cmd}, chat=chat, settings=cfg), skill_msg(sp))
+                is_block(lw.ask("write_file", {"path": t, "content": "x"}, settings=cfg), skill_msg(sp))
+                is_block(lw.ask("patch", {"path": t, "old_string": "a", "new_string": "b"}, settings=cfg), skill_msg(sp))
+                for code in (f"import os\nos.makedirs({t!r})", f"from pathlib import Path\nPath({t!r}).mkdir(parents=True)",
+                             f"import os\nos.mkdir({t!r})", f"open({t!r}, 'w').write('x')",
+                             f"import shutil\nshutil.copy({str(src)!r}, {t!r})"):
+                    is_block(lw.ask("execute_code", {"code": code}, settings=cfg), skill_msg(sp))
+            body = f"*** Begin Patch\n*** Add File: {base}/{sp}/skills/a/SKILL.md\n+x\n*** End Patch"
+            is_block(lw.ask("patch", {"mode": "patch", "patch": body}, settings=cfg), skill_msg(sp))
+
+
+def test_p_folders_a_copy_into_an_existing_skill_folder_is_refused(lw):
+    src = outside(lw) / "source.md"
+    for sp in (".hermes", ".agents"):
+        (lw.case / sp).mkdir(exist_ok=True)
+        is_block(lw.ask("terminal", {"command": f"cp {src} {lw.case}/{sp}/"}), skill_msg(sp))
+        is_block(lw.ask("terminal", {"command": f"cp {src} {lw.case}/{sp}"}), skill_msg(sp))
+        (lw.case / sp).rmdir()
+
+
+def test_p_folders_a_relative_name_where_the_folder_is_not_known_is_refused(lw):
+    for sp in (".hermes", ".agents", ".Agents"):
+        is_block(lw.ask("terminal", {"command": f"mkdir -p {sp}/skills"}), skill_msg(sp))
+        is_block(lw.ask("terminal", {"command": f"mkdir {sp}"}), skill_msg(sp))
+    for folder in (lw.case, lw.case / "Outputs"):
+        for sp in (".hermes", ".agents"):
+            a = lw.ask("terminal", {"command": f"mkdir -p {sp}/skills", "workdir": str(folder)})
+            is_block(a, skill_msg(sp))
+            a = lw.ask("terminal", {"command": f"cd {folder} && mkdir {sp}"})
+            is_block(a, skill_msg(sp))
+
+
+def test_p_folders_in_a_lane_folder(lw):
+    for lane in [RECORD_LANE] + NON_RECORD_LANES:
+        for sp in (".hermes", ".Agents"):
+            t = f"{lw.lanes / lane}/{sp}/skills"
+            q = shlex.quote
+            for cmd in (f"mkdir -p {q(t)}", f"echo x > {q(t + '/a.md')}"):
+                for cfg in (lw.off, lw.on):
+                    a = lw.ask("terminal", {"command": cmd}, chat=lw.lanes / lane, settings=cfg)
+                    assert a is not None and a["action"] == "block", (lane, cmd, a)
+            for cfg, want in ((lw.off, skill_msg(sp)),):
+                is_block(lw.ask("write_file", {"path": t + "/a.md", "content": "x"}, chat=lw.lanes / lane, settings=cfg), want)
+            # with the lanes block it is refused too, under whichever of the two rules speaks first
+            a = lw.ask("write_file", {"path": t + "/a.md", "content": "x"}, chat=lw.lanes / lane)
+            assert a["action"] == "block" and a["message"] in (skill_msg(sp), LANES), a
+
+
+def test_p_folders_ordinary_names_still_go_and_reading_goes(lw):
+    for cfg in (lw.off, lw.on):
+        for chat in (None, lw.case):
+            for name in ("hermes", "agents", ".hermes.bak", ".agentsfile", "my.hermes", ".hermes2", "x.agents", "agents.d"):
+                t = f"{lw.case}/Outputs/{name}"
+                assert action(lw.ask("terminal", {"command": f"mkdir -p {t}/notes"}, chat=chat, settings=cfg)) == "go", name
+                assert action(lw.ask("write_file", {"path": t + "/a.md", "content": "x"}, chat=chat, settings=cfg)) == "go", name
+            for sp in (".hermes", ".agents"):
+                (lw.case / sp).mkdir(exist_ok=True)
+                for cmd in (f"ls {lw.case}/{sp}", f"cat {lw.case}/{sp}/x.md", f"find {lw.case}/{sp} -name '*.md'"):
+                    assert action(lw.ask("terminal", {"command": cmd}, chat=chat, settings=cfg)) == "go", cmd
+                assert action(lw.ask("read_file", {"path": f"{lw.case}/{sp}/x.md"}, chat=chat, settings=cfg)) == "go"
+                assert action(lw.ask("execute_code", {"code": f"print(open('{lw.case}/{sp}/x.md').read())"}, chat=chat, settings=cfg)) == "go"
+                (lw.case / sp).rmdir()
+
+
+def test_p_folders_the_same_names_outside_the_case_folders_are_as_before(lw):
+    d = outside(lw)
+    src = d / "source.md"
+    for sp in SKILL_SPELLINGS:
+        for tail in ("", "/skills/made-up/SKILL.md"):
+            t = f"{d}/{sp}{tail}"
+            for cfg in (lw.off, lw.on):
+                for cmd in (f"mkdir -p {t}", f"echo x > {t}", f"cp {src} {t}", f"touch {t}"):
+                    assert action(lw.ask("terminal", {"command": cmd}, settings=cfg)) == "go", cmd
+                assert action(lw.ask("write_file", {"path": t, "content": "x"}, settings=cfg)) == "go", t
+                assert action(lw.ask("execute_code", {"code": f"open({t!r}, 'w').write('x')"}, settings=cfg)) == "go"
+
+
+def test_p_folders_the_profiles_own_folders_behave_as_before(lw):
+    """The profile's .hermes lives outside the case roots: what was refused (its rules) still is, with the old words; the rest goes."""
+    prof = lw.profile
+    for rel in ("skills/made-up/SKILL.md", "config.yaml", "hooks/x.sh", "plugins/p/__init__.py", ".env"):
+        for cfg in (lw.off, lw.on):
+            a = lw.ask("write_file", {"path": f"{prof}/{rel}", "content": "x"}, settings=cfg)
+            assert a is not None and a["action"] == "block" and a["message"] == "Record guard: " + core._RULES, (rel, a)
+            a = lw.ask("terminal", {"command": f"echo x > {prof}/{rel}"}, settings=cfg)
+            assert a is not None and a["action"] == "block" and a["message"] == "Record guard: " + core._RULES, (rel, a)
+    for rel in ("memories/m.md", "notes.txt"):
+        for cfg in (lw.off, lw.on):
+            assert action(lw.ask("write_file", {"path": f"{prof}/{rel}", "content": "x"}, settings=cfg)) == "go", rel
+            assert action(lw.ask("terminal", {"command": f"echo x > {prof}/{rel}"}, settings=cfg)) == "go", rel
+    for cfg in (lw.off, lw.on):
+        assert action(lw.ask("write_file", {"path": f"{lw.home}/.hermes/scratch.txt", "content": "x"}, settings=cfg)) == "go"
+        assert action(lw.ask("terminal", {"command": f"mkdir -p {lw.home}/.hermes/made-up"}, settings=cfg)) == "go"
+        assert action(lw.ask("terminal", {"command": f"mkdir -p {lw.home}/.agents/made-up"}, settings=cfg)) == "go"

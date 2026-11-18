@@ -294,13 +294,13 @@ def test_reads_pass_everywhere(lw, lane):
     for verb in sorted(core.CLI_READS):
         if verb in ("taken-out", "plug"):
             continue
-        tool, args = term(f"arepo {verb} X1")
+        tool, args = term(f"arepo {verb} X1" + (" --no-mark" if verb in core.CLI_BOOKMARK else ""))   # round 3 (P6): the bookmark verb only without a mark
         assert lw.ask(tool, args, chat=chat) == lw.ask(tool, args, chat=chat, settings=lw.off), verb
         assert action(lw.ask(tool, args, chat=chat)) != "block", verb
     for t in sorted(core.PLUG_READS):
-        assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
-    assert lw.ask("mcp_arepo_session_start", {"given_to": "Andy"}, chat=chat) is None
-    assert lw.ask("mcp_arepo_progress", {"given_to": "Andy"}, chat=chat) is None
+        assert lw.ask(f"mcp_arepo_{t}", {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false, for the two bookmark tools
+    assert lw.ask("mcp_arepo_session_start", {"given_to": "Andy", "mark": False}, chat=chat) is None
+    assert lw.ask("mcp_arepo_progress", {"given_to": "Andy", "mark": False}, chat=chat) is None
     assert lw.ask(*term("ls -la && cat notes.txt"), chat=chat) is None
     assert lw.ask("read_file", {"path": "/tmp/made-up.txt"}, chat=chat) is None
 
@@ -416,7 +416,7 @@ def test_unknown_chat_folder_with_lanes_configured_gets_no_record_changes(lw):
         assert lw.ask("mcp_arepo_file_away", {}, chat=chat)["action"] == "block"
         assert lw.ask("mcp_arepo_propose_fact", {}, chat=chat) is None            # proposals follow may_propose
         assert lw.ask("mcp_arepo_add_note", {}, chat=chat) is None
-        assert lw.ask("mcp_arepo_session_start", {}, chat=chat) is None
+        assert lw.ask("mcp_arepo_session_start", {"mark": False}, chat=chat) is None   # round 3 (P6): unmarked only
         assert lw.ask(*term("arepo note-edit N1 --who Andy"), chat=chat)["action"] == "approve"
         assert lw.ask(*term("arepo search x"), chat=chat) is None
     s = lw.write("nopropose.json", may_propose=False)
@@ -592,7 +592,7 @@ def test_unclassed_tool_under_the_real_name_is_refused_in_a_lane(lw):
 def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
     chat = lane_dir(lw, lane)
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE):
-        assert lw.ask(REAL_PREFIX + t, {}, chat=chat) is None, t
+        assert lw.ask(REAL_PREFIX + t, {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false for the bookmark tools
 
 
 def test_proposals_under_the_real_names_follow_may_propose(lw):
@@ -628,4 +628,236 @@ def test_lane_lock_matches_hermes_own_tool_naming(lw):
     for t in sorted(core.PLUG_RECORD):
         assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH):
-        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat) is None, t
+        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {"mark": False}, chat=chat) is None, t   # round 3 (P6)
+
+
+# ---------------------------------------------------------------- round 3, P1: a WebUI turn with no folder is unknown, never the terminal's folder
+
+_UNSET_FAKE = object()
+
+
+@pytest.fixture
+def webui(monkeypatch):
+    """A stand-in for Hermes's gateway.session_context: the WebUI's session-id context variable, unbound at first."""
+    import contextvars
+    pkg = types.ModuleType("gateway")
+    pkg.__path__ = []
+    mod = types.ModuleType("gateway.session_context")
+    mod._UNSET = _UNSET_FAKE
+    mod._SESSION_UI_SESSION_ID = contextvars.ContextVar("HERMES_UI_SESSION_ID", default=_UNSET_FAKE)
+    monkeypatch.setitem(sys.modules, "gateway", pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", mod)
+    return mod
+
+
+def _seen(plugin):
+    seen = []
+    real = plugin._core.respond
+    plugin._core.respond = lambda payload, path: (seen.append(payload.get("chat_folder")), real(payload, path))[1]
+    return seen
+
+
+def test_p1_webui_turn_with_a_folder_uses_that_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = str(lane_dir(lw, "Strategy")), str(lw.case)
+    assert plugin._chat_folder() == box["scoped"]
+
+
+def test_p1_webui_turn_without_a_folder_is_unknown_not_the_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    seen = _seen(plugin)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = "", str(lw.case)           # the process-wide folder is the case folder: full rights
+    assert plugin._chat_folder() == ""
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen[-1] == "" and a["action"] == "block" and "can't tell which lane" in a["message"]
+    a = plugin._guard(tool_name="mcp__arepo__file_away", args={}, task_id="t1")
+    assert a["action"] == "block" and "can't tell which lane" in a["message"]
+    assert plugin._guard(tool_name="mcp_arepo_add_note", args={}, task_id="t1") is None   # a workbench write passes
+    assert plugin._guard(tool_name="read_file", args={"path": str(lw.case / "CASE.db")}, task_id="t1") is None
+
+
+def test_p1_webui_turn_without_a_folder_ignores_another_chats_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    webui._SESSION_UI_SESSION_ID.set("ui-1")
+    box["scoped"], box["terminal"] = "", str(lane_dir(lw, RECORD_LANE))   # another chat's folder, under concurrency
+    assert plugin._chat_folder() == ""
+    assert plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")["action"] == "block"
+
+
+def test_p1_no_webui_binding_falls_back_to_the_terminal_folder(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    seen = _seen(plugin)
+    box["scoped"], box["terminal"] = "", str(lw.case)           # a scheduled job, messaging, the command line: as today
+    assert plugin._chat_folder() == str(lw.case)
+    assert plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1") is None and seen[-1] == str(lw.case)
+
+
+def test_p1_a_ui_session_id_bound_to_nothing_falls_back(lw, hermes_cwd, webui):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    for empty in ("", "   ", None, 0):
+        webui._SESSION_UI_SESSION_ID.set(empty)
+        assert plugin._chat_folder() == str(lw.case), repr(empty)
+
+
+def test_p1_a_missing_gateway_module_falls_back(lw, hermes_cwd, monkeypatch):
+    box, _ = hermes_cwd
+    monkeypatch.setitem(sys.modules, "gateway", None)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", None)
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    assert plugin._chat_folder() == str(lw.case)
+
+
+def test_p1_a_gateway_module_without_the_variable_falls_back(lw, hermes_cwd, monkeypatch):
+    box, _ = hermes_cwd
+    pkg = types.ModuleType("gateway")
+    pkg.__path__ = []
+    monkeypatch.setitem(sys.modules, "gateway", pkg)
+    monkeypatch.setitem(sys.modules, "gateway.session_context", types.ModuleType("gateway.session_context"))
+    plugin = _plugin(lw)
+    box["scoped"], box["terminal"] = "", str(lw.case)
+    assert plugin._chat_folder() == str(lw.case)
+
+
+HERMES_AGENT = Path("/home/sonic/.hermes/hermes-agent")
+
+
+def test_p1_with_hermes_own_modules(lw, monkeypatch):
+    """Hermes's real gateway/session_context.py and agent/runtime_cwd.py, if they can be imported here."""
+    if not (HERMES_AGENT / "gateway" / "session_context.py").exists():
+        pytest.skip(f"no Hermes checkout at {HERMES_AGENT}")
+    for name in [m for m in sys.modules if m in ("agent", "gateway") or m.startswith(("agent.", "gateway."))]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(HERMES_AGENT))
+    try:
+        import importlib
+        sc = importlib.import_module("gateway.session_context")
+        rc = importlib.import_module("agent.runtime_cwd")
+    except Exception as e:                       # noqa: BLE001
+        pytest.skip(f"Hermes's own modules can't be imported here: {type(e).__name__}: {e}")
+    plugin = _plugin(lw)
+    lane = str(lane_dir(lw, "Strategy"))
+    # (c) no binding: the terminal fallback
+    monkeypatch.setenv("TERMINAL_CWD", str(lw.case))
+    assert plugin._chat_folder() == str(lw.case)
+    # (b) a WebUI turn with no folder
+    t1 = sc._SESSION_UI_SESSION_ID.set("ui-real-1")
+    try:
+        assert plugin._chat_folder() == ""
+        # (a) a WebUI turn with a folder
+        t2 = rc.set_session_cwd(lane)
+        try:
+            assert plugin._chat_folder() == lane
+        finally:
+            rc.reset_session_cwd(t2)
+        assert plugin._chat_folder() == ""
+    finally:
+        sc._SESSION_UI_SESSION_ID.reset(t1)
+    assert plugin._chat_folder() == str(lw.case)
+
+
+# ---------------------------------------------------------------- round 3, P6: the shared "since last time" bookmark
+
+BOOKMARK_TOOLS = ["session_start", "progress"]
+TOOL_FORMS = ["mcp__arepo__{}", "mcp_arepo_{}"]
+
+
+def _is_bookmark_block(a, lane_text, tool=None):
+    return (a is not None and a["action"] == "block" and lane_text in a["message"]
+            and "Only Record and court moves the 'since last time' bookmark" in a["message"]
+            and (tool is None or tool in a["message"]))
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_a_non_record_lane_may_not_move_the_bookmark(lw, tool, form):
+    name = form.format(tool)
+    for lane in NON_RECORD_LANES:
+        chat = lane_dir(lw, lane)
+        for args in ({"given_to": "Andy"}, {"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": "true"},
+                     {"given_to": "Andy", "mark": 1}, {"given_to": "Andy", "mark": "0"}, {"given_to": "Andy", "mark": None},
+                     {"given_to": "Andy", "mark": ""}, {"given_to": "Andy", "mark": "no"}, {"given_to": "Andy", "mark": 0},
+                     {"given_to": "Andy", "mark": [False]}, {}):
+            a = lw.ask(name, args, chat=chat)
+            assert _is_bookmark_block(a, f"this is the {lane} lane", tool) and "mark set to false" in a["message"], (lane, args, a)
+        for ok in (False, "false", "False", "FALSE"):
+            assert lw.ask(name, {"given_to": "Andy", "mark": ok}, chat=chat) is None, (lane, ok)
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_an_unknown_chat_may_not_move_the_bookmark_either(lw, tool, form):
+    name = form.format(tool)
+    for chat in (None, "", "relative/folder"):
+        a = lw.ask(name, {"given_to": "Andy"}, chat=chat)
+        assert _is_bookmark_block(a, "can't tell which lane", tool) and "mark set to false" in a["message"], (chat, a)
+        assert lw.ask(name, {"given_to": "Andy", "mark": False}, chat=chat) is None
+
+
+@pytest.mark.parametrize("form", TOOL_FORMS)
+@pytest.mark.parametrize("tool", BOOKMARK_TOOLS)
+def test_p6_the_record_lane_the_case_folder_and_no_lanes_are_unchanged(lw, tool, form):
+    name = form.format(tool)
+    for args in ({"given_to": "Andy"}, {"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": False}):
+        assert lw.ask(name, args, chat=lane_dir(lw, RECORD_LANE)) is None
+        assert lw.ask(name, args, chat=lw.case) is None
+        assert lw.ask(name, args, chat=lw.tmp) is None
+        assert lw.ask(name, args, chat=lane_dir(lw, "Strategy"), settings=lw.off) is None
+        assert lw.ask(name, args, chat=None, settings=lw.off) is None
+
+
+def test_p6_other_reads_in_a_lane_are_still_free(lw):
+    for tool in ("open_statement", "check", "fronts_now", "list_proposals", "waiting_on_you"):
+        assert lw.ask("mcp_arepo_" + tool, {}, chat=lane_dir(lw, "Strategy")) is None, tool
+
+
+def test_p6_the_bookmark_tools_are_the_only_ones_with_a_mark(lw):
+    """Every plug tool that takes a `mark` argument is in the bookmark list, so a new one can't slip past."""
+    tree = ast.parse((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8"))
+    with_mark = sorted(n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                       and any(d for d in n.decorator_list if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "tool")
+                       and any(a.arg == "mark" for a in n.args.args))
+    assert with_mark == sorted(core.PLUG_BOOKMARK)
+
+
+def test_p6_the_command_line_progress_verb(lw):
+    for lane in NON_RECORD_LANES:
+        chat = lane_dir(lw, lane)
+        for cmd in ("arepo progress --who Andy", "arepo progress", "arepo progress --who Andy --json",
+                    "arepo --db x.db progress --who Andy", "python3 -m arepo progress --who Andy", "uv run arepo progress --who Andy",
+                    "bash -c 'arepo progress --who Andy'", "arepo progress --who Andy --no-m", "arepo progress --who Andy --mark",
+                    "arepo progress --who Andy --no-mark-not", "arepo progress --who Andy --clock-days 5 --memories",
+                    "cd /tmp && arepo progress --who Andy; echo --no-mark", "echo --no-mark; arepo progress --who Andy",
+                    "arepo progress --who Andy -- --no-mark", "nohup arepo progress --who Andy"):
+            a = lw.ask(*term(cmd), chat=chat)
+            assert _is_bookmark_block(a, f"this is the {lane} lane", "--no-mark"), (cmd, a)
+        for cmd in ("arepo progress --who Andy --no-mark", "arepo progress --no-mark --who Andy --json",
+                    "bash -c 'arepo progress --who Andy --no-mark'",
+                    "uv run arepo progress --who Andy --no-mark"):
+            a = lw.ask(*term(cmd), chat=chat)
+            assert a is None or a["action"] != "block", (cmd, a)
+    a = lw.ask(*term("arepo progress --who Andy"), chat=None)
+    assert _is_bookmark_block(a, "can't tell which lane", "--no-mark")
+    assert lw.ask(*term("arepo progress --who Andy --no-mark"), chat=None) is None
+
+
+def test_p6_the_command_line_progress_is_unchanged_elsewhere(lw):
+    for chat, settings in ((lane_dir(lw, RECORD_LANE), None), (lw.case, None), (lane_dir(lw, "Strategy"), lw.off), (None, lw.off)):
+        for cmd in ("arepo progress --who Andy", "arepo progress --who Andy --no-mark"):
+            a = lw.ask(*term(cmd), chat=chat, settings=settings)
+            assert a is None or a["action"] != "block", (chat, cmd, a)
+
+
+def test_p6_progress_is_the_only_command_line_verb_that_moves_the_bookmark():
+    """The command line has one verb that moves the bookmark: progress, which has --no-mark. No other verb calls progress()."""
+    src = (ROOT / "arepo" / "cli.py").read_text(encoding="utf-8")
+    assert src.count("progress(con") == 1 and "mark=not a.no_mark" in src
+    assert core.CLI_BOOKMARK == frozenset({"progress"})

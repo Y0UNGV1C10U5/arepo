@@ -103,6 +103,10 @@ CLI_WORKBENCH = frozenset({
 })
 # Reads, and the progress bookmark; `plug` only starts the server, whose tools are judged one by one.
 CLI_READS = AREPO_READS | frozenset({"progress", "match-inbox-mail", "plug"})
+# The "since last time" bookmark is ONE bookmark for the whole case. These move it unless called with mark false (the command line's
+# progress: with --no-mark), so a lane that doesn't change the record may call them only that way.
+PLUG_BOOKMARK = frozenset({"session_start", "progress"})
+CLI_BOOKMARK = frozenset({"progress"})
 # Plug tools that change the record (intake of a document, page by page; a channel read; the person's reading of a mark).
 PLUG_RECORD = frozenset({
     "add_arrival", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark", "compare_marks",
@@ -195,6 +199,16 @@ class Lane:
 
     def refuses_record(self) -> str:
         return self._who() + "." + self._hand()
+
+    def refuses_bookmark(self, how: str) -> str:
+        """The refusal for moving the shared 'since last time' bookmark; how: what to call again, and how."""
+        if self.kind == "unknown":
+            who = "the guard can't tell which lane this is"
+        elif self.name:
+            who = f"this is the {self.name} lane"
+        else:
+            who = "this chat is in the lanes folder but not in a lane"
+        return f"{who}. Only {self.record_lane} moves the 'since last time' bookmark. {how}"
 
     def refuses_proposal(self) -> str:
         if self.kind == "unknown":
@@ -638,6 +652,8 @@ def _dup_redirects(words: list[str]) -> list[str]:
 # without this a chat could write one there and every later chat opening there would obey it. Compared case-insensitively.
 INSTR_NAMES = frozenset({".hermes.md", "hermes.md", "agents.override.md", "agents.md", "claude.md", ".cursorrules"})
 INSTR_FOLDER = ".cursor"
+# Folders Hermes can load project skills from when told to (.hermes/skills, .agents/skills): never made, or written in, inside a case folder.
+SKILL_FOLDERS = frozenset({".hermes", ".agents"})
 _LANES_FOLDER = ("the Lanes folder holds only the lanes' instructions, written by Andy's go-live. Save your work in the case "
                  "folder's Outputs with its full path.")
 
@@ -645,6 +661,20 @@ _LANES_FOLDER = ("the Lanes folder holds only the lanes' instructions, written b
 def _instr_text(name: str) -> str:
     return (f"{name} is an instructions file. In the case folder these are written only by Andy's go-live, never from a chat, "
             "because every chat that opens there would obey it. Save your text as a new file in the case folder's Outputs instead.")
+
+
+def _skill_text(name: str) -> str:
+    return (f"{name} is a folder Hermes can read instructions or skills from. In the case folder it is never made from a chat.")
+
+
+def _folder_hit(low: list[str]) -> str | None:
+    """The refusal if any word of this (lower-cased) path inside a case folder is a folder Hermes reads instructions or skills from."""
+    for x in low:
+        if x == INSTR_FOLDER:
+            return _instr_text(INSTR_FOLDER)
+        if x in SKILL_FOLDERS:
+            return _skill_text(x)
+    return None
 
 
 def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: str = "", name_known: bool = True,\
@@ -663,8 +693,8 @@ def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: s
             # The folder it runs in isn't known and may be a case folder: a relative instructions-file name is refused (not sure is
             # a refusal, as in R98).
             parts = [x.lower() for x in p.split("/") if x not in ("", ".")]
-            if instructions and parts and ((name_known and parts[-1] in INSTR_NAMES) or INSTR_FOLDER in parts):
-                return _instr_text(INSTR_FOLDER if INSTR_FOLDER in parts else os.path.basename(p.rstrip("/")))
+            if instructions and parts and ((name_known and parts[-1] in INSTR_NAMES) or _folder_hit(parts)):
+                return _folder_hit(parts) or _instr_text(os.path.basename(p.rstrip("/")))
             return None
     if any(c in p for c in "*?["):
         import glob
@@ -687,8 +717,8 @@ def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: s
                     continue
                 parts = [x for x in os.path.relpath(spot, root).split(os.sep) if x not in ("", ".")]
                 low = [x.lower() for x in parts]
-                if INSTR_FOLDER in low:
-                    return _instr_text(INSTR_FOLDER)
+                if _folder_hit(low):
+                    return _folder_hit(low)
                 if name_known and low and low[-1] in INSTR_NAMES:
                     return _instr_text(parts[-1])
     if s.lanes:
@@ -1038,7 +1068,7 @@ class Shell:
         if sub == "take-out" and any(w == "--erase" or w.startswith("--erase=") for w in rest):
             sub = "take-out --erase"                # R101 erase: its own card, for good
         if self.s.lane.locked:                      # a lane that doesn't change the record: the verb's class decides first
-            self.blocks[:0] = _lane_verb(self.s.lane, None if sub is None and not wrap["xargs"] else sub, unknown)
+            self.blocks[:0] = _lane_verb(self.s.lane, None if sub is None and not wrap["xargs"] else sub, unknown, rest)
         if unknown:
             other = self._other_record(rest)
             if other:
@@ -2170,8 +2200,17 @@ def _plug_tool_name(tool: str) -> str | None:
     return None
 
 
-def _lane_tool(lane: Lane, name: str) -> list[str]:
+def _mark_false(value) -> bool:
+    """Is a tool's mark argument really false? Only the JSON false or the text 'false'; anything else, or nothing, is not."""
+    return value is False or (isinstance(value, str) and value.strip().lower() == "false")
+
+
+def _lane_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
     """The refusal (as a list of one) for a plug tool called from a lane that doesn't change the record; [] if it may go ahead."""
+    if name in PLUG_BOOKMARK:
+        if _mark_false((args or {}).get("mark")):
+            return []
+        return [lane.refuses_bookmark(f"Call {name} again with mark set to false.")]
     if name in PLUG_READS or name in PLUG_WORKBENCH:
         return []
     if name in PLUG_PROPOSE:
@@ -2179,10 +2218,17 @@ def _lane_tool(lane: Lane, name: str) -> list[str]:
     return [lane.refuses_record()]            # a record tool, or one in no class: never let it by unclassed
 
 
-def _lane_verb(lane: Lane, sub: str | None, unknown: bool) -> list[str]:
-    """The same for an Arepo command-line verb. sub is None with no verb at all (arepo --help)."""
+def _lane_verb(lane: Lane, sub: str | None, unknown: bool, rest: list[str] | None = None) -> list[str]:
+    """The same for an Arepo command-line verb. sub is None with no verb at all (arepo --help). rest: the command's words."""
     if unknown:
         return [lane.refuses_record()]        # the verb is worked out as it runs: it may be a record verb
+    if sub in CLI_BOOKMARK:
+        words = rest or []
+        if "--" in words:
+            words = words[:words.index("--")]
+        if "--no-mark" in words:               # spelled out in full: an abbreviation (--no-m) is not trusted
+            return []
+        return [lane.refuses_bookmark(f"Call arepo {sub} again with --no-mark.")]
     if sub is None or sub in CLI_READS or sub in CLI_WORKBENCH or sub == "taken-out --show":
         return []
     return [lane.refuses_record()]            # a record verb, or one in no class
@@ -2301,7 +2347,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         low = tool.lower()
         plug_tool = _plug_tool_name(tool)
         if s.lane.locked and plug_tool is not None:
-            blocks += _lane_tool(s.lane, plug_tool)
+            blocks += _lane_tool(s.lane, plug_tool, args)
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
