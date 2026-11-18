@@ -904,3 +904,5 @@ in the main profile, under Claude's baton brief of that date)
 - Not built: scrubbing old backups (they still hold an erased thing); R124. No record with something erased has been through a format step: build that test before format 12.
 - A restart ends every wake timer of the build chat. Nothing wakes it afterwards but Andy typing; a cron job can't deliver into a WebUI chat.
 
+
+- 18 November 2026, 6:42 pm: go-live v11 DONE (setup log 461). Live: Arepo ccd3e81 = R125 (erase's leftover check past 900 numbers) and R124 (a busy record says busy; the no-AI jobs end with one line). No record or rules change. The backup scrub is held (branches scrub-backups 0ca61aa and scrub-older 8f1ba28, neither merged). R126 (an Inbox-arrival test fails now and then) is open.
