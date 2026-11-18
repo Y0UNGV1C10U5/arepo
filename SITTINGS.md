@@ -897,3 +897,10 @@ in the main profile, under Claude's baton brief of that date)
 - Erase: branch erase-on-main (6312e1a, format 11), a helper's hostile test and five fixes; not yet read by Hermes or Claude, not merged.
 - A Hermes restart ends the idle waker with the chat. Start it again after every restart.
 
+### Sitting 21, last part: go-live v10, erase for good (18 November 2026, 1:16 pm to 5:06 pm)
+- Live since 2:58 pm: 546f765, record format 11, SOUL v1.21. `arepo take-out ID --erase` on a thing already out of view; `arepo finish-take-out` after a stopped one.
+- The switch for a format step is now a pattern: a per-format stage 1 (`Outputs/2026-11-18_s11-migrate_v1.sh`), the unchanged go-live script with RECORD_FORMAT set, a wrapper, CHECK_ONLY first. Tests in `Temp/2026-11-18_switch-11-test/`.
+- After a switch: re-point the loader and tray script (now `load-emails_v5.sh`, `tray-inbox_v4.sh`). See `Outputs/2026-11-18_after-the-switch-11_v1.md`.
+- Not built: scrubbing old backups (they still hold an erased thing); R124. No record with something erased has been through a format step: build that test before format 12.
+- A restart ends every wake timer of the build chat. Nothing wakes it afterwards but Andy typing; a cron job can't deliver into a WebUI chat.
+
