@@ -9,6 +9,7 @@ import sqlite3
 from importlib import resources
 
 SCHEMA_VERSION = "11"
+PROOF_WAIT = 5      # seconds a proof waits for the live record when another program is using it
 MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9", "10")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
@@ -302,6 +303,17 @@ def backup(src: str, dst: str) -> str:
     return f"Backed up {src} to {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)."
 
 
+BUSY_PROOF = "not proved this time: the record is busy (another program is using it); try again in a moment"
+
+
+def _busy(out: dict) -> bool:
+    """The live record was busy while a backup was being proved: say so plainly (it is not proved, and not found wrong). Returns True."""
+    out["busy"] = True
+    if BUSY_PROOF not in out["problems"]:
+        out["problems"].append(BUSY_PROOF)
+    return True
+
+
 def verify_backup(live: str, backup_path: str) -> dict:
     """Prove a backup, without changing anything: its bytes match the fingerprint written beside it when it was made
     (NAME.sha256, if there is one); it opens whole (SQLite's own integrity check); the record check finds nothing to fix
@@ -359,21 +371,32 @@ def verify_backup(live: str, backup_path: str) -> dict:
         else:
             out["notes"].append(f"made by schema {version}: checked whole and by its log; the record check is for schema {SCHEMA_VERSION}")
         scrubbed = False
-        if os.path.isfile(live):         # a scrubbed backup: its own chain and check above, and the live log's `scrub` line on top (arepo.scrub)
-            from . import scrub
-            probs, notes, scrubbed = scrub.proof(con, live, backup_path, out["sha256"])
-            out["problems"] += probs
-            out["notes"] += notes
+        try:
+            if os.path.isfile(live):     # a scrubbed backup: its own chain and check above, and the live log's `scrub` line on top (arepo.scrub)
+                from . import scrub
+                probs, notes, scrubbed = scrub.proof(con, live, backup_path, out["sha256"])
+                out["problems"] += probs
+                out["notes"] += notes
+        except sqlite3.OperationalError as e:
+            if not is_busy(e):
+                raise
+            scrubbed = _busy(out)
     finally:
         con.close()
     if scrubbed:
         pass
     elif last is not None and os.path.isfile(live):
-        lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
         try:
-            row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
-        finally:
-            lv.close()
+            lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True, timeout=PROOF_WAIT)
+            try:
+                row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
+            finally:
+                lv.close()
+        except sqlite3.OperationalError as e:
+            if not is_busy(e):
+                raise
+            _busy(out)
+            return out
         out["in_live_log"] = bool(row and row[0] == last["hash"])
         if not out["in_live_log"]:
             out["problems"].append(f"its last log entry ({last['seq']}) isn't in the live record's log with the same fingerprint: "

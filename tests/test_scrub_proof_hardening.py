@@ -107,10 +107,10 @@ def test_a_correct_scrub_blanks_exactly_the_live_erase_lines_and_proves(case):
     p = _path(case)
     live = sqlite3.connect(case.db)
     line = json.loads(scrub_lines(case.db)[0][1])
+    kept = line["backups"][case.names[0]]["kept_through"]
     want = set()
     for seq in line["take_out_seqs"]:
-        want |= {int(k) for k in json.loads(live.execute("SELECT detail_json FROM audit WHERE seq = ?", (seq,)).fetchone()[0])["blanked"]}
-    kept = line["backups"][case.names[0]]["kept_through"]
+        want |= {int(k) for k in json.loads(live.execute("SELECT detail_json FROM audit WHERE seq = ?", (seq,)).fetchone()[0])["blanked"] if int(k) <= kept}
     live.close()
     c = sqlite3.connect(":memory:")
     c.deserialize(raw(p))

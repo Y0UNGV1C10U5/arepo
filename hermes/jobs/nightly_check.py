@@ -88,10 +88,14 @@ def backup(db_path: str, state_file: Path, now: dt.datetime | None = None) -> li
         f.write(f"{_sha256(out)}  {out.name}\n")
     from arepo.db import verify_backup
     proof = verify_backup(db_path, str(out))
-    if proof["problems"]:
+    busy = bool(proof.get("busy"))
+    if proof["problems"] and not busy:
         return [f"BACKUP: {out.name} was made but doesn't prove out: " + "; ".join(proof["problems"]) + "."]
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps({"audit": audit, "db": db_path, "file": str(out), "at": now.isoformat()}), encoding="utf-8")
+    if busy:         # the copy is whole (checked above) and kept; only its proof against the live record has to wait
+        return [f"BACKUP: {out.name} was made, but is not proved this time: the record is busy (another program is using it). "
+                f"Run `arepo verify-backup` on it in a moment."]
     return []
 
 

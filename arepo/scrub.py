@@ -154,8 +154,8 @@ def _open_mem(data: bytes) -> sqlite3.Connection:
     return c
 
 
-def _ro(path: str) -> sqlite3.Connection:
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+def _ro(path: str, wait: float = 5) -> sqlite3.Connection:
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=wait)
     c.row_factory = sqlite3.Row
     return c
 
@@ -216,45 +216,65 @@ def _own_lines_ok(con: sqlite3.Connection, kept_through: int, added: int) -> lis
     return [] if n == added else [f"it has {n} log lines after line {kept_through}, but the scrub recorded {added}"]
 
 
+def blanked_problems(copy: sqlite3.Connection, live: sqlite3.Connection, kept: int, take_out_seqs) -> list:
+    """The log lines blanked in a scrubbed copy, up to line `kept`, must be exactly the lines the LIVE record's own take-out line(s) for
+    these things blanked (those at or before `kept`), plus the ones the copy's own earlier erase lines say they blanked already. A line
+    blanked for any other reason, or one that should be and isn't, is wrong."""
+    from .db import placeholder_of
+    actual = {r[0] for r in copy.execute("SELECT seq, detail_json FROM audit WHERE seq <= ?", (kept,)) if placeholder_of(r[1]) is not None}
+
+    def blanked_by(detail: str) -> set:
+        try:
+            d = json.loads(detail)
+        except ValueError:
+            return set()
+        return {int(k) for k in (d.get("blanked") or {}) if str(k).isdigit() and int(k) <= kept} if d.get("change") == "erased" else set()
+    want = set()
+    for (detail,) in copy.execute("SELECT detail_json FROM audit WHERE seq <= ? AND action = 'take-out' AND detail_json LIKE '%\"erased\"%'", (kept,)):
+        want |= blanked_by(detail)
+    for seq in take_out_seqs:
+        row = live.execute("SELECT detail_json FROM audit WHERE seq = ? AND action = 'take-out'", (seq,)).fetchone()
+        want |= blanked_by(row[0]) if row else set()
+    out = []
+    if actual - want:
+        out.append(f"{len(actual - want)} log line(s) up to line {kept} are blanked in it that neither its own earlier erase lines nor the live record's own take-out line account for")
+    if want - actual:
+        out.append(f"{len(want - actual)} log line(s) up to line {kept} that the live record's own take-out line blanked are not blanked in it")
+    return out
+
+
 def proof(con: sqlite3.Connection, live_path: str, backup_path: str, sha: str):
-    """For verify_backup: (problems, notes, handled). `handled` is False when this file isn't a scrubbed one at all (no
-    NAME.scrubbed.json and no `scrub` line in the live log for this file's present fingerprint)."""
+    """For verify_backup: (problems, notes, handled). `handled` is False when this file isn't a scrubbed one: no `scrub` line in the live
+    log names this file's own bytes (their fingerprint, worked out by the caller from the file itself). NAME.scrubbed.json is only a
+    convenience copy and never decides anything: missing, forged or stale, it changes nothing, either way. A busy live record raises
+    sqlite3.OperationalError (the caller says 'not proved this time')."""
     name = os.path.basename(backup_path)
-    meta_path = backup_path + SCRUBBED
-    has_meta = os.path.isfile(meta_path)
+    has_meta = os.path.isfile(backup_path + SCRUBBED)
     if not os.path.isfile(live_path):
-        return ([], ["it was scrubbed, so its own log ends in its own take-out line; the live record isn't there to prove it against"], True) if has_meta \
-            else ([], [], False)
+        return [], [], False
     try:
-        live = _ro(live_path)
+        live = _ro(live_path, _db.PROOF_WAIT)
     except sqlite3.Error:
         return [], [], False
     try:
         try:
             chain = _chain(live, name)
+        except sqlite3.OperationalError as x:
+            if is_busy(x):
+                raise
+            return [], [], False
         except sqlite3.Error:
             return [], [], False
-        if not has_meta and not (chain and chain[-1].get("new_sha256") == sha):
-            return [], [], False
+        mine = [i for i, c in enumerate(chain) if c.get("new_sha256") == sha]
+        if not mine:
+            return [], ([f"a stray {name}{SCRUBBED} is beside it, but no `scrub` line in the live record's log names this file's own fingerprint: "
+                         "it is proved as an ordinary backup (the next scrub run clears the stray file)"] if has_meta else []), False
+        chain = chain[:mine[-1] + 1]
         p = []
-        try:
-            j = json.load(open(meta_path, encoding="utf-8")) if has_meta else None
-        except (OSError, ValueError):
-            j = None
-        if j is None or not isinstance(j, dict):
-            p.append("it was scrubbed but its NAME.scrubbed.json is missing or can't be read")
-        if not chain:
-            p.append("it says it was scrubbed, but the live record's log has no `scrub` line for it")
-            return p, [], True
         for a, b in zip(chain, chain[1:]):
             if b.get("old_sha256") != a.get("new_sha256"):
                 p.append("the live log's scrub lines for it don't follow one another")
         first, last = chain[0], chain[-1]
-        if last.get("new_sha256") != sha:
-            p.append("it isn't the copy the live log recorded as the scrubbed one (its fingerprint isn't the one in the `scrub` line)")
-        if j is not None and (j.get("new_sha256") != sha or j.get("old_sha256") != last.get("old_sha256")
-                              or j.get("kept_through") != first.get("kept_through") or j.get("kept_hash") != first.get("kept_hash")):
-            p.append("its NAME.scrubbed.json doesn't match the file and the live log's `scrub` line")
         kept = first.get("kept_through")
         if not isinstance(kept, int):
             p.append("the `scrub` line doesn't say which log line was kept")
@@ -268,8 +288,9 @@ def proof(con: sqlite3.Connection, live_path: str, backup_path: str, sha: str):
             p.append(f"its line {kept} isn't the live record's line {kept} (the same fingerprint): it isn't a copy of this record as it was")
         p += _own_lines_ok(con, kept, last.get("added_total"))
         p += row_problems(con, kept, first.get("before") or {}, first.get("migrated"))
+        p += blanked_problems(con, live, kept, sorted({s for c in chain for s in (c.get("take_out_seqs") or [])}))
         notes = [f"scrubbed: its own log ends in its own take-out line; line {kept} is the live record's line {kept}, and the live log's `scrub` line "
-                 f"(line {last['seq']}) names this file"]
+                 f"(line {last['seq']}) names this file by its own fingerprint"]
         return p, notes, True
     finally:
         live.close()
@@ -336,20 +357,16 @@ def _inspect(live, live_path, path, ids, kind, e) -> None:
                 _db.migrate_open(view, "(a copy of the backup, in memory)", "arepo")
             except Exception as x:
                 raise _Left(f"it is at an earlier format (schema {version}) and can't be brought up to the current one ({x}): left alone and still holds the thing") from None
-        meta = os.path.isfile(path + SCRUBBED)
-        if meta and e["earlier"]:
-            raise _Left("it is at an earlier format but has a NAME.scrubbed.json beside it, which a scrub never leaves on an earlier format: left alone")
-        e["chain"] = _chain(live, name) if meta else []
-        if meta:
-            from .db import verify_backup
-            pr = verify_backup(live_path, path)
-            if pr["problems"]:
-                raise _Left("it was scrubbed before and doesn't prove now (" + "; ".join(pr["problems"]) + "): left alone")
-        else:
-            last = mem.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
-            lrow = live.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone() if last else None
-            if last is None or not lrow or lrow[0] != last["hash"]:
-                raise _Left("it isn't a copy of this record (its last log entry isn't in the live record's log with the same fingerprint): left alone")
+        chain = _chain(live, name)             # tied to the live `scrub` line by this file's OWN fingerprint, never by NAME.scrubbed.json
+        mine = [i for i, c in enumerate(chain) if c.get("new_sha256") == e["sha256"]]
+        e["chain"] = chain[:mine[-1] + 1] if mine else []
+        from .db import verify_backup
+        pr = verify_backup(live_path, path)    # it must PROVE, not only match its fingerprint file
+        if pr["problems"]:
+            raise _Left(("it was scrubbed before and doesn't prove now (" if e["chain"] else "it doesn't prove (") + "; ".join(pr["problems"]) + "): left alone")
+        last = mem.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+        if last is None:
+            raise _Left("its log is empty, so it can't be shown to be a copy of this record: left alone")
         held = [i for i in ids if hidden.kind_of(view, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
         e["hold"] = held
         if not held:
@@ -432,7 +449,7 @@ def _record(live, live_path, given: str, ids: list, bring_up=False) -> dict:
 def _fresh(live: sqlite3.Connection, live_path: str, folder: str, need_seq: int):
     """The newest unscrubbed backup that was made after the erase and proves now, or None."""
     from .db import verify_backup
-    files = [os.path.join(folder, n) for n in _names(folder) if n.endswith(".gz") and not os.path.exists(os.path.join(folder, n + SCRUBBED))]
+    files = [os.path.join(folder, n) for n in _names(folder) if n.endswith(".gz") and not _chain(live, n)]       # never named by a `scrub` line: the json beside a file decides nothing
     for p in sorted(files, key=lambda x: (os.path.getmtime(x), x), reverse=True):
         try:
             mem = _open_mem(_read_gz_or_plain(p))
@@ -565,6 +582,7 @@ def _scrub(con, ids, who, why, preview_sha256, backups, records, bring_up=False)
     finished = _finish_pending(con, folder)
     _clear_stale(folder, [e["name"] for e, _ in _pending(con, folder)])
     sel = _selection(con, live_path, folder, ids, backups, records, bring_up)
+    _clear_stray(con, sel)
     lines = _erased(con, ids)
     targets = [e for e in sel if e["state"] == "holds it"]
     built, temps = [], []
@@ -696,7 +714,8 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     finally:
         wc.close()
     _phase("vacuumed", work=work)
-    problems = _check_copy(work, kept, before, migrated, {"base": base_bytes, "exp": exp})
+    seqs = sorted(set(_erased(live, ids).values()) | {s_ for c_ in e["chain"] for s_ in (c_.get("take_out_seqs") or [])})
+    problems = _check_copy(work, kept, before, migrated, {"base": base_bytes, "exp": exp}, live, seqs)
     if problems:
         raise _Left("not scrubbed: the rows don't add up after the change (" + "; ".join(problems) + "): left exactly as it is")
     wc = connect(work)
@@ -796,7 +815,7 @@ def _clean_problems(work: str) -> list:
         c.close()
 
 
-def _check_copy(work: str, kept: int, before: dict, migrated=None, gate=None) -> list:
+def _check_copy(work: str, kept: int, before: dict, migrated=None, gate=None, live=None, take_out_seqs=()) -> list:
     """The scrub's own look at its work file before anything is replaced: whole, its chain proves, the record check is clean, and no
     row went that its own erase line doesn't account for."""
     c = _ro(work)
@@ -808,6 +827,8 @@ def _check_copy(work: str, kept: int, before: dict, migrated=None, gate=None) ->
                 out += _gate_problems(c, base, gate["exp"])
             finally:
                 base.close()
+        if live is not None:
+            out += blanked_problems(c, live, kept, take_out_seqs)
         return out
     finally:
         c.close()
@@ -870,6 +891,15 @@ def _finish_pending(con, folder: str) -> list:
         _finish_one(e["name"], e["path"], {k: v for k, v in e.items() if k not in ("path", "name")}, line)
         done.append(e["name"])
     return done
+
+
+def _clear_stray(live: sqlite3.Connection, sel: list) -> None:
+    """A NAME.scrubbed.json beside a backup that no `scrub` line in the live log has ever named is a stray (a stopped scrub, a copy, a
+    mistake): it proves nothing and the file is proved as an ordinary backup, so the scrub run clears it."""
+    for e in sel:
+        j = e["path"] + SCRUBBED
+        if os.path.isfile(j) and not _chain(live, e["name"]):
+            _remove(j)
 
 
 def _clear_stale(folder: str, keep_names: list) -> None:

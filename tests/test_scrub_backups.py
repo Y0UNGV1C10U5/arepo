@@ -210,8 +210,13 @@ def test_odd_backups_are_named_plainly_and_never_rewritten(w, tmp_path):
 def test_a_forged_scrubbed_json_with_no_log_line_does_not_make_a_tampered_backup_prove(w):
     p = os.path.join(w.folder, w.b1)
     assert verify_backup(w.db, p)["problems"] == []
-    with open(p, "ab") as f:                       # changed some other way
-        f.write(b"\0")
+    tmp = p + ".open.db"                           # changed some other way: its own last log line is made to say something else
+    open(tmp, "wb").write(raw(p))
+    c = connect(tmp)
+    force(c, "UPDATE audit SET hash = ? WHERE seq = (SELECT max(seq) FROM audit)", ("f" * 64,))
+    c.close()
+    open(p, "wb").write(gzip.compress(open(tmp, "rb").read()))
+    os.remove(tmp)
     open(p + ".sha256", "w").write(f"{sha(p)}  {w.b1}\n")          # even with a fingerprint file made to match
     forged = {"old_sha256": "a" * 64, "new_sha256": sha(p), "take_out_seq": 1, "when": "2026-11-18T00:00:00+00:00", "who": "Andy",
               "kept_through": 1, "kept_hash": "b" * 64, "added_lines": 2, "before": {}}
@@ -229,15 +234,16 @@ def test_a_scrubbed_backup_changed_afterwards_does_not_prove(w):
     assert verify_backup(w.db, p)["problems"]
 
 
-def test_a_scrubbed_backup_whose_json_is_gone_or_wrong_does_not_prove(w):
+def test_a_scrubbed_backup_whose_json_is_gone_or_wrong_still_proves_because_the_json_is_only_a_convenience_copy(w):
+    """(Changed with the reviewer's P1b: the file is tied to the live `scrub` line by its OWN fingerprint, never by what the json says.)"""
     do_scrub(w)
     p = os.path.join(w.folder, w.b1)
     j = json.load(open(p + ".scrubbed.json"))
     os.remove(p + ".scrubbed.json")
-    assert verify_backup(w.db, p)["problems"]          # a scrubbed file with no json
+    assert verify_backup(w.db, p)["problems"] == []    # a scrubbed file with no json
     j["new_sha256"] = "c" * 64
     json.dump(j, open(p + ".scrubbed.json", "w"))
-    assert verify_backup(w.db, p)["problems"]          # a json that does not match the file or the log
+    assert verify_backup(w.db, p)["problems"] == []    # a json that does not match the file or the log
 
 
 def _drop_a_row_in_the_work_copy(other):
