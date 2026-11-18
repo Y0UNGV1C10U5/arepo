@@ -652,6 +652,8 @@ def _dup_redirects(words: list[str]) -> list[str]:
 # without this a chat could write one there and every later chat opening there would obey it. Compared case-insensitively.
 INSTR_NAMES = frozenset({".hermes.md", "hermes.md", "agents.override.md", "agents.md", "claude.md", ".cursorrules"})
 INSTR_FOLDER = ".cursor"
+# Folders Hermes can load project skills from when told to (.hermes/skills, .agents/skills): never made, or written in, inside a case folder.
+SKILL_FOLDERS = frozenset({".hermes", ".agents"})
 _LANES_FOLDER = ("the Lanes folder holds only the lanes' instructions, written by Andy's go-live. Save your work in the case "
                  "folder's Outputs with its full path.")
 
@@ -659,6 +661,20 @@ _LANES_FOLDER = ("the Lanes folder holds only the lanes' instructions, written b
 def _instr_text(name: str) -> str:
     return (f"{name} is an instructions file. In the case folder these are written only by Andy's go-live, never from a chat, "
             "because every chat that opens there would obey it. Save your text as a new file in the case folder's Outputs instead.")
+
+
+def _skill_text(name: str) -> str:
+    return (f"{name} is a folder Hermes can read instructions or skills from. In the case folder it is never made from a chat.")
+
+
+def _folder_hit(low: list[str]) -> str | None:
+    """The refusal if any word of this (lower-cased) path inside a case folder is a folder Hermes reads instructions or skills from."""
+    for x in low:
+        if x == INSTR_FOLDER:
+            return _instr_text(INSTR_FOLDER)
+        if x in SKILL_FOLDERS:
+            return _skill_text(x)
+    return None
 
 
 def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: str = "", name_known: bool = True,\
@@ -677,8 +693,8 @@ def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: s
             # The folder it runs in isn't known and may be a case folder: a relative instructions-file name is refused (not sure is
             # a refusal, as in R98).
             parts = [x.lower() for x in p.split("/") if x not in ("", ".")]
-            if instructions and parts and ((name_known and parts[-1] in INSTR_NAMES) or INSTR_FOLDER in parts):
-                return _instr_text(INSTR_FOLDER if INSTR_FOLDER in parts else os.path.basename(p.rstrip("/")))
+            if instructions and parts and ((name_known and parts[-1] in INSTR_NAMES) or _folder_hit(parts)):
+                return _folder_hit(parts) or _instr_text(os.path.basename(p.rstrip("/")))
             return None
     if any(c in p for c in "*?["):
         import glob
@@ -701,8 +717,8 @@ def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: s
                     continue
                 parts = [x for x in os.path.relpath(spot, root).split(os.sep) if x not in ("", ".")]
                 low = [x.lower() for x in parts]
-                if INSTR_FOLDER in low:
-                    return _instr_text(INSTR_FOLDER)
+                if _folder_hit(low):
+                    return _folder_hit(low)
                 if name_known and low and low[-1] in INSTR_NAMES:
                     return _instr_text(parts[-1])
     if s.lanes:

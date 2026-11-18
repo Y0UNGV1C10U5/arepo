@@ -520,7 +520,8 @@ def test_p_folders_in_a_lane_folder(lw):
     for lane in [RECORD_LANE] + NON_RECORD_LANES:
         for sp in (".hermes", ".Agents"):
             t = f"{lw.lanes / lane}/{sp}/skills"
-            for cmd in (f"mkdir -p {t}", f"echo x > {t}/a.md"):
+            q = shlex.quote
+            for cmd in (f"mkdir -p {q(t)}", f"echo x > {q(t + '/a.md')}"):
                 for cfg in (lw.off, lw.on):
                     a = lw.ask("terminal", {"command": cmd}, chat=lw.lanes / lane, settings=cfg)
                     assert a is not None and a["action"] == "block", (lane, cmd, a)
