@@ -598,7 +598,8 @@ def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
 def test_proposals_under_the_real_names_follow_may_propose(lw):
     s = lw.write("nopropose-real.json", may_propose=False)
     for t in sorted(core.PLUG_PROPOSE):
-        assert is_lane_block(lw.ask(REAL_PREFIX + t, {}, chat=lane_dir(lw, "Strategy"), settings=s), "Strategy"), t
+        a = lw.ask(REAL_PREFIX + t, {}, chat=lane_dir(lw, "Strategy"), settings=s)
+        assert a["action"] == "block" and "this is the Strategy lane" in a["message"] and "propos" in a["message"], t
         assert lw.ask(REAL_PREFIX + t, {}, chat=lane_dir(lw, RECORD_LANE), settings=s) is None, t
 
 
