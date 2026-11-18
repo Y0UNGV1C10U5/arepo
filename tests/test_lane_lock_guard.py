@@ -1,0 +1,537 @@
+"""The lane lock in the record guard: only the Record and court lane changes the record.
+
+Every other lane (a chat whose folder is inside <case>/Lanes/<lane name>/) may read the record, write on the
+workbench and, if the settings allow it, make proposals; a record change is refused with a plain message that says
+what to do instead. A chat in the case folder itself, or anywhere outside the lanes folder, is as it always was.
+Made-up folders and names only.
+"""
+import ast
+import importlib.util
+import io
+import json
+import os
+import re
+import sys
+import types
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GUARD = ROOT / "hermes" / "record_guard.py"
+spec = importlib.util.spec_from_file_location("lane_lock_guard_under_test", GUARD)
+core = importlib.util.module_from_spec(spec)
+sys.modules["lane_lock_guard_under_test"] = core
+spec.loader.exec_module(core)
+
+NON_RECORD_LANES = ["Discovery", "Drafting and filing", "Strategy", "Settlement"]
+RECORD_LANE = "Record and court"
+
+# What the owner named, written out here on purpose, apart from the guard's own lists.
+OWNER_RECORD_VERBS = ["accept", "reject", "settle", "take-out", "bring-back", "scrub-backups", "finish-take-out",
+                      "intake-by-machine", "migrate", "import-legacy", "import-ocr", "receive", "finish-intake", "answer",
+                      "item-close", "confirm", "setting", "carry-signoffs", "draft-file", "file-away", "intake-done",
+                      "move-in", "mark-read", "mark-resolve"]
+OWNER_RECORD_TOOLS = ["add_arrival", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
+                      "extract_page", "page_done", "intake_done", "file_away", "record_channel_read"]
+OWNER_PROPOSALS = ["propose_fact", "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "propose_changes"]
+OWNER_WORKBENCH_VERBS = ["note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-add", "ruling-edit", "decision-edit",
+                         "draft-add", "draft-edit", "drafts-seed"]
+OWNER_WORKBENCH_TOOLS = ["add_note", "update_note", "merge_notes", "add_front", "update_front", "hang_on_front", "add_evidence",
+                         "update_evidence", "add_ruling", "add_rulings", "update_ruling", "add_decision", "update_decision",
+                         "add_dependency", "add_dependencies", "end_dependency", "add_draft", "update_draft"]
+
+
+def action(answer):
+    return answer["action"] if answer else "go"
+
+
+@pytest.fixture
+def lw(tmp_path, monkeypatch):
+    """A made-up home with a case folder, its lanes, a profile, and the guard's settings (with and without lanes)."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+    case = home / "CLL" / "Made Up Matter — 00XX000"
+    lanes = case / "Lanes"
+    for name in [RECORD_LANE] + NON_RECORD_LANES:
+        (lanes / name).mkdir(parents=True)
+    (case / "Outputs").mkdir()
+    (case / "Inbox").mkdir()
+    (case / "CASE.db").write_bytes(b"")
+    profile = home / ".hermes" / "profiles" / "case-profile"
+    (profile / "skills").mkdir(parents=True)
+    (profile / "config.yaml").write_text(
+        "model:\n  default: x\napprovals:\n  mode: smart\n"
+        f"mcp_servers:\n  arepo:\n    command: arepo\n    args: [plug, --db, {json.dumps(str(case / 'CASE.db'))}]\n", encoding="utf-8")
+    base = {"case_roots": [str(home / "CLL")], "profile_dir": str(profile), "state_dir": str(tmp_path / "state")}
+    lane_block = {"folder": str(lanes), "record_lane": RECORD_LANE, "may_propose": True, "unknown": "no record changes"}
+
+    def write(name, **lane_changes):
+        raw = dict(base)
+        if lane_changes is not None and lane_changes != {"off": True}:
+            raw["lanes"] = {**lane_block, **lane_changes}
+        path = tmp_path / name
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        return path
+
+    on = write("lanes.json")
+    off = write("nolanes.json", off=True)
+
+    def ask(tool, args, chat=None, settings=None, session="s1"):
+        payload = {"hook_event_name": "pre_tool_call", "tool_name": tool, "tool_input": args, "session_id": session,
+                   "cwd": str(home)}
+        if chat is not None:
+            payload["chat_folder"] = str(chat)
+        return core.respond(payload, settings or on)
+
+    return types.SimpleNamespace(home=home, case=case, lanes=lanes, profile=profile, on=on, off=off, write=write, ask=ask,
+                                 tmp=tmp_path)
+
+
+def lane_dir(lw, name):
+    return lw.lanes / name
+
+
+def term(cmd):
+    return "terminal", {"command": cmd}
+
+
+# ---------------------------------------------------------------- the classification is complete
+
+def _plug_tools(source):
+    out = []
+    for n in ast.walk(ast.parse(source)):
+        if isinstance(n, ast.FunctionDef) and any(isinstance(d, ast.Call) and getattr(d.func, "id", "") == "tool"
+                                                  for d in n.decorator_list):
+            out.append(n.name)
+    return out
+
+
+def _cli_verbs():
+    from arepo import cli
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            cli.main(["--help"])
+    except SystemExit:
+        pass
+    m = re.search(r"\{([^}]*)\}", buf.getvalue())
+    return m.group(1).split(",")
+
+
+def unclassed_tools(source):
+    known = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS
+    return [t for t in _plug_tools(source) if t not in known]
+
+
+def unclassed_verbs(verbs):
+    known = core.CLI_RECORD | core.CLI_WORKBENCH | core.CLI_READS
+    return [v for v in verbs if v not in known]
+
+
+def test_every_plug_tool_is_in_a_class():
+    tools = _plug_tools((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8"))
+    assert len(tools) > 60                                    # the scan really found the tools
+    assert unclassed_tools((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8")) == []
+
+
+def test_a_new_plug_tool_in_no_class_is_caught():
+    fake = (ROOT / "arepo" / "plug.py").read_text(encoding="utf-8") + (
+        "\n\n    @tool(description='made up')\n    def totally_new_made_up_tool() -> dict:\n        return {}\n")
+    assert unclassed_tools(fake) == ["totally_new_made_up_tool"]
+
+
+def test_every_arepo_verb_is_in_a_class():
+    verbs = _cli_verbs()
+    assert len(verbs) > 60
+    assert unclassed_verbs(verbs) == []
+    assert unclassed_verbs(verbs + ["brand-new-made-up-verb"]) == ["brand-new-made-up-verb"]
+
+
+def test_each_thing_is_in_exactly_one_class_and_nothing_stale():
+    tools = set(_plug_tools((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8")))
+    classes = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS]
+    assert sum(len(c) for c in classes) == len(set().union(*classes))        # no tool in two classes
+    assert set().union(*classes) == tools                                    # and none named that isn't there
+    verbs = set(_cli_verbs())
+    vclasses = [core.CLI_RECORD, core.CLI_WORKBENCH, core.CLI_READS]
+    assert sum(len(c) for c in vclasses) == len(set().union(*vclasses))
+    assert set().union(*vclasses) <= verbs
+    assert core.AREPO_READS <= core.CLI_READS                                # what the guard already calls a read stays one
+
+
+def test_the_owners_own_words_are_classed_as_he_said():
+    assert set(OWNER_RECORD_VERBS) <= core.CLI_RECORD
+    assert set(OWNER_RECORD_TOOLS) <= core.PLUG_RECORD
+    assert set(OWNER_PROPOSALS) == core.PLUG_PROPOSE
+    assert set(OWNER_WORKBENCH_VERBS) <= core.CLI_WORKBENCH
+    assert set(OWNER_WORKBENCH_TOOLS) <= core.PLUG_WORKBENCH
+    assert {"session_start", "progress", "list_notes", "open_fact", "search"} <= core.PLUG_READS
+    assert {"take-out-preview", "taken-out", "scrub-backups-preview"} <= core.CLI_READS
+
+
+# ---------------------------------------------------------------- no lanes block: exactly as today
+
+def test_without_a_lanes_block_nothing_changes(lw):
+    for chat in (None, "", lw.case, lane_dir(lw, "Strategy"), lane_dir(lw, RECORD_LANE), lw.tmp):
+        assert action(lw.ask(*term("arepo settle N1 --who Andy"), chat=chat, settings=lw.off)) == "approve"
+        assert action(lw.ask(*term("arepo file-away DOC1 --kind court --title x --who H"), chat=chat, settings=lw.off)) == "go"
+        assert action(lw.ask("mcp_arepo_file_away", {}, chat=chat, settings=lw.off)) == "go"
+        assert action(lw.ask("mcp_arepo_propose_fact", {}, chat=chat, settings=lw.off)) == "go"
+
+
+def test_a_lanes_block_is_ignored_when_it_is_absent_from_the_file_even_with_a_chat_folder(lw):
+    a = lw.ask(*term("arepo accept P1 --who Andy"), chat=lane_dir(lw, "Strategy"), settings=lw.off)
+    assert a["action"] == "approve"
+
+
+# ---------------------------------------------------------------- the lock, lane by lane, wrapper by wrapper
+
+def wrappers(verb):
+    """The same command reached bare and through the wrappers the guard follows."""
+    rest = "X1 --who Hillside"
+    return {
+        "bare": term(f"arepo {verb} {rest}"),
+        "bash -c": term(f"bash -c 'arepo {verb} {rest}'"),
+        "sh -c nested": term(f"sh -c \"bash -c 'arepo {verb} {rest}'\""),
+        "env": term(f"env FOO=1 arepo {verb} {rest}"),
+        "xargs": term(f"echo X1 | xargs arepo {verb} --who Hillside"),
+        "find -exec": term(f"find . -name x -exec arepo {verb} {{}} --who Hillside \\;"),
+        "sudo": term(f"sudo -n arepo {verb} {rest}"),
+        "python -m": term(f"python3 -m arepo {verb} {rest}"),
+        "subshell": term(f"( arepo {verb} {rest} )"),
+        "eval": term(f"eval 'arepo {verb} {rest}'"),
+        "execute_code list": ("execute_code", {"code": f"import subprocess\nsubprocess.run(['arepo', '{verb}', 'X1', '--who', 'Hillside'])"}),
+        "execute_code string": ("execute_code", {"code": f"import os\nos.system('arepo {verb} {rest}')"}),
+        "python -c": term(f"python3 -c \"import subprocess; subprocess.run(['arepo', '{verb}', 'X1'])\""),
+    }
+
+
+def is_lane_block(a, lane):
+    return (a is not None and a["action"] == "block"
+            and a["message"].startswith(f"Record guard: this is the {lane} lane, which doesn't change the record.")
+            and f"Hand it to the {RECORD_LANE} lane in one line: what it is and why." in a["message"])
+
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_every_record_verb_is_refused_in_every_other_lane_through_every_wrapper(lw, lane):
+    chat = lane_dir(lw, lane)
+    missed = []
+    for verb in sorted(core.CLI_RECORD):
+        for how, (tool, args) in wrappers(verb).items():
+            if not is_lane_block(lw.ask(tool, args, chat=chat), lane):
+                missed.append((verb, how))
+    assert missed == []
+
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_every_record_tool_is_refused_in_every_other_lane(lw, lane):
+    chat = lane_dir(lw, lane)
+    for t in sorted(core.PLUG_RECORD):
+        assert is_lane_block(lw.ask(f"mcp_arepo_{t}", {"doc_id": "DOC1"}, chat=chat), lane), t
+
+
+def test_erase_and_the_other_hard_ones_are_refused_with_their_flags(lw):
+    chat = lane_dir(lw, "Strategy")
+    for cmd in ("arepo take-out N1 --erase --who Andy --why x", "arepo scrub-backups --who Andy --why x",
+                "arepo intake-by-machine --dry-run", "arepo take-out F0001 --who Andy --why x --db /somewhere/else.db",
+                f"arepo settle N1 --who Andy --db '{lw.case}/CASE.db'"):
+        assert is_lane_block(lw.ask(*term(cmd), chat=chat), "Strategy"), cmd
+
+
+def test_the_database_and_arepos_own_code_are_refused_in_another_lane(lw):
+    chat = lane_dir(lw, "Settlement")
+    db = lw.case / "CASE.db"
+    for call in (term(f"sqlite3 '{db}' 'update facts set x=1'"),
+                 ("execute_code", {"code": f"import sqlite3\nsqlite3.connect({str(db)!r}).execute('update facts set x=1')"}),
+                 ("execute_code", {"code": "from arepo import record\nrecord.anything()"}),
+                 term("python3 -c 'import arepo.record'")):
+        a = lw.ask(*call, chat=chat)
+        assert a["action"] == "block" and "Settlement lane" in a["message"] and RECORD_LANE in a["message"], call
+
+
+def test_a_chat_in_the_record_lane_is_as_today(lw):
+    chat = lane_dir(lw, RECORD_LANE)
+    for verb in sorted(core.CLI_RECORD):
+        for how, (tool, args) in wrappers(verb).items():
+            assert lw.ask(tool, args, chat=chat) == lw.ask(tool, args, chat=chat, settings=lw.off), (verb, how)
+    for t in sorted(core.PLUG_RECORD | core.PLUG_PROPOSE):
+        assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None
+
+
+def test_a_chat_in_the_case_folder_is_as_today(lw):
+    for chat in (lw.case, lw.case / "Outputs", lw.lanes.parent, lw.home):
+        for verb in sorted(core.CLI_RECORD):
+            for how, (tool, args) in wrappers(verb).items():
+                assert lw.ask(tool, args, chat=chat) == lw.ask(tool, args, chat=chat, settings=lw.off), (verb, how)
+
+
+# ---------------------------------------------------------------- workbench and reads: as today, in every lane
+
+ALL_CHATS = ["Discovery", "Drafting and filing", "Strategy", "Settlement", RECORD_LANE]
+
+
+@pytest.mark.parametrize("lane", ALL_CHATS)
+def test_workbench_edits_still_ask_on_their_card_in_every_lane(lw, lane):
+    chat = lane_dir(lw, lane)
+    for verb in sorted(core.CLI_WORKBENCH):
+        for how in ("bare", "bash -c", "env", "xargs"):
+            tool, args = wrappers(verb)[how]
+            mine, today = lw.ask(tool, args, chat=chat), lw.ask(tool, args, chat=chat, settings=lw.off)
+            assert mine == today, (verb, how, mine)
+            assert action(mine) != "block" or "lane" not in mine["message"], (verb, how)
+    for verb in ("note-edit", "front-edit", "ruling-add", "draft-add"):
+        assert lw.ask(*term(f"arepo {verb} X1 --who Hillside"), chat=chat)["action"] == "approve"
+    for t in sorted(core.PLUG_WORKBENCH):
+        assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
+
+
+@pytest.mark.parametrize("lane", ALL_CHATS)
+def test_reads_pass_everywhere(lw, lane):
+    chat = lane_dir(lw, lane)
+    for verb in sorted(core.CLI_READS):
+        if verb in ("taken-out", "plug"):
+            continue
+        tool, args = term(f"arepo {verb} X1")
+        assert lw.ask(tool, args, chat=chat) == lw.ask(tool, args, chat=chat, settings=lw.off), verb
+        assert action(lw.ask(tool, args, chat=chat)) != "block", verb
+    for t in sorted(core.PLUG_READS):
+        assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
+    assert lw.ask("mcp_arepo_session_start", {"given_to": "Andy"}, chat=chat) is None
+    assert lw.ask("mcp_arepo_progress", {"given_to": "Andy"}, chat=chat) is None
+    assert lw.ask(*term("ls -la && cat notes.txt"), chat=chat) is None
+    assert lw.ask("read_file", {"path": "/tmp/made-up.txt"}, chat=chat) is None
+
+
+def test_the_previews_and_the_plain_lists_read_in_another_lane(lw):
+    chat = lane_dir(lw, "Strategy")
+    for cmd in ("arepo take-out-preview F0001", "arepo taken-out", "arepo scrub-backups-preview"):
+        assert action(lw.ask(*term(cmd), chat=chat)) == "go", cmd
+
+
+# ---------------------------------------------------------------- proposals
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_proposals_pass_in_another_lane_when_allowed(lw, lane):
+    for t in sorted(core.PLUG_PROPOSE):
+        assert lw.ask(f"mcp_arepo_{t}", {}, chat=lane_dir(lw, lane)) is None, t
+
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_proposals_are_refused_when_may_propose_is_false(lw, lane):
+    s = lw.write("nopropose.json", may_propose=False)
+    for t in sorted(core.PLUG_PROPOSE):
+        a = lw.ask(f"mcp_arepo_{t}", {}, chat=lane_dir(lw, lane), settings=s)
+        assert a["action"] == "block" and f"this is the {lane} lane" in a["message"], t
+        assert "propos" in a["message"] and f"Hand it to the {RECORD_LANE} lane in one line" in a["message"], t
+    # the record lane still proposes; the lock on record changes is unchanged
+    assert lw.ask("mcp_arepo_propose_fact", {}, chat=lane_dir(lw, RECORD_LANE), settings=s) is None
+    assert lw.ask("mcp_arepo_propose_fact", {}, chat=lw.case, settings=s) is None
+    assert lw.ask("mcp_arepo_add_note", {}, chat=lane_dir(lw, lane), settings=s) is None
+
+
+# ---------------------------------------------------------------- finding the lane
+
+def test_a_lane_folder_reached_through_a_symlink_is_still_that_lane(lw):
+    link = lw.tmp / "somewhere" / "short-cut"
+    link.parent.mkdir()
+    link.symlink_to(lane_dir(lw, "Strategy"))
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=link), "Strategy")
+    deeper = lane_dir(lw, "Discovery") / "sub" / "deeper"
+    deeper.mkdir(parents=True)
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=deeper), "Discovery")
+    link2 = lw.tmp / "somewhere" / "to-sub"
+    link2.symlink_to(deeper)
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=link2), "Discovery")
+
+
+def test_dot_dot_in_the_folder_is_followed(lw):
+    # Strategy/../Discovery is Discovery; Strategy/../../ is the case folder (full rights); Record lane/../Strategy is Strategy
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=str(lane_dir(lw, "Strategy")) + "/../Discovery"), "Discovery")
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=str(lane_dir(lw, RECORD_LANE)) + "/../Strategy"), "Strategy")
+    assert lw.ask(*term("arepo settle N1 --who Andy"), chat=str(lane_dir(lw, "Strategy")) + "/../..")["action"] == "approve"
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=str(lw.case) + "/Outputs/../Lanes/Settlement"), "Settlement")
+    # escaping the record lane by .. into the lanes folder itself is not the record lane
+    a = lw.ask(*term("arepo settle N1 --who Andy"), chat=str(lane_dir(lw, RECORD_LANE)) + "/..")
+    assert a["action"] == "block"
+
+
+def test_a_symlink_that_looks_like_a_lane_but_leads_out_is_what_it_leads_to(lw):
+    out = lw.tmp / "elsewhere"
+    out.mkdir()
+    (lw.lanes / "Looks Like A Lane").symlink_to(out)
+    # it leads outside the lanes folder: today's behaviour
+    assert lw.ask(*term("arepo settle N1 --who Andy"), chat=lw.lanes / "Looks Like A Lane")["action"] == "approve"
+    # a symlink named like the record lane but leading into another lane is that other lane
+    (lw.tmp / "Record and court").symlink_to(lane_dir(lw, "Settlement"))
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=lw.tmp / "Record and court"), "Settlement")
+
+
+def test_a_folder_only_named_like_a_lane_but_outside_the_lanes_folder_is_as_today(lw):
+    for p in (lw.case / "Strategy", lw.tmp / "Lanes" / "Strategy", lw.home / "Strategy", lw.case / "Outputs" / "Lanes" / "Strategy"):
+        p.mkdir(parents=True)
+        assert lw.ask(*term("arepo settle N1 --who Andy"), chat=p) == lw.ask(*term("arepo settle N1 --who Andy"), chat=p, settings=lw.off)
+        assert lw.ask(*term("arepo settle N1 --who Andy"), chat=p)["action"] == "approve"
+    # and a lanes folder that merely starts with the same letters
+    near = lw.case / "Lanes-old" / "Strategy"
+    near.mkdir(parents=True)
+    assert lw.ask(*term("arepo settle N1 --who Andy"), chat=near)["action"] == "approve"
+
+
+def test_a_folder_under_the_lanes_folder_with_an_unknown_name_gets_no_record_changes(lw):
+    (lw.lanes / "Some Lane Nobody Listed").mkdir()
+    chat = lw.lanes / "Some Lane Nobody Listed"
+    assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=chat), "Some Lane Nobody Listed")
+    assert is_lane_block(lw.ask("mcp_arepo_file_away", {}, chat=chat), "Some Lane Nobody Listed")
+    assert lw.ask("mcp_arepo_add_note", {}, chat=chat) is None
+    assert lw.ask("mcp_arepo_propose_fact", {}, chat=chat) is None
+    assert lw.ask("mcp_arepo_open_fact", {}, chat=chat) is None
+
+
+def test_a_later_lane_works_like_any_other_non_record_lane(lw):
+    for later in ("Trial", "After judgment and appeal"):
+        chat = lw.lanes / later          # a folder not even made yet
+        assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=chat), later)
+
+
+def test_the_lanes_folder_itself_has_no_lane_name_and_is_not_a_record_lane(lw):
+    a = lw.ask(*term("arepo settle N1 --who Andy"), chat=lw.lanes)
+    assert a["action"] == "block" and RECORD_LANE in a["message"]
+    assert lw.ask("mcp_arepo_add_note", {}, chat=lw.lanes) is None
+
+
+def test_the_record_lane_name_is_exact(lw):
+    for name in ("record and court", "Record and court 2", "Record and Court"):
+        (lw.lanes / name).mkdir(exist_ok=True)
+        a = lw.ask(*term("arepo settle N1 --who Andy"), chat=lw.lanes / name)
+        assert a["action"] == "block", name or a
+
+
+def test_unknown_chat_folder_with_lanes_configured_gets_no_record_changes(lw):
+    for chat in (None, ""):
+        a = lw.ask(*term("arepo settle N1 --who Andy"), chat=chat)
+        assert a["action"] == "block" and "can't tell which lane" in a["message"] and RECORD_LANE in a["message"]
+        assert lw.ask("mcp_arepo_file_away", {}, chat=chat)["action"] == "block"
+        assert lw.ask("mcp_arepo_propose_fact", {}, chat=chat) is None            # proposals follow may_propose
+        assert lw.ask("mcp_arepo_add_note", {}, chat=chat) is None
+        assert lw.ask("mcp_arepo_session_start", {}, chat=chat) is None
+        assert lw.ask(*term("arepo note-edit N1 --who Andy"), chat=chat)["action"] == "approve"
+        assert lw.ask(*term("arepo search x"), chat=chat) is None
+    s = lw.write("nopropose.json", may_propose=False)
+    assert lw.ask("mcp_arepo_propose_fact", {}, chat="", settings=s)["action"] == "block"
+    # a folder that doesn't exist at all under any known place is outside the lanes folder: as today, not unknown
+    assert lw.ask(*term("arepo settle N1 --who Andy"), chat="/nowhere/made/up")["action"] == "approve"
+
+
+def test_unknown_setting_other_than_the_default_still_refuses(lw):
+    s = lw.write("odd.json", unknown="whatever")
+    assert lw.ask("mcp_arepo_file_away", {}, chat="", settings=s)["action"] == "block"
+
+
+def test_the_shell_hook_path_has_no_chat_folder_so_it_is_unknown(lw):
+    """main() reads the call from stdin, with no chat_folder: the guard treats the lane as unknown."""
+    import subprocess
+    payload = {"tool_name": "mcp_arepo_file_away", "tool_input": {}, "session_id": "h1", "cwd": str(lw.home)}
+    r = subprocess.run([sys.executable, str(GUARD), "--settings", str(lw.on)], input=json.dumps(payload),
+                       capture_output=True, text=True, env={**os.environ, "HOME": str(lw.home)}, timeout=30)
+    assert json.loads(r.stdout)["action"] == "block"
+    payload["tool_name"] = "mcp_arepo_add_note"
+    r = subprocess.run([sys.executable, str(GUARD), "--settings", str(lw.on)], input=json.dumps(payload),
+                       capture_output=True, text=True, env={**os.environ, "HOME": str(lw.home)}, timeout=30)
+    assert r.stdout.strip() == ""
+
+
+def test_the_payloads_cwd_is_not_used_for_the_lane(lw):
+    """cwd is the server's own folder: a cwd inside a lane must not make an unknown chat that lane, nor the reverse."""
+    payload = {"hook_event_name": "pre_tool_call", "tool_name": "mcp_arepo_file_away", "tool_input": {}, "session_id": "c1",
+               "cwd": str(lane_dir(lw, RECORD_LANE))}
+    assert core.respond(payload, lw.on)["action"] == "block"
+    payload.update(cwd=str(lane_dir(lw, "Strategy")), chat_folder=str(lane_dir(lw, RECORD_LANE)))
+    assert core.respond(payload, lw.on) is None
+
+
+def test_the_block_is_a_block_even_with_approvals_off(lw, monkeypatch):
+    monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+    a = lw.ask(*term("arepo settle N1 --who Andy"), chat=lane_dir(lw, "Strategy"))
+    assert is_lane_block(a, "Strategy")
+
+
+def test_a_malformed_lanes_block_fails_closed(lw):
+    path = lw.tmp / "bad.json"
+    path.write_text(json.dumps({"case_roots": [str(lw.home / "CLL")], "lanes": {"record_lane": RECORD_LANE}}), encoding="utf-8")
+    a = core.respond({"tool_name": "mcp_arepo_file_away", "tool_input": {}, "chat_folder": str(lw.case)}, path)
+    assert a["action"] == "block"
+
+
+# ---------------------------------------------------------------- the plugin passes the chat's folder
+
+def _plugin(lw):
+    import shutil
+    plugin = lw.tmp / "plugins" / "record-guard"
+    shutil.copytree(ROOT / "hermes" / "record-guard", plugin)
+    shutil.copy(GUARD, plugin / "record_guard.py")
+    shutil.copy(lw.on, plugin / "record_guard.json")
+    s = importlib.util.spec_from_file_location("lane_plugin_under_test", plugin / "__init__.py")
+    mod = importlib.util.module_from_spec(s)
+    s.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def hermes_cwd(monkeypatch):
+    """A stand-in for Hermes's agent.runtime_cwd."""
+    pkg = types.ModuleType("agent")
+    pkg.__path__ = []
+    mod = types.ModuleType("agent.runtime_cwd")
+    box = {"scoped": "", "terminal": ""}
+    mod.scoped_session_cwd = lambda: box["scoped"]
+    mod.scope_terminal_cwd = lambda: box["terminal"]
+    monkeypatch.setitem(sys.modules, "agent", pkg)
+    monkeypatch.setitem(sys.modules, "agent.runtime_cwd", mod)
+    return box, mod
+
+
+def test_the_plugin_reads_the_chat_folder_from_hermes(lw, hermes_cwd):
+    box, _ = hermes_cwd
+    plugin = _plugin(lw)
+    seen = []
+    real = plugin._core.respond
+    plugin._core.respond = lambda payload, path: (seen.append(payload.get("chat_folder")), real(payload, path))[1]
+    box["scoped"] = str(lane_dir(lw, "Strategy"))
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen[-1] == box["scoped"] and is_lane_block(a, "Strategy")
+    box["scoped"] = str(lane_dir(lw, RECORD_LANE))
+    assert plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1") is None
+    # the scoped value empty: the terminal's scope is the fallback
+    box["scoped"], box["terminal"] = "", str(lane_dir(lw, "Discovery"))
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen[-1] == box["terminal"] and is_lane_block(a, "Discovery")
+    # both empty: unknown
+    box["terminal"] = ""
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen[-1] == "" and a["action"] == "block" and "can't tell which lane" in a["message"]
+    # the payload's cwd is still the server's own folder
+    assert plugin._guard(tool_name="mcp_arepo_add_note", args={}, task_id="t1") is None
+
+
+def test_the_plugin_outside_hermes_has_no_chat_folder(lw, monkeypatch):
+    monkeypatch.setitem(sys.modules, "agent", None)           # makes `import agent...` fail
+    monkeypatch.setitem(sys.modules, "agent.runtime_cwd", None)
+    plugin = _plugin(lw)
+    seen = []
+    real = plugin._core.respond
+    plugin._core.respond = lambda payload, path: (seen.append(payload.get("chat_folder")), real(payload, path))[1]
+    a = plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1")
+    assert seen == [""] and a["action"] == "block"
+
+
+def test_the_plugin_survives_a_hermes_that_raises_or_lacks_one_of_the_two_functions(lw, hermes_cwd):
+    box, mod = hermes_cwd
+    plugin = _plugin(lw)
+    del mod.scoped_session_cwd                                  # an older Hermes: only the terminal scope
+    box["terminal"] = str(lane_dir(lw, "Settlement"))
+    assert is_lane_block(plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1"), "Settlement")
+    mod.scoped_session_cwd = lambda: (_ for _ in ()).throw(RuntimeError("no session"))
+    assert is_lane_block(plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1"), "Settlement")
