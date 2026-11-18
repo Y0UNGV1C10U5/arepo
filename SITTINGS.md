@@ -884,3 +884,16 @@ in the main profile, under Claude's baton brief of that date)
   (`Outputs/2026-11-18_after-the-switch_v1.md`).
 - Lesson: the read-only record view was down all night because its start script read a folded settings value as one line
   (SETUP-LOG 450). Anything that reads the record's name from the settings joins folded lines.
+
+### Sitting 21, later: go-live v8 (18 November 2026, 7:05 to 9:50 am)
+- Live since 9:32 am: c5f8226 (take out of view and bring back, the guard reading inside wrapped commands, two intake-by-machine fixes), record format 10 in a new file beside the old one, rules SOUL v1.20. Forced past the quiet check on Andy's word.
+- Five tries. What stopped the first four, each before any restart: busy chats; two tables worded as SQLite words an added column (stage 1 v3); the review's shared-words list changing order run to run (stage 1 v4, one hash seed for both sides); a space Hermes leaves at the end of the folded settings line (go-live v8 v2). The made-up test records and settings had none of these: the real record has a history the fixtures lack.
+- Not done: the seed fix has no test of its own; 52 of the 182 older go-live tests fail since the merge (they build their record from the working copy, now format 10); erase is unreviewed.
+
+### Sitting 21, later still: go-live v9 (18 November 2026, 9:50 am to 1:17 pm)
+- Live since 10:56 am: b851786. The no-AI jobs find the record when Hermes has folded its path in config.yaml (they had all been stopping: no clock alarm and no nightly backup on 18 November); the review's word lists and tied matches keep a fixed order (Claude's B1 and B2 with it).
+- The go-live script has CHECK_ONLY=1 (`Outputs/2026-11-18_go-live-v8_v3.sh`): run it first. v9 went in on the first try after a check-only pass.
+- The older go-live tests build their record with pinned format-9 code (RECORD_CODE), not the working copy.
+- Erase: branch erase-on-main (6312e1a, format 11), a helper's hostile test and five fixes; not yet read by Hermes or Claude, not merged.
+- A Hermes restart ends the idle waker with the chat. Start it again after every restart.
+
