@@ -27,11 +27,25 @@ def _bypassed():
         return None
 
 
+def _chat_folder():
+    """The project folder of the chat this call belongs to, or '' when it can't be told (outside Hermes, or an older Hermes).
+    Hermes holds it in a context variable for each chat turn, and tool threads inherit it. Never the server's own cwd."""
+    for name in ("scoped_session_cwd", "scope_terminal_cwd"):
+        try:
+            import importlib
+            found = getattr(importlib.import_module("agent.runtime_cwd"), name)()
+        except Exception:
+            continue
+        if found:
+            return str(found)
+    return ""
+
+
 def _guard(tool_name=None, args=None, task_id="", **kwargs):
     payload = {"hook_event_name": "pre_tool_call", "tool_name": tool_name,
                "tool_input": args if isinstance(args, dict) else {},
                "session_id": kwargs.get("session_id") or task_id or "", "cwd": os.getcwd(),
-               "approvals_bypassed": _bypassed()}
+               "approvals_bypassed": _bypassed(), "chat_folder": _chat_folder()}
     return _core.respond(payload, _HERE / "record_guard.json")
 
 

@@ -535,3 +535,34 @@ def test_the_plugin_survives_a_hermes_that_raises_or_lacks_one_of_the_two_functi
     assert is_lane_block(plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1"), "Settlement")
     mod.scoped_session_cwd = lambda: (_ for _ in ()).throw(RuntimeError("no session"))
     assert is_lane_block(plugin._guard(tool_name="mcp_arepo_file_away", args={}, task_id="t1"), "Settlement")
+
+
+def test_a_verb_or_program_worked_out_as_it_runs_is_refused_in_another_lane(lw):
+    chat = lane_dir(lw, "Strategy")
+    for cmd in ("V=settle; arepo $V N1 --who Andy", "A=arepo; $A settle N1 --who Andy", "arepo $(echo settle) N1",
+                "echo settle | xargs arepo", "echo 'arepo settle N1' | bash", "alias a=arepo; a settle N1 --who Andy",
+                "arepo --who Andy 'unterminated settle N1", "parallel arepo {} ::: settle",
+                "uv run arepo file-away DOC1 --kind court --title x --who H", "nohup timeout 5 arepo bring-back N1 --who Andy"):
+        a = lw.ask(*term(cmd), chat=chat)
+        assert a is not None and a["action"] == "block" and "Strategy lane" in a["message"], cmd
+
+
+def test_a_script_the_guard_has_not_read_is_refused_in_another_lane(lw):
+    a = lw.ask(*term("python3 /tmp/made-up-script.py"), chat=lane_dir(lw, "Strategy"))
+    assert a["action"] == "block" and "Strategy lane" in a["message"]
+    assert lw.ask(*term("python3 /tmp/made-up-script.py"), chat=lane_dir(lw, RECORD_LANE))["action"] == "approve"
+
+
+def test_a_script_written_in_a_lane_that_reaches_the_record_is_refused_when_written(lw):
+    chat = lane_dir(lw, "Discovery")
+    path = str(lw.tmp / "helper.py")
+    a = lw.ask("write_file", {"path": path, "content": "from arepo import record\nrecord.x()\n"}, chat=chat)
+    assert a["action"] == "block" and "Discovery lane" in a["message"]
+    assert lw.ask("write_file", {"path": path, "content": "print('hello')\n"}, chat=chat) is None
+
+
+def test_only_the_lanes_that_do_not_change_the_record_are_locked_by_the_chat_folder_not_the_session(lw):
+    """One session id, two chats in two lanes: each call is judged by its own chat folder."""
+    for _ in range(2):
+        assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=lane_dir(lw, "Strategy"), session="same"), "Strategy")
+        assert lw.ask(*term("arepo settle N1 --who Andy"), chat=lane_dir(lw, RECORD_LANE), session="same")["action"] == "approve"

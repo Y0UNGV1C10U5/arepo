@@ -36,6 +36,12 @@ written in this file; the case folders are found from the settings when it runs:
   media_roots      folders besides the case folders that the image and video tools may look in (chat attachments)
   log              a file to log every ask and refusal to (optional)
   state_dir        where it remembers each chat's working folder (optional)
+  lanes            (optional) the lane lock: {"folder": "<case>/Lanes", "record_lane": "Record and court", "may_propose": true,
+                   "unknown": "no record changes"}. A chat whose project folder is inside <folder>/<lane name>/ is in that lane;
+                   only the record lane may change the record. Every other lane reads, writes on the workbench, and proposes if
+                   may_propose; a record change is refused (not asked) with a message saying to hand it to the record lane. A chat
+                   outside <folder> (the case folder itself) is as before; a chat whose folder is unknown (the shell-hook path
+                   has none) changes no record. With no lanes block the guard is exactly as before.
   find_folders     how many folders, and find_seconds how long, it may look through the case folders for a short
                    name before it answers "not sure", a refusal (optional: 100,000 and 2)
 """
@@ -78,6 +84,44 @@ AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", 
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
 # the plug's record only, like any other write (R109). A plain mv of a case file is still refused.
+# ---- The lane lock. Only the record lane changes the record; every other lane reads, writes on the workbench and (if the settings
+# allow) proposes. Every Arepo command-line verb and every plug tool is in exactly one class below: tests fail if a new one is in none
+# (an unclassed verb or tool is refused in a lane that doesn't change the record, so nothing slips through unclassed).
+# Command-line verbs that change the record: ticks, takes in, files, answers, settles, moves in, erases.
+CLI_RECORD = frozenset({
+    "accept", "reject", "settle", "answer", "confirm", "setting", "item-add", "item-close",
+    "import-legacy", "import-ocr", "receive", "migrate", "carry-signoffs", "move-in", "notes-from-legacy", "labels-from-legacy",
+    "finish-intake", "intake-add", "arrive", "arrive-inbox", "intake-start", "intake-done", "file-away", "intake-by-machine",
+    "mark-read", "mark-resolve", "mark-compare", "draft-file",
+    "take-out", "bring-back", "scrub-backups", "finish-take-out",
+})
+# Workbench verbs: notes, fronts, evidence wanted, drafts, rulings, decisions, and a report written to Outputs. Allowed in every lane
+# (those that ask on a card today still do).
+CLI_WORKBENCH = frozenset({
+    "note-add", "note-edit", "note-merge", "front-add", "front-edit", "hang", "take-off", "evidence-add", "evidence-edit",
+    "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-edit", "drafts-seed", "report",
+})
+# Reads, and the progress bookmark; `plug` only starts the server, whose tools are judged one by one.
+CLI_READS = AREPO_READS | frozenset({"progress", "match-inbox-mail", "plug"})
+# Plug tools that change the record (intake of a document, page by page; a channel read; the person's reading of a mark).
+PLUG_RECORD = frozenset({
+    "add_arrival", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark", "compare_marks",
+    "extract_page", "page_done", "intake_done", "file_away", "record_channel_read",
+})
+# Proposals: suggestions a person ticks in or out. Allowed in another lane only when lanes.may_propose is true.
+PLUG_PROPOSE = frozenset({"propose_fact", "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "propose_changes"})
+PLUG_WORKBENCH = frozenset({
+    "add_note", "update_note", "merge_notes", "add_front", "update_front", "hang_on_front", "add_evidence", "update_evidence",
+    "add_ruling", "add_rulings", "update_ruling", "add_decision", "update_decision", "add_dependency", "add_dependencies",
+    "end_dependency", "add_draft", "update_draft", "report_to_file",
+})
+PLUG_READS = frozenset({
+    "case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions", "correspondence",
+    "open_statement", "check", "waiting_on_you", "list_open_items", "list_proposals", "progress", "session_start", "fronts_now",
+    "open_by_number", "open_many", "brief", "list_rulings", "list_decisions", "list_dependencies", "open_register", "review",
+    "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray", "mark_candidates",
+    "intake_status", "inbox_left", "list_drafts", "open_draft",
+})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
@@ -127,6 +171,41 @@ CONTROL_DIRS = ("agent-hooks", "hooks", "plugins", "skills", "reference", "kit",
 CRON_CHANGES = frozenset({"create", "add", "update", "edit", "remove", "delete", "pause", "resume", "run", "trigger"})
 
 
+class Lane:
+    """Which lane a chat is in. kind: off (no lanes block: as always), full (a chat outside the lanes folder: as always),
+    record (the record lane), lane (any other lane, named or not), unknown (the chat's folder isn't known)."""
+
+    def __init__(self, kind: str, name: str = "", record_lane: str = "Record and court", may_propose: bool = True):
+        self.kind, self.name, self.record_lane, self.may_propose = kind, name, record_lane, may_propose
+
+    @property
+    def locked(self) -> bool:
+        """True where the record may not be changed."""
+        return self.kind in ("lane", "unknown")
+
+    def _who(self) -> str:
+        if self.kind == "unknown":
+            return "the guard can't tell which lane this chat is in, so it treats it as a lane that doesn't change the record"
+        if self.name:
+            return f"this is the {self.name} lane, which doesn't change the record"
+        return "this chat is in the lanes folder but not in a lane, and only the " + self.record_lane + " lane changes the record"
+
+    def _hand(self) -> str:
+        return f" Hand it to the {self.record_lane} lane in one line: what it is and why."
+
+    def refuses_record(self) -> str:
+        return self._who() + "." + self._hand()
+
+    def refuses_proposal(self) -> str:
+        if self.kind == "unknown":
+            who = "the guard can't tell which lane this chat is in, and proposals to the record aren't allowed from here"
+        elif self.name:
+            who = f"this is the {self.name} lane, and proposals to the record aren't allowed from it"
+        else:
+            who = "this chat is in the lanes folder but not in a lane, and proposals to the record aren't allowed from here"
+        return who + "." + self._hand()
+
+
 class Settings:
     def __init__(self, raw: dict):
         self.home = os.path.expanduser("~")
@@ -146,6 +225,16 @@ class Settings:
         self.media_roots = [_real(p) for p in raw.get("media_roots", [])] + (
             [_real(os.path.join(self.profile_dir, d)) for d in ("cache", "image_cache", "audio_cache")]
             if self.profile_dir else [])
+        # The lane lock (optional): a `lanes` block {folder, record_lane, may_propose, unknown}. Without it, nothing here applies.
+        self.lanes = None
+        self.lane = Lane("off")
+        if raw.get("lanes") is not None:
+            lb = raw["lanes"]
+            if not isinstance(lb, dict) or not lb.get("folder") or not str(lb.get("record_lane") or "").strip():
+                raise ValueError("the lanes block needs a folder and a record_lane")
+            self.lanes = {"folder": _real(str(lb["folder"])), "record_lane": str(lb["record_lane"]),
+                          "may_propose": lb.get("may_propose", True) is not False,
+                          "unknown": str(lb.get("unknown") or "no record changes")}
         # What a call can name a case folder by: its full path, and each case folder's own name.
         self.markers = []
         for root in self.case_roots:
@@ -154,6 +243,21 @@ class Settings:
                 self.markers += [e.name for e in os.scandir(root) if e.is_dir() and len(e.name) >= 10]
             except OSError:
                 pass
+
+    def lane_for(self, chat_folder) -> Lane:
+        """The lane of the chat whose project folder is chat_folder ('' or None when it isn't known)."""
+        if self.lanes is None:
+            return Lane("off")
+        rl, mp = self.lanes["record_lane"], self.lanes["may_propose"]
+        text = os.path.expanduser(str(chat_folder or "").strip())
+        if not text or not os.path.isabs(text):
+            return Lane("unknown", "", rl, mp)           # an unknown chat folder never changes the record, whatever `unknown` says
+        place = _real(text)
+        if not _under(place, self.lanes["folder"]):
+            return Lane("full", "", rl, mp)              # the case folder itself, or anywhere else outside the lanes folder
+        rel = os.path.relpath(place, self.lanes["folder"])
+        name = "" if rel == "." else rel.split(os.sep)[0]
+        return Lane("record" if name == rl else "lane", name, rl, mp)
 
     def in_media(self, path: str) -> bool:
         return any(_under(path, r) for r in self.media_roots)
@@ -831,6 +935,8 @@ class Shell:
             sub = "taken-out --show"
         if sub == "take-out" and any(w == "--erase" or w.startswith("--erase=") for w in rest):
             sub = "take-out --erase"                # R101 erase: its own card, for good
+        if self.s.lane.locked:                      # a lane that doesn't change the record: the verb's class decides first
+            self.blocks[:0] = _lane_verb(self.s.lane, None if sub is None and not wrap["xargs"] else sub, unknown)
         if unknown:
             other = self._other_record(rest)
             if other:
@@ -866,6 +972,7 @@ class Shell:
             sub = _subcommand(rest)
             runs_it = os.path.basename(words[0]) == "parallel" or words[at - 1] in ("-exec", "-execdir", "-ok", "-okdir")
             if (sub in TICKS or sub == "taken-out" or any(w == "--show" or w.startswith("--show=") for w in rest)
+                    or self.s.lane.locked      # in a lane that doesn't change the record, every verb is judged by its class
                     or (runs_it and (sub is None or re.search(r"[$`{]", sub)))):
                 self._arepo(rest, {"xargs": True, "repl": None})       # what it is run with may be changed by the wrapper, so read as fed
         elif len(words) > 1 and words[1] in ("take-out", "bring-back", "scrub-backups"):
@@ -1163,6 +1270,8 @@ _SCRIPT_UNREAD = ("This runs a script file the guard hasn't read, so it can't te
                   "or the case folder. Allow once only if you asked for exactly this; otherwise Deny, and tell Hermes to "
                   "write the script with its file tool first, where the guard reads it.")
 SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
+# Asks that may be a record change where the guard can't tell which verb or tool: in a lane that doesn't change the record they are refused.
+LANE_RECORD_ASKS = frozenset({_AREPO_CLI, _UNFOLLOWED, _DATABASE, _AREPO_CODE, _SCRIPT_UNREAD})
 
 
 def _script_word(prog: str, first: str, args: list[str]) -> str | None:
@@ -1891,6 +2000,24 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
 
 # ---------------------------------------------------------------- the decision
 
+def _lane_tool(lane: Lane, name: str) -> list[str]:
+    """The refusal (as a list of one) for a plug tool called from a lane that doesn't change the record; [] if it may go ahead."""
+    if name in PLUG_READS or name in PLUG_WORKBENCH:
+        return []
+    if name in PLUG_PROPOSE:
+        return [] if lane.may_propose else [lane.refuses_proposal()]
+    return [lane.refuses_record()]            # a record tool, or one in no class: never let it by unclassed
+
+
+def _lane_verb(lane: Lane, sub: str | None, unknown: bool) -> list[str]:
+    """The same for an Arepo command-line verb. sub is None with no verb at all (arepo --help)."""
+    if unknown:
+        return [lane.refuses_record()]        # the verb is worked out as it runs: it may be a record verb
+    if sub is None or sub in CLI_READS or sub in CLI_WORKBENCH or sub == "taken-out --show":
+        return []
+    return [lane.refuses_record()]            # a record verb, or one in no class
+
+
 def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict | None, str | None]:
     """The guard's answer for one call, and the working folder to remember for the chat (if any)."""
     tool = str(payload.get("tool_name") or "")
@@ -1902,6 +2029,9 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
     blocks: list[str] = []
     asks: list[str] = []
     new_cwd = None
+    # The lane this chat is in, from the chat's own project folder (never the payload's cwd, which is the server's folder).
+    # The shell-hook path has no chat_folder: unknown.
+    s.lane = s.lane_for(payload.get("chat_folder"))
 
     if tool in ("terminal", "process_manage"):
         text = str(args.get("command") or args.get("data") or "")
@@ -1995,12 +2125,19 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         asks.append(_SKILL)
     elif tool.startswith("mcp_"):
         low = tool.lower()
+        if s.lane.locked and tool.startswith("mcp_arepo_"):
+            blocks += _lane_tool(s.lane, tool[len("mcp_arepo_"):])
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
         if "panerelay" in low:
             asks.append(_PANERELAY)
 
+    if s.lane.locked and not blocks and any(a in LANE_RECORD_ASKS for a in asks):
+        # Something that may change the record where the guard can't tell which verb or which tool (a database opened directly,
+        # Arepo's own code, a sub-command worked out as it runs, shell it can't read): a lane that doesn't change the record
+        # is refused, not asked.
+        blocks.append(s.lane.refuses_record())
     if blocks:
         return {"action": "block", "message": "Record guard: " + blocks[0]}, None
     if asks:
