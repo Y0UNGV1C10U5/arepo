@@ -345,9 +345,17 @@ def verify_backup(live: str, backup_path: str) -> dict:
                     out["problems"].append(f"the record check finds {blocking} thing(s) to fix in it")
         else:
             out["notes"].append(f"made by schema {version}: checked whole and by its log; the record check is for schema {SCHEMA_VERSION}")
+        scrubbed = False
+        if os.path.isfile(live):         # a scrubbed backup: its own chain and check above, and the live log's `scrub` line on top (arepo.scrub)
+            from . import scrub
+            probs, notes, scrubbed = scrub.proof(con, live, backup_path, out["sha256"])
+            out["problems"] += probs
+            out["notes"] += notes
     finally:
         con.close()
-    if last is not None and os.path.isfile(live):
+    if scrubbed:
+        pass
+    elif last is not None and os.path.isfile(live):
         lv = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
         try:
             row = lv.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone()
@@ -402,10 +410,20 @@ def highest_retired(con: sqlite3.Connection, prefix: str) -> int:
     return best
 
 
+def is_busy(e: BaseException) -> bool:
+    """Another program holds the record for longer than Arepo waits (SQLite 'database is locked' or 'busy')."""
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is not None and (code & 0xFF) in (5, 6):
+        return True
+    return isinstance(e, sqlite3.OperationalError) and ("locked" in str(e) or "busy" in str(e))
+
+
 def get_meta(con: sqlite3.Connection, key: str):
     try:
         row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if is_busy(e):          # R124: another program holds the record, which is not the same as the record being foreign
+            raise ArepoError("The record is busy: another program is using it. Try again in a moment. Nothing was changed.") from None
         return None
     return row["value"] if row else None
 

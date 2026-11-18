@@ -66,12 +66,14 @@ TICKS = frozenset({
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
     "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
+    "scrub-backups",                 # R101 scrub: rewrites the older backups for good so they no longer hold what was erased (its own card)
     "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
                          "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
-                         "inbox-left", "take-out-preview", "taken-out"})      # R101: the preview and the plain list only read
+                         "inbox-left", "take-out-preview", "taken-out",       # R101: the preview and the plain list only read
+                         "scrub-backups-preview"})                              # R101 scrub: lists which backups hold it and a fingerprint; writes nothing
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -557,7 +559,7 @@ class Shell:
             self._run(text, flat, 0)
             # Shell the guard couldn't read through, in a call that names Arepo or a case database: it can't tell what runs, so it asks
             # (and with nobody to ask, refuses), never lets it by.
-            if self.unfollowed and (re.search(r"\barepo\b|(?<![\w.-])(take-out|bring-back|taken-out)(?![\w.-])", flat)
+            if self.unfollowed and (re.search(r"\barepo\b|(?<![\w.-])(take-out|bring-back|taken-out|scrub-backups)(?![\w.-])", flat)
                                     or re.search(r"\bsqlite3?\b", flat) or any(os.path.basename(r) in flat for r in self.s.records() if r)):
                 self.asks.append(_UNFOLLOWED)
         else:
@@ -840,7 +842,7 @@ class Shell:
             if other:
                 self.blocks.append(other)
             else:
-                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _tick(sub))
+                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub))
         elif sub not in AREPO_READS:
             # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
             other = self._other_record(rest, strict=False)
@@ -866,7 +868,7 @@ class Shell:
             if (sub in TICKS or sub == "taken-out" or any(w == "--show" or w.startswith("--show=") for w in rest)
                     or (runs_it and (sub is None or re.search(r"[$`{]", sub)))):
                 self._arepo(rest, {"xargs": True, "repl": None})       # what it is run with may be changed by the wrapper, so read as fed
-        elif len(words) > 1 and words[1] in ("take-out", "bring-back"):
+        elif len(words) > 1 and words[1] in ("take-out", "bring-back", "scrub-backups"):
             self.unfollowed = True
 
     def _destroy(self, operands: list[str], verb: str) -> None:
@@ -1083,6 +1085,42 @@ def _erase_card(rest: list) -> str:
         text += (" It would also delete your own original files, named in the call: " + ", ".join(originals) + ".")
     else:
         text += " Your own original files are left alone: the call names none."
+    return text + (" Allow once only if Hermes showed you the preview and you said yes to exactly this (check the call at the end); "
+                   "otherwise Deny.")
+
+
+_SCRUB_VALUES = frozenset({"--who", "--why", "--preview", "--db"})
+
+
+def _scrub_card(rest: list) -> str:
+    """R101 scrub: the card for `arepo scrub-backups ...`. It names the numbers, the backup files and the older records the call names,
+    so the person sees exactly what is rewritten. The words 'case record' make it refused when nobody would be asked."""
+    ids, backups, records, mode, skip = [], [], [], None, False
+    for w in rest[rest.index("scrub-backups") + 1:] if "scrub-backups" in rest else rest:
+        if skip:
+            skip = False
+        elif w in _SCRUB_VALUES:
+            skip, mode = True, None
+        elif w == "--taken-out":
+            mode = "ids"
+        elif w == "--backup":
+            mode = "backups"
+        elif w == "--also-record":
+            mode = "records"
+        elif w.startswith("--"):
+            mode = None
+        elif mode == "ids":
+            ids.append(w)
+        elif mode == "backups":
+            backups.append(w)
+        elif mode == "records":
+            records.append(w)
+    what = ", ".join(ids) if ids else "what the call names"
+    text = (f"This would rewrite the case record's older backups for good so that they no longer hold {what} (already erased from the live record): "
+            "each backup that holds them is unpacked, they are removed from it, and it is packed again and put in its place. That can't be undone: "
+            "the old copy of each backup it rewrites is gone, and the log gets a line with each backup's old and new fingerprint.")
+    text += (" The call names these backup files: " + ", ".join(backups) + ".") if backups else " The call names no file, so it covers every backup that holds them."
+    text += (" It would also rewrite these older records kept beside the live one: " + ", ".join(records) + ".") if records else " It names no older record: those are left alone."
     return text + (" Allow once only if Hermes showed you the preview and you said yes to exactly this (check the call at the end); "
                    "otherwise Deny.")
 
