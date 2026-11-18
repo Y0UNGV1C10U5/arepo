@@ -158,6 +158,21 @@ def _read_gz_or_plain(path: str) -> bytes:
         return f.read()
 
 
+def _pack(fileobj, body: bytes) -> None:
+    """Write `body` gzipped (no clock in it) to an open file."""
+    with gzip.GzipFile(fileobj=fileobj, mode="wb", mtime=0) as g:
+        g.write(body)
+
+
+def _read_by_name(name: str, path: str) -> bytes:
+    """The bytes of a file the way verify_backup opens it: unpacked if its NAME ends in .gz, as it is otherwise."""
+    if name.endswith(".gz"):
+        with gzip.open(path, "rb") as g:
+            return g.read()
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def _open_mem(data: bytes) -> sqlite3.Connection:
     c = sqlite3.connect(":memory:")
     c.deserialize(data)
@@ -734,12 +749,11 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
         added = wc.execute("SELECT count(*) FROM audit WHERE seq > ?", (kept,)).fetchone()[0]
     finally:
         wc.close()
-    if e["kind"] == "backup":
-        with open(work, "rb") as f:
-            body = f.read()
+    with open(work, "rb") as f:
+        body = f.read()                                         # the bytes that passed the gate
+    if name.endswith(".gz"):                                    # packed only when its name says so: verify_backup opens a file by its name
         with open(new, "xb") as f:
-            with gzip.GzipFile(fileobj=f, mode="wb", mtime=0) as g:
-                g.write(body)
+            _pack(f, body)
             f.flush()
             os.fsync(f.fileno())
         _remove(work)
@@ -747,6 +761,12 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
         os.replace(work, new)
         with open(new, "rb") as f:
             os.fsync(f.fileno())
+    try:                                                        # read it back the way verify_backup will open it: it must be exactly those bytes
+        back = _read_by_name(name, new)
+    except (OSError, EOFError, ValueError) as x:
+        raise _Left(f"not scrubbed: the new copy could not be read back as {name} will be opened ({type(x).__name__}: {x}): left exactly as it is") from None
+    if back != body:
+        raise _Left(f"not scrubbed: the new copy, read back as {name} will be opened, is not the bytes that passed the check: left exactly as it is")
     _fsync_dir(folder)
     _phase("packed", work=work)
     entry = {"old_sha256": old_sha, "new_sha256": sha256_file(new), "kept_through": kept, "kept_hash": kept_hash, "added_total": added,
