@@ -45,7 +45,11 @@ def open_ro(path: str) -> sqlite3.Connection:
         raise SystemExit(f"INBOX WATCH: there's no case database at {path}.")
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    version = db.get_meta(con, "schema_version")
+    try:
+        version = db.get_meta(con, "schema_version")
+    except db.ArepoError as e:          # R124: another program holds the record; say so in one line, no traceback
+        con.close()
+        raise SystemExit(f"INBOX WATCH: {e} Nothing was looked at.") from None
     if version != db.SCHEMA_VERSION:
         raise SystemExit(f"INBOX WATCH: the case database is schema {version}; this job needs schema {db.SCHEMA_VERSION}. "
                          "Nothing was looked at.")
