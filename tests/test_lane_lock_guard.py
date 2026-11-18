@@ -566,3 +566,65 @@ def test_only_the_lanes_that_do_not_change_the_record_are_locked_by_the_chat_fol
     for _ in range(2):
         assert is_lane_block(lw.ask(*term("arepo settle N1 --who Andy"), chat=lane_dir(lw, "Strategy"), session="same"), "Strategy")
         assert lw.ask(*term("arepo settle N1 --who Andy"), chat=lane_dir(lw, RECORD_LANE), session="same")["action"] == "approve"
+
+
+# ---------------------------------------------------------------- the names Hermes really gives the plug's tools
+# Hermes registers an MCP server's tools as mcp__<server>__<tool> (double underscores; tools/mcp_tool_schema.py,
+# mcp_prefixed_tool_name). Older builds used mcp_<server>_<tool>. The lane lock must judge both, or it never fires.
+
+HERMES_AGENT = Path(os.environ.get("HERMES_AGENT_DIR", os.path.expanduser("~/.hermes/hermes-agent")))
+REAL_PREFIX = "mcp__arepo__"
+
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_record_tools_under_hermes_real_names_are_refused(lw, lane):
+    chat = lane_dir(lw, lane)
+    for t in sorted(core.PLUG_RECORD):
+        assert is_lane_block(lw.ask(REAL_PREFIX + t, {"doc_id": "DOC1"}, chat=chat), lane), t
+
+
+def test_unclassed_tool_under_the_real_name_is_refused_in_a_lane(lw):
+    a = lw.ask(REAL_PREFIX + "some_new_tool_nobody_classed", {}, chat=lane_dir(lw, "Strategy"))
+    assert is_lane_block(a, "Strategy")
+
+
+@pytest.mark.parametrize("lane", NON_RECORD_LANES)
+def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
+    chat = lane_dir(lw, lane)
+    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE):
+        assert lw.ask(REAL_PREFIX + t, {}, chat=chat) is None, t
+
+
+def test_proposals_under_the_real_names_follow_may_propose(lw):
+    s = lw.write("nopropose-real.json", may_propose=False)
+    for t in sorted(core.PLUG_PROPOSE):
+        assert is_lane_block(lw.ask(REAL_PREFIX + t, {}, chat=lane_dir(lw, "Strategy"), settings=s), "Strategy"), t
+        assert lw.ask(REAL_PREFIX + t, {}, chat=lane_dir(lw, RECORD_LANE), settings=s) is None, t
+
+
+def test_record_lane_and_case_folder_unchanged_under_the_real_names(lw):
+    for t in sorted(core.PLUG_RECORD):
+        for chat in (lane_dir(lw, RECORD_LANE), lw.case):
+            assert lw.ask(REAL_PREFIX + t, {}, chat=chat) == lw.ask(REAL_PREFIX + t, {}, chat=chat, settings=lw.off), t
+
+
+def test_lane_lock_matches_hermes_own_tool_naming(lw):
+    """Cross-check with the Hermes on this machine (skipped where there is none): the name Hermes gives each plug tool
+    must be judged by its class. Catches a future change in how Hermes names MCP tools."""
+    src = HERMES_AGENT / "tools" / "mcp_tool_schema.py"
+    if not src.is_file():
+        pytest.skip("no Hermes on this machine")
+    sys.path.insert(0, str(HERMES_AGENT))
+    try:
+        spec = importlib.util.spec_from_file_location("hermes_mcp_tool_schema_for_test", src)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as e:                       # Hermes's own imports didn't load here: say so, don't pass silently
+        pytest.skip(f"Hermes's tool naming could not be loaded: {e!r}")
+    finally:
+        sys.path.remove(str(HERMES_AGENT))
+    chat = lane_dir(lw, "Strategy")
+    for t in sorted(core.PLUG_RECORD):
+        assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
+    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH):
+        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat) is None, t

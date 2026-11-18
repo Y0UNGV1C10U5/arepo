@@ -2000,6 +2000,19 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
 
 # ---------------------------------------------------------------- the decision
 
+# Hermes names an MCP server's tools mcp__<server>__<tool> (tools/mcp_tool_schema.py, mcp_prefixed_tool_name); older builds
+# used mcp_<server>_<tool>. The plug is the server named arepo. Both forms are judged, or the lane lock never fires.
+PLUG_TOOL_PREFIXES = ("mcp__arepo__", "mcp_arepo_")
+
+
+def _plug_tool_name(tool: str) -> str | None:
+    """The plug tool's own name inside a tool name Hermes gives it, or None if the call isn't one of the plug's tools."""
+    for prefix in PLUG_TOOL_PREFIXES:
+        if tool.startswith(prefix):
+            return tool[len(prefix):]
+    return None
+
+
 def _lane_tool(lane: Lane, name: str) -> list[str]:
     """The refusal (as a list of one) for a plug tool called from a lane that doesn't change the record; [] if it may go ahead."""
     if name in PLUG_READS or name in PLUG_WORKBENCH:
@@ -2125,8 +2138,9 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         asks.append(_SKILL)
     elif tool.startswith("mcp_"):
         low = tool.lower()
-        if s.lane.locked and tool.startswith("mcp_arepo_"):
-            blocks += _lane_tool(s.lane, tool[len("mcp_arepo_"):])
+        plug_tool = _plug_tool_name(tool)
+        if s.lane.locked and plug_tool is not None:
+            blocks += _lane_tool(s.lane, plug_tool)
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
