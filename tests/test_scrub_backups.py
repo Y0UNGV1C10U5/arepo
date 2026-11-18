@@ -314,6 +314,21 @@ def test_a_backup_of_the_same_numbers_but_another_history_before_the_scrubs_line
     assert verify_backup(w.db, p)["problems"]
 
 
+def test_a_scrubbed_backup_is_proved_against_the_live_record_it_belongs_to(w, tmp_path):
+    """Against another record whose line before the scrub's own lines differs, the same valid file does not prove."""
+    do_scrub(w)
+    p = os.path.join(w.folder, w.b1)
+    j = json.load(open(p + ".scrubbed.json"))
+    assert verify_backup(w.db, p)["problems"] == []
+    elsewhere = str(tmp_path / "another_record.db")
+    shutil.copy(w.db, elsewhere)
+    c = sqlite3.connect(elsewhere)
+    force(c, "UPDATE audit SET hash = ? WHERE seq = ?", ("d" * 64, j["kept_through"]))
+    c.close()
+    problems = verify_backup(elsewhere, p)["problems"]
+    assert any(f"line {j['kept_through']}" in x for x in problems), problems
+
+
 def test_the_nightly_jobs_proof_accepts_a_scrubbed_backup(w):
     do_scrub(w)
     for n in (w.b1, w.b2, w.before):
