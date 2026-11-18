@@ -816,7 +816,10 @@ def problems(con: sqlite3.Connection, files: bool = True) -> list:
                     n = con.execute(f"SELECT count(*) FROM {t} WHERE {c} IN ({','.join('?' * len(chunk))})", chunk).fetchone()[0]
                     if n:
                         out.append(f"{n} row(s) of {t} still name something erased ({c})")
-        n = con.execute("SELECT count(*) FROM search_index WHERE object_id IN (%s)" % ",".join("?" * len(ids)), ids).fetchone()[0] if len(ids) < 900 else 0
+        n = 0                                               # in batches, like the tables above: one long document uses hundreds of numbers
+        for k in range(0, len(ids), 400):
+            chunk = ids[k:k + 400]
+            n += con.execute(f"SELECT count(*) FROM search_index WHERE object_id IN ({','.join('?' * len(chunk))})", chunk).fetchone()[0]
         if n:
             out.append(f"{n} search row(s) still hold something erased")
     return out
