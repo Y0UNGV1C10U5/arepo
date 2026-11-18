@@ -47,6 +47,9 @@ def backup(tag):
 
 con = connect(db, create=True)
 out = {"version": version}
+if args.get("legacy"):                       # a made-up old section no fingerprint was ever taken of (only a migrate vouches for it)
+    con.execute("INSERT INTO legacy_sections(section_id, heading, text) VALUES ('LS1', 'Zqleg heading', 'A made-up old section.')")
+    con.commit()
 wb.add_note(con, kind="lead", title="Zqbase unrelated note", body="Nothing to do with the rare word.", who="Hermes")
 out["x"] = wb.add_note(con, kind="memory", title="Zqolda boat at the pier", body="I remember the zqolda boat leaving.", who="Hermes")
 con.commit()
@@ -89,7 +92,7 @@ def run_old(version, args):
     return json.loads([ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")][-1][7:])
 
 
-def old_world(tmp_path, version, *, erase_it=True):
+def old_world(tmp_path, version, *, erase_it=True, legacy=False):
     """A made-up record that began at `version`, with backups made at that format; then the live record migrated forward with this
     code and the statement and then the note erased for good in it (as two erases), and a fresh backup made."""
     from arepo import erase, hidden
@@ -99,7 +102,7 @@ def old_world(tmp_path, version, *, erase_it=True):
     case.mkdir(parents=True)
     db = str(case / "case.db")
     folder = str(case / "Backups" / "arepo")
-    r = run_old(version, {"db": db, "folder": folder, "version": version})
+    r = run_old(version, {"db": db, "folder": folder, "version": version, "legacy": legacy})
     migrate(db)
     con = connect(db)
     w = World(con=con, db=db, folder=folder, root=str(case), x=r["x"], s=r["s"], tok="zqolda", stok="zqstmo", version=version,
