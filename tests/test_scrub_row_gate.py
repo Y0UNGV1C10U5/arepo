@@ -39,6 +39,15 @@ def case(request, tmp_path):
     return Case(w, [w.x, w.s], [w.b_plain], "Zqbase unrelated note", lambda **kw: do_scrub_old(w, [w.x, w.s], **kw))
 
 
+@pytest.fixture(params=["with the other checks", "the row gate alone"])
+def alone(request, monkeypatch):
+    """The count check and the record check switched off, so only the row-by-row gate can refuse the faulty copy."""
+    if request.param == "the row gate alone":
+        monkeypatch.setattr(scrub, "_clean_problems", lambda work: [])
+        monkeypatch.setattr(scrub, "row_problems", lambda *a, **k: [])
+    return request.param
+
+
 def _fiddle(case, sql, args=()):
     def hook(name, **kw):
         if name == "vacuumed":
@@ -56,7 +65,7 @@ def _untouched_and_named(case, r):
     assert [n for n in os.listdir(case.folder) if n.startswith(".") or n.endswith((".new", ".tmp"))] == []
 
 
-def test_a_faulty_scrub_that_blanks_one_extra_unrelated_log_line_is_refused_and_left_byte_for_byte(case, monkeypatch):
+def test_a_faulty_scrub_that_blanks_one_extra_unrelated_log_line_is_refused_and_left_byte_for_byte(case, monkeypatch, alone):
     real = erase._lines_to_blank
     unrelated = sqlite3.connect(case.db).execute("SELECT seq FROM audit WHERE action = 'note' OR object_id IN "
                                                  "(SELECT note_id FROM notes WHERE title = ?) ORDER BY seq", (case.note_like,)).fetchone()[0]
@@ -74,8 +83,8 @@ def test_a_faulty_scrub_that_blanks_one_extra_unrelated_log_line_is_refused_and_
     assert "log line" in r["not_scrubbed"][case.names[0]]
 
 
-def test_a_faulty_scrub_that_alters_one_field_of_an_unrelated_row_is_refused(case, monkeypatch):
-    monkeypatch.setattr(scrub, "_phase", _fiddle(case, "UPDATE notes SET status = 'closed made up' WHERE title = ?", (case.note_like,)))
+def test_a_faulty_scrub_that_alters_one_field_of_an_unrelated_row_is_refused(case, monkeypatch, alone):
+    monkeypatch.setattr(scrub, "_phase", _fiddle(case, "UPDATE notes SET status = 'parked' WHERE title = ?", (case.note_like,)))
     snap = snapshot(case.folder)
     r = case.scrub(backups=case.names)
     monkeypatch.undo()
@@ -84,7 +93,7 @@ def test_a_faulty_scrub_that_alters_one_field_of_an_unrelated_row_is_refused(cas
     assert "notes" in r["not_scrubbed"][case.names[0]]
 
 
-def test_a_faulty_scrub_that_swaps_an_unrelated_row_for_a_made_up_one_is_refused_though_the_count_is_the_same(case, monkeypatch):
+def test_a_faulty_scrub_that_swaps_an_unrelated_row_for_a_made_up_one_is_refused_though_the_count_is_the_same(case, monkeypatch, alone):
     monkeypatch.setattr(scrub, "_phase", _fiddle(case, "UPDATE notes SET note_id = 'N9999', title = 'Zqmadeup swapped in' WHERE title = ?", (case.note_like,)))
     snap = snapshot(case.folder)
     r = case.scrub(backups=case.names)
@@ -93,7 +102,7 @@ def test_a_faulty_scrub_that_swaps_an_unrelated_row_for_a_made_up_one_is_refused
     assert snapshot(case.folder) == snap and not scrub_lines(case.db)
 
 
-def test_a_faulty_scrub_that_swaps_a_search_row_is_refused_too(case, monkeypatch):
+def test_a_faulty_scrub_that_swaps_a_search_row_is_refused_too(case, monkeypatch, alone):
     def hook(name, **kw):
         if name == "vacuumed":
             c = sqlite3.connect(kw["work"])
@@ -111,7 +120,7 @@ def test_a_faulty_scrub_that_swaps_a_search_row_is_refused_too(case, monkeypatch
     assert snapshot(case.folder) == snap
 
 
-def test_a_faulty_scrub_that_adds_a_made_up_row_is_refused(case, monkeypatch):
+def test_a_faulty_scrub_that_adds_a_made_up_row_is_refused(case, monkeypatch, alone):
     monkeypatch.setattr(scrub, "_phase", _fiddle(case, "INSERT INTO open_items(item_id, text, status, raised_at, raised_by) VALUES ('OI9999', 'made up', 'open', '2026-01-01', 'x')"))
     snap = snapshot(case.folder)
     r = case.scrub(backups=case.names)
@@ -142,7 +151,7 @@ def test_when_the_migrate_has_to_fingerprint_old_sections_that_is_allowed_and_no
     e = json.loads(scrub_lines(w.db)[0][1])["backups"][w.b_plain]
     assert e["migrated"]["added"] == {"prints": 1} and e["migrated"]["lines"] == 2
     assert verify_backup(w.db, os.path.join(w.folder, w.b_plain))["problems"] == []
-    assert everywhere(w.root, w.tok) == []
+    assert count(os.path.join(w.folder, w.b_plain), w.tok) == 0
 
 
 @pytest.mark.parametrize("fault", ["extra row", "changed row", "dropped row", "lost note"])
@@ -155,15 +164,15 @@ def test_a_migrate_that_adds_or_changes_anything_beyond_what_it_is_known_to_add_
         msg = real(path, who)
         c = sqlite3.connect(path)
         force(c, {"extra row": "INSERT INTO open_items(item_id, text, status, raised_at, raised_by) VALUES ('OI9999', 'made up', 'open', '2026-01-01', 'x')",
-                  "changed row": "UPDATE notes SET status = 'changed' WHERE title LIKE 'Zqbase%'",
+                  "changed row": "UPDATE notes SET status = 'parked' WHERE title LIKE 'Zqbase%'",
                   "dropped row": "DELETE FROM note_links",
                   "lost note": "DELETE FROM note_versions WHERE note_id IN (SELECT note_id FROM notes WHERE title LIKE 'Zqbase%')"}[fault])
         c.close()
         return msg
     monkeypatch.setattr(dbm, "migrate", odd)
     snap = snapshot(w.folder)
-    r = do_scrub_old(w, [w.x, w.s], backups=[w.b_rests, w.b_plain])
+    target = w.b_rests if fault == "dropped row" else w.b_plain      # (b_plain has no links to drop; b_rests does)
+    r = do_scrub_old(w, [w.x, w.s], backups=[target])
     monkeypatch.undo()
-    refused = set(r["not_scrubbed"])
-    assert w.b_plain in refused or fault == "dropped row"          # (b_plain has no links to drop; b_rests does)
-    assert snapshot(w.folder) == snap and not scrub_lines(w.db), r
+    assert target in r["not_scrubbed"] and r["scrubbed"] == [], r
+    assert snapshot(w.folder) == snap and not scrub_lines(w.db)

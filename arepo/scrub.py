@@ -23,11 +23,13 @@ the ones the scrub's own take-out line says went. The `scrub` line is an extra c
 """
 from __future__ import annotations
 
+import collections
 import datetime as _dt
 import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 
 from . import erase, hidden
@@ -648,8 +650,10 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     _phase("unpacked", work=work)
     from .db import connect
     migrated = None
+    base_bytes = data
     if e.get("earlier"):
         migrated = _bring_up(work, data, e)
+        base_bytes = migrated.pop("base_bytes")
     wc = connect(work)
     try:
         wc.execute("PRAGMA journal_mode = DELETE")
@@ -670,6 +674,11 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
                 hidden.take_out(wc, view, who=who, why=HIDE_WHY, preview_sha256=hidden.preview(wc, view)["preview_sha256"])
             _phase("taken out of view", work=work)
             plan = erase._plan(wc, present)
+            ref = _open_mem(wc.serialize())           # the copy just before the erase: what the plan accounts for is worked out from it
+            try:
+                exp = _expected(ref, plan, view, present)
+            finally:
+                ref.close()
             block = erase._blockers(wc, plan["specs"], set(present))
             if block:
                 raise _Left("not scrubbed, because " + "; ".join(f"{b['id']} ({b['kind']}) {b['how']}" for b in block) + " -- it rests on it there: "
@@ -687,7 +696,7 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     finally:
         wc.close()
     _phase("vacuumed", work=work)
-    problems = _check_copy(work, kept, before, migrated)
+    problems = _check_copy(work, kept, before, migrated, {"base": base_bytes, "exp": exp})
     if problems:
         raise _Left("not scrubbed: the rows don't add up after the change (" + "; ".join(problems) + "): left exactly as it is")
     wc = connect(work)
@@ -755,8 +764,12 @@ def _bring_up(work: str, data: bytes, e: dict) -> dict:
             info["added"]["prints"] = d
         elif d:
             bad.append(f"{t} gained {d} row(s) the bring-up isn't known to add")
-    if bad or _migrate_lines_problems(lines, info):
-        raise _Left("not scrubbed: bringing it up changed more than a migrate of this format should (" + "; ".join(bad + _migrate_lines_problems(lines, info)) + "): left exactly as it is")
+    with open(work, "rb") as f:
+        base_bytes = f.read()
+    bad += _migrate_lines_problems(lines, info) + _migrate_gate(data, base_bytes, info)
+    if bad:
+        raise _Left("not scrubbed: bringing it up changed more than a migrate of this format should (" + "; ".join(bad) + "): left exactly as it is")
+    info["base_bytes"] = base_bytes
     return info
 
 
@@ -783,12 +796,19 @@ def _clean_problems(work: str) -> list:
         c.close()
 
 
-def _check_copy(work: str, kept: int, before: dict, migrated=None) -> list:
+def _check_copy(work: str, kept: int, before: dict, migrated=None, gate=None) -> list:
     """The scrub's own look at its work file before anything is replaced: whole, its chain proves, the record check is clean, and no
     row went that its own erase line doesn't account for."""
     c = _ro(work)
     try:
-        return _clean_problems(work) + row_problems(c, kept, before, migrated)
+        out = _clean_problems(work) + row_problems(c, kept, before, migrated)
+        if gate:
+            base = _open_mem(gate["base"])
+            try:
+                out += _gate_problems(c, base, gate["exp"])
+            finally:
+                base.close()
+        return out
     finally:
         c.close()
 
@@ -859,3 +879,216 @@ def _clear_stale(folder: str, keep_names: list) -> None:
     for n in os.listdir(folder):
         if n.startswith(".") and ".scrub-" in n and not any(n.startswith(f".{k}.scrub-") for k in keep_names):
             _remove(os.path.join(folder, n))
+
+
+# ------------------------------------------------------------------------------------------------------------ the row-by-row gate
+# Before anything is replaced the scrub looks at the work copy against the copy it started from (the unpacked backup; for an earlier
+# format the same backup right after its bring-up), table by table, row by row (a fingerprint of every row, compared as multisets).
+# The new copy must equal the old one MINUS exactly what erase's own plan removes, with only these differences allowed:
+#   - the rows the plan's deletes remove (selected on the copy BEFORE the erase, never from the copy afterwards);
+#   - the log lines erase's own `_lines_to_blank` says to blank (taken from the function as it was when this module was loaded, and
+#     each must also name or belong to an erased thing): same seq, same fingerprint, words gone, nothing else changed;
+#   - the scrub's own new lines: one take-out-of-view line per thing it had to hide first, and the erase line, nothing more;
+#     with the take-out-table rows that go with them;
+#   - the search index's rows of the things that went (taken from the index itself, row by row).
+# The search index's own storage tables (search_index_data, _idx, _content, _docsize, _config) are not compared directly: they are
+# the inside of the index and change with the clean-up; its content is compared through the index. No table is treated as derived
+# and skipped: every other table, including `meta`, `prints`, `erasing`, is compared as it stands.
+_ORIGINAL_LINES_TO_BLANK = erase._lines_to_blank
+_FTS = "search_index"
+
+
+def _tables(c: sqlite3.Connection) -> list:
+    return [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                    "AND name NOT LIKE 'search_index\\_%' ESCAPE '\\' ORDER BY name")]
+
+
+def _columns(c: sqlite3.Connection, t: str) -> list:
+    return [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]
+
+
+def _row_hash(r) -> str:
+    return hashlib.sha256(repr(tuple(r)).encode("utf-8")).hexdigest()
+
+
+def _rows(c: sqlite3.Connection, t: str, cols=None, where="", args=()) -> "collections.Counter":
+    cols = cols or _columns(c, t)
+    q = f'SELECT {", ".join(chr(34) + k + chr(34) for k in cols)} FROM "{t}"' + (f" WHERE {where}" if where else "")
+    return collections.Counter(_row_hash(r) for r in c.execute(q, args))
+
+
+def _nonword(n: int, what: str) -> str:
+    return f"{n} {what}"
+
+
+def _expected(ref: sqlite3.Connection, plan: dict, view: list, present: list) -> dict:
+    """What erase's own plan accounts for, worked out on the copy as it stands just BEFORE the erase (taken out of view already).
+    Raises _Left for a plan this check can't account for row by row."""
+    specs = plan["specs"]
+    ids = set()
+    for s in specs:
+        ids |= s["ids"]
+    removed, search_ids, own_files, gone = {}, set(), set(), set()
+    for s in specs:
+        if s["kind"] == "front":
+            for (d,) in ref.execute("SELECT draft_id FROM drafts WHERE front_id = ?", (s["id"],)).fetchall():
+                if d not in ids:
+                    raise _Left(f"not scrubbed: {s['id']} is a front with a draft ({d}) on it, which erasing changes in more ways than this check can account for "
+                                "row by row: left exactly as it is")
+        for t, where, args in s["deletes"]:
+            removed.setdefault(t, set()).update(_rows(ref, t, None, where, args))
+        search_ids |= set(s["search_ids"])
+        own_files |= {f["place"] for f in s["files"]}
+        gone |= {r["seq"] for r in erase._rows_of(ref, s).get("front_changes", [])}
+    blank = {seq: row for seq, (row, _) in _ORIGINAL_LINES_TO_BLANK(ref, ids, gone, own_files).items()}
+    token = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True)) + r")(?![A-Za-z0-9])")
+    for seq, row in blank.items():             # a second, plainer rule: only a line of an erased thing, or one that names it, may be blanked
+        d = json.loads(row["detail_json"])
+        if row["object_id"] not in ids and not any(token.search(x) for x in erase._leaves(d)) and not (row["action"] == "arrive" and set(d.get("in_tray") or []) & ids):
+            raise _Left(f"not scrubbed: the erase's plan would blank log line {seq}, which isn't about the erased things: left exactly as it is")
+    return {"removed": removed, "search_ids": search_ids, "blank": set(blank), "view": list(view), "present": list(present)}
+
+
+def _gate_problems(final: sqlite3.Connection, base: sqlite3.Connection, exp: dict) -> list:
+    out = []
+    objs = lambda c: set(tuple(r) for r in c.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+                                                    "AND name NOT LIKE 'search_index\\_%' ESCAPE '\\'"))
+    if objs(final) != objs(base):
+        out.append("the tables, triggers or indexes of the new copy aren't the old copy's")
+    tb, tf = _tables(base), _tables(final)
+    if tb != tf:
+        return out + [f"the new copy's tables aren't the old copy's ({', '.join(sorted(set(tb) ^ set(tf)))})"]
+    for t in tb:
+        if t in ("audit", "taken_out"):
+            continue
+        if _columns(base, t) != _columns(final, t):
+            out.append(f"{t}: its columns aren't the old copy's")
+            continue
+        b, f = _rows(base, t), _rows(final, t)
+        if t == _FTS:
+            rem_rows = set()
+            for sid in exp["search_ids"]:
+                rem_rows |= set(_rows(base, t, None, "object_id = ?", (sid,)))
+            rem = rem_rows
+        else:
+            rem = exp["removed"].get(t, set())
+        want = collections.Counter({h: n for h, n in b.items() if h not in rem})
+        if f != want:
+            extra, missing = sum((f - want).values()), sum((want - f).values())
+            out.append(f"{t}: {extra} row(s) in the new copy that the old copy and the erase's plan don't account for (changed or made up), "
+                       f"{missing} row(s) of the old copy gone that the plan doesn't remove")
+    out += _audit_problems(final, base, exp) + _taken_out_problems(final, base, exp)
+    return out
+
+
+def _audit_problems(final, base, exp) -> list:
+    out = []
+    cols = [k for k in _columns(base, "audit")]
+    brows = {r["seq"]: r for r in base.execute("SELECT * FROM audit")}
+    frows = {r["seq"]: r for r in final.execute("SELECT * FROM audit")}
+    top = max(frows) if frows else 0
+    base_max = max(brows) if brows else 0
+    extra_blank, not_blank, changed, gone = [], [], [], []
+    for seq, r in brows.items():
+        f = frows.get(seq)
+        if f is None:
+            gone.append(seq)
+            continue
+        if any(f[c] != r[c] for c in cols if c != "detail_json"):
+            changed.append(seq)
+        blanked_now = f["detail_json"] != r["detail_json"]
+        if seq in exp["blank"]:
+            if f["detail_json"] != canonical({"taken out": top}):
+                not_blank.append(seq)
+        elif blanked_now:
+            extra_blank.append(seq)
+    if gone:
+        out.append(_nonword(len(gone), "log line(s) of the old copy are gone"))
+    if changed:
+        out.append(_nonword(len(changed), "log line(s) changed in more than their words"))
+    if extra_blank:
+        out.append(_nonword(len(extra_blank), "log line(s) were blanked or changed that the erase's own plan doesn't account for"))
+    if not_blank:
+        out.append(_nonword(len(not_blank), "log line(s) the plan blanks were not blanked as it says"))
+    new = sorted(s for s in frows if s > base_max)
+    if len(new) != len(exp["view"]) + 1:
+        out.append(f"the new copy has {len(new)} new log line(s), but the scrub's own are {len(exp['view']) + 1}")
+        return out
+    for seq, i in zip(new, exp["view"]):
+        r = frows[seq]
+        d = json.loads(r["detail_json"])
+        if r["action"] != "take-out" or r["object_id"] != i or d.get("change") != "out of view":
+            out.append(f"new log line {seq} isn't the take-out-of-view line for {i}")
+    last = frows[new[-1]]
+    d = json.loads(last["detail_json"])
+    if last["action"] != "take-out" or d.get("change") != "erased" or {it.get("id") for it in d.get("items") or []} != set(exp["present"]):
+        out.append("the scrub's last new log line isn't the erase line for exactly the things named")
+    elif {int(k) for k in (d.get("blanked") or {})} != exp["blank"]:
+        out.append("the erase line says other log lines were blanked than the plan accounts for")
+    return out
+
+
+def _taken_out_problems(final, base, exp) -> list:
+    cols = _columns(base, "taken_out")
+    if cols != _columns(final, "taken_out"):
+        return ["taken_out: its columns aren't the old copy's"]
+    b, f = _rows(base, "taken_out"), _rows(final, "taken_out")
+    out = []
+    if b - f:
+        out.append("taken_out: a row of the old copy is gone or changed")
+    extra = f - b
+    new = [(r["item_id"], r["change"]) for r in final.execute("SELECT item_id, change, " + ", ".join(k for k in cols if k not in ("item_id", "change")) + " FROM taken_out")
+           if _row_hash(tuple(r[k] for k in cols)) in extra]
+    want = sorted([(i, "out of view") for i in exp["view"]] + [(i, "erased") for i in exp["present"]])
+    if sorted(new) != want:
+        out.append("taken_out: the new rows aren't exactly the scrub's own (one per thing taken out of view, one per thing erased)")
+    return out
+
+
+def _migrate_gate(orig_bytes: bytes, base_bytes: bytes, info: dict) -> list:
+    """After a bring-up: the migrated copy equals the backup as it was, table by table, row by row (looking only at the columns the old
+    table had), except for what a migrate of this format adds and nothing else: its own `migrate` line (and the `fingerprint` line, with
+    the fingerprints themselves, when the backup had none), the new schema number, and tables the new format made, which must be empty."""
+    o, b = _open_mem(orig_bytes), _open_mem(base_bytes)
+    out = []
+    try:
+        to, tb = _tables(o), _tables(b)
+        for t in to:
+            if t not in tb:
+                out.append(f"{t} is gone after the bring-up")
+        for t in tb:
+            if t not in to and t != "audit" and b.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]:
+                out.append(f"{t}, a table the new format made, isn't empty after the bring-up")
+        for t in to:
+            if t not in tb:
+                continue
+            cols = _columns(o, t)
+            if not set(cols) <= set(_columns(b, t)):
+                out.append(f"{t} lost a column in the bring-up")
+                continue
+            ro, rb = _rows(o, t, cols), _rows(b, t, cols)
+            if t == "meta":
+                mo = {r[0]: r[1] for r in o.execute("SELECT key, value FROM meta")}
+                mb = {r[0]: r[1] for r in b.execute("SELECT key, value FROM meta")}
+                mo["schema_version"] = SCHEMA_VERSION
+                if mo != mb:
+                    out.append("meta: the bring-up changed more than the schema number")
+            elif t == "prints":
+                add = info["added"].get("prints", 0)
+                if ro - rb or sum((rb - ro).values()) != add:
+                    out.append(f"prints: the bring-up changed fingerprints that were there, or added other than the {add} it vouched for")
+                elif add:
+                    seqs = [r[0] for r in b.execute("SELECT DISTINCT seq FROM prints WHERE seq > ?", (info["kept_through"],))]
+                    if len(seqs) != 1 or b.execute("SELECT count(*) FROM prints WHERE seq = ?", (seqs[0],)).fetchone()[0] != add:
+                        out.append("prints: the fingerprints it added aren't the ones of its own `fingerprint` line")
+            elif t == "audit":
+                seqs = {r[0] for r in o.execute("SELECT seq FROM audit")}
+                old_in_new = _rows(b, t, cols, f"seq IN ({','.join(str(s) for s in sorted(seqs))})" if seqs else "0")
+                if ro != old_in_new:
+                    out.append("audit: the bring-up changed log lines that were there")
+            elif ro != rb:
+                out.append(f"{t}: the bring-up changed it ({sum((rb - ro).values())} row(s) new or changed, {sum((ro - rb).values())} gone)")
+    finally:
+        o.close()
+        b.close()
+    return out
