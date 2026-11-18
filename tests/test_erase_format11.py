@@ -110,7 +110,8 @@ GUARDS = {
 
 def test_the_list_below_names_every_trigger_that_changed():
     changed = set(erase_triggers())
-    assert changed == set(GUARDS) | {"audit_no_update"}, sorted(changed ^ (set(GUARDS) | {"audit_no_update"}))
+    # erasing_only_by_erase (added on review, hostile case 1): the door table `erasing` accepts rows only from the erase's own connection
+    assert changed == set(GUARDS) | {"audit_no_update", "erasing_only_by_erase"}, sorted(changed ^ (set(GUARDS) | {"audit_no_update", "erasing_only_by_erase"}))
     unchanged_deletes = {st.split()[5] for st in schema_statements("CREATE TRIGGER") if "BEFORE DELETE" in st and st.split()[5] not in changed}
     # these stay absolute: nothing can ever delete them, erasing or not
     assert unchanged_deletes == {"taken_out_no_delete", "audit_no_delete", "channel_reads_no_delete", "prints_no_delete", "legacy_sections_no_delete"}
@@ -134,6 +135,8 @@ def test_each_changed_trigger_still_refuses_every_delete_but_the_erase_paths(pla
         con.execute(f"DELETE FROM {table} WHERE {where}", args)
     assert count() == 1
     # 2. so is one with somebody else's id in `erasing`
+    # these tests stand in for the erase path, which is the one connection that may fill `erasing` (it registers this function)
+    con.create_function("arepo_erasing", 0, lambda: 1)
     con.execute("INSERT INTO erasing(item_id) VALUES ('NOT-THIS-ONE')")
     with pytest.raises(sqlite3.DatabaseError):
         con.execute(f"DELETE FROM {table} WHERE {where}", args)
@@ -187,6 +190,8 @@ def test_the_log_still_refuses_every_delete_and_every_change_but_the_blanking(pl
     con, db, ids, words = planted
     last = con.execute("SELECT * FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
     first = con.execute("SELECT * FROM audit ORDER BY seq LIMIT 1").fetchone()
+    # these tests stand in for the erase path, which is the one connection that may fill `erasing` (it registers this function)
+    con.create_function("arepo_erasing", 0, lambda: 1)
     con.execute("INSERT INTO erasing(item_id) VALUES (?)", (last["object_id"] or "x",))
     with pytest.raises(sqlite3.DatabaseError):
         con.execute("DELETE FROM audit WHERE seq = ?", (first["seq"],))                       # delete: absolute

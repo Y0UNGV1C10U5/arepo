@@ -160,6 +160,7 @@ def test_a_stray_row_in_erasing_is_caught_by_the_record_check_and_cannot_be_plan
     """What a stray row would do (proved, not assumed): it opens the delete trigger for that id, and the check goes red."""
     con, db, ids, words = planted
     n = ids["working note"]
+    con.create_function("arepo_erasing", 0, lambda: 1)     # plant it the only way the record now allows, to see what it would do
     con.execute("INSERT INTO erasing(item_id) VALUES (?)", (n,))
     con.commit()
     c2 = connect(db)
@@ -171,6 +172,7 @@ def test_a_stray_row_in_erasing_is_caught_by_the_record_check_and_cannot_be_plan
 def test_a_stray_row_in_erasing_only_opens_that_ids_triggers(planted):
     con, db, ids, words = planted
     n, other = ids["working note"], ids["front"]
+    con.create_function("arepo_erasing", 0, lambda: 1)
     con.execute("INSERT INTO erasing(item_id) VALUES (?)", (n,))
     con.commit()
     with pytest.raises(sqlite3.DatabaseError):
@@ -324,3 +326,14 @@ def test_only_the_owner_erases(planted):
             assert not erased or who == "andy" , f"{who!r} was allowed to erase"
         if erased:
             break
+
+
+def test_the_erase_does_not_leave_its_key_on_the_connection(planted):
+    """After an erase on a connection, a plain INSERT into erasing on that same connection is refused again."""
+    con, db, ids, words = planted
+    erase_now(con, ids["open item"])
+    con.commit()
+    with pytest.raises(sqlite3.DatabaseError):
+        con.execute("INSERT INTO erasing(item_id) VALUES (?)", (ids["working note"],))
+    con.rollback()
+    assert erasing_rows(db) == []

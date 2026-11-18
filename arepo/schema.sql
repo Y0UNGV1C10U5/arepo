@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS erasing (
   item_id TEXT PRIMARY KEY
 );
+-- A row here opens the "no delete" triggers for that id, so nothing but arepo.erase may write one: the erase registers the SQL
+-- function arepo_erasing() on its own connection for the moment it fills this table. Any other writer (a stray statement, another
+-- program, a future code path) has no such function: its insert fails ("no such function"), and nothing is opened.
+CREATE TRIGGER IF NOT EXISTS erasing_only_by_erase BEFORE INSERT ON erasing WHEN arepo_erasing() IS NOT 1
+BEGIN SELECT RAISE(ABORT, 'Only an erase for good fills the table erasing.'); END;
 
 CREATE TABLE IF NOT EXISTS cases (
   case_id       TEXT PRIMARY KEY,

@@ -665,8 +665,12 @@ def _transaction(con, plan, originals, who, why, fp) -> dict:
             for (d,) in con.execute("SELECT draft_id FROM drafts WHERE front_id = ? AND draft_id NOT IN (%s)" % ",".join("?" * len(ids)), (s["id"], *ids)).fetchall():
                 lanes.update(con, lanes.DRAFT, d, {"front_id": lanes.CLEAR}, who=who, why=f"its front {s['id']} was erased")
     con.execute("PRAGMA defer_foreign_keys = ON")      # a statement and the note it came from may go in either order: checked at the end
-    for i in ids:
-        con.execute("INSERT OR IGNORE INTO erasing(item_id) VALUES (?)", (i,))
+    con.create_function("arepo_erasing", 0, lambda: 1)  # the one connection the table `erasing` accepts rows from (see schema.sql)
+    try:
+        for i in ids:
+            con.execute("INSERT OR IGNORE INTO erasing(item_id) VALUES (?)", (i,))
+    finally:
+        con.create_function("arepo_erasing", 0, None)
     items, links_removed, gone_changes = [], [], set()
     for s in specs:
         rows = _rows_of(con, s)
