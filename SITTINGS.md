@@ -906,3 +906,5 @@ in the main profile, under Claude's baton brief of that date)
 
 
 - 18 November 2026, 6:42 pm: go-live v11 DONE (setup log 461). Live: Arepo ccd3e81 = R125 (erase's leftover check past 900 numbers) and R124 (a busy record says busy; the no-AI jobs end with one line). No record or rules change. The backup scrub is held (branches scrub-backups 0ca61aa and scrub-older 8f1ba28, neither merged). R126 (an Inbox-arrival test fails now and then) is open.
+
+- 19 November 2026, 2:35 am: go-live v12 DONE (setup log 463). Live: Arepo 9a518dc = the backup scrub (R101's last part; Claude read it twice; its required changes in) and the nightly proof's busy fix; rules SOUL v1.22. Next: R127 (Hillside lanes).
