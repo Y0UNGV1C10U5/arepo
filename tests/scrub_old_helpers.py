@@ -7,10 +7,12 @@ live made-up record forward and carries on (hides, erases, takes a fresh backup)
 
 The tests need the history: they look in AREPO_OLD_CODE_REPO (a folder with a .git) if it is set, else in the clone the tests sit in.
 """
+import atexit
 import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -80,6 +82,7 @@ def old_code(version):
     arch = subprocess.run(["git", "-C", repo, "archive", OLD_COMMITS[version]], capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", dest], input=arch, check=True)
     _code_cache[version] = dest
+    atexit.register(shutil.rmtree, dest, True)
     return dest
 
 
