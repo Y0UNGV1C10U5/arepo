@@ -31,7 +31,8 @@ import os
 import sqlite3
 
 from . import erase, hidden
-from .db import ArepoError, SCHEMA_VERSION, audit, begin_write, canonical, is_busy, sha256_file
+from . import db as _db
+from .db import ArepoError, MIGRATES_FROM, SCHEMA_VERSION, audit, begin_write, canonical, is_busy, sha256_file
 
 SCRUBBED = ".scrubbed.json"
 HIDE_WHY = "Taken out of view first, as in the live record, so that it could be erased in this older backup too."
@@ -158,11 +159,35 @@ def _ro(path: str) -> sqlite3.Connection:
 
 
 # ------------------------------------------------------------------------------------------------------------ the proof
-def row_problems(con: sqlite3.Connection, kept_through: int, before: dict) -> list:
-    """What is wrong with the rows of a scrubbed copy: after the line `kept_through` there are only the scrub's own take-out lines,
-    and no table has fewer rows than it had before minus the rows its own erase line says went."""
+def _migrate_lines_problems(rows: list, migrated: dict) -> list:
+    """The lines a bring-up added right after `kept_through`, in order: the fingerprint line only when it added fingerprints, then
+    exactly one `migrate` line that says from which format to which."""
+    want = (["fingerprint"] if migrated.get("added", {}).get("prints") else []) + ["migrate"]
+    got = [r["action"] for r in rows[:migrated.get("lines", len(want))]]
+    out = []
+    if got != want or migrated.get("lines") != len(want):
+        out.append(f"the lines after line {rows[0]['seq'] - 1 if rows else '?'} aren't the bring-up's own ({', '.join(got) or 'none'}; expected {', '.join(want)})")
+        return out
+    try:
+        d = json.loads(rows[len(want) - 1]["detail_json"])
+    except ValueError:
+        return ["its `migrate` line can't be read"]
+    if d.get("from") != migrated.get("from") or d.get("to") != migrated.get("to") or d.get("to") != SCHEMA_VERSION:
+        out.append("its `migrate` line doesn't say what the scrub recorded (from which format, to which)")
+    return out
+
+
+def row_problems(con: sqlite3.Connection, kept_through: int, before: dict, migrated=None) -> list:
+    """What is wrong with the rows of a scrubbed copy: after the line `kept_through` there are only the scrub's own lines (when the
+    backup was brought up first: exactly the bring-up's own lines, then take-out lines), and no table has fewer rows than it had
+    before (plus exactly what the bring-up added, as the scrub recorded it) minus the rows its own erase line says went."""
     out = []
     rows = con.execute("SELECT seq, action, detail_json FROM audit WHERE seq > ? ORDER BY seq", (kept_through,)).fetchall()
+    allowed = {}
+    if migrated:
+        out += _migrate_lines_problems(rows, migrated)
+        rows = rows[migrated.get("lines", 0):]
+        allowed = dict(migrated.get("added") or {})
     removed = {}
     for r in rows:
         if r["action"] != "take-out":
@@ -178,7 +203,7 @@ def row_problems(con: sqlite3.Connection, kept_through: int, before: dict) -> li
                 removed[t] = removed.get(t, 0) + n
     after = counts(con)
     for t, n in (before or {}).items():
-        want = n - removed.get(t, 0)
+        want = n + allowed.get(t, 0) - removed.get(t, 0)
         if after.get(t, 0) < want:
             out.append(f"{t} has {after.get(t, 0)} rows but at least {want} were expected: a row went that its erase line doesn't account for")
     return out
@@ -240,7 +265,7 @@ def proof(con: sqlite3.Connection, live_path: str, backup_path: str, sha: str):
         if not bk or bk[0] != first.get("kept_hash") or (lv and bk and bk[0] != lv[0]):
             p.append(f"its line {kept} isn't the live record's line {kept} (the same fingerprint): it isn't a copy of this record as it was")
         p += _own_lines_ok(con, kept, last.get("added_total"))
-        p += row_problems(con, kept, first.get("before") or {})
+        p += row_problems(con, kept, first.get("before") or {}, first.get("migrated"))
         notes = [f"scrubbed: its own log ends in its own take-out line; line {kept} is the live record's line {kept}, and the live log's `scrub` line "
                  f"(line {last['seq']}) names this file"]
         return p, notes, True
@@ -264,7 +289,7 @@ def _classify(live: sqlite3.Connection, live_path: str, path: str, ids: list, ki
     name = os.path.basename(path)
     st = os.stat(path)
     e = {"name": name, "kind": kind, "path": path, "made": _iso(st.st_mtime), "size": st.st_size, "sha256": sha256_file(path),
-         "state": "", "reason": "", "hold": [], "chain": []}
+         "state": "", "reason": "", "hold": [], "chain": [], "format": "", "earlier": False}
     try:
         _inspect(live, live_path, path, ids, kind, e)
     except _Left as x:
@@ -285,6 +310,7 @@ def _inspect(live, live_path, path, ids, kind, e) -> None:
     try:
         data = _read_gz_or_plain(path)
         mem = _open_mem(data)
+        view = mem
     except (OSError, EOFError, sqlite3.DatabaseError, ValueError, gzip.BadGzipFile) as x:
         raise _Left(f"it can't be opened ({type(x).__name__}), so nothing can be said about what it holds: left alone") from None
     try:
@@ -296,10 +322,21 @@ def _inspect(live, live_path, path, ids, kind, e) -> None:
             raise _Left(f"it can't be opened ({x}), so nothing can be said about what it holds: left alone") from None
         if ok != "ok":
             raise _Left("it isn't whole (SQLite's own check fails): left alone")
+        e["format"] = version
         if version != SCHEMA_VERSION:
-            raise _Left(f"it was made by an earlier format (schema {version}); this Arepo reads schema {SCHEMA_VERSION} and can't change it safely. "
-                        "It is left alone and still holds the thing")
+            if version not in MIGRATES_FROM:
+                newer = isinstance(version, str) and version.isdigit() and int(version) > int(SCHEMA_VERSION)
+                raise _Left(f"it was made by {'a newer Arepo than this one ' if newer else ''}(schema {version}; this Arepo reads schema {SCHEMA_VERSION}) and "
+                            + ("can't be read safely" if newer else "this Arepo can't bring it up to the current format") + ". It is left alone and still holds the thing")
+            e["earlier"] = True
+            try:                      # the same all-or-nothing code the real scrub will run on its private copy, here on a copy in memory: nothing is written
+                view = _open_mem(data)
+                _db.migrate_open(view, "(a copy of the backup, in memory)", "arepo")
+            except Exception as x:
+                raise _Left(f"it is at an earlier format (schema {version}) and can't be brought up to the current one ({x}): left alone and still holds the thing") from None
         meta = os.path.isfile(path + SCRUBBED)
+        if meta and e["earlier"]:
+            raise _Left("it is at an earlier format but has a NAME.scrubbed.json beside it, which a scrub never leaves on an earlier format: left alone")
         e["chain"] = _chain(live, name) if meta else []
         if meta:
             from .db import verify_backup
@@ -311,23 +348,28 @@ def _inspect(live, live_path, path, ids, kind, e) -> None:
             lrow = live.execute("SELECT hash FROM audit WHERE seq = ?", (last["seq"],)).fetchone() if last else None
             if last is None or not lrow or lrow[0] != last["hash"]:
                 raise _Left("it isn't a copy of this record (its last log entry isn't in the live record's log with the same fingerprint): left alone")
-        held = [i for i in ids if hidden.kind_of(mem, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
+        held = [i for i in ids if hidden.kind_of(view, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
         e["hold"] = held
         if not held:
             e["state"] = "holds nothing"
             return
-        block = erase._blockers(mem, [{"kind": hidden.kind_of(mem, i), "id": i} for i in held], set(held))
+        block = erase._blockers(view, [{"kind": hidden.kind_of(view, i), "id": i} for i in held], set(held))
         if block:
             raise _Left("not scrubbed, because " + "; ".join(f"{b['id']} ({b['kind']}) {b['how']}" for b in block)
                         + f" -- it rests on it there. Erasing {', '.join(sorted({b['of'] for b in block}))} in this older backup would leave a backup that "
                         "can't be restored, so it is left exactly as it is and still holds it. Erase those in the live record too and name them in the "
                         "same command")
         e["state"] = "holds it"
+        if e["earlier"]:
+            e["reason"] = (f"it is at an earlier format (schema {version}) and will be brought up to the current one as part of the "
+                           f"scrub (to schema {SCHEMA_VERSION}), in a private copy beside it; the older Arepo can no longer open this {'record file' if kind == 'record' else 'backup'} afterwards")
     finally:
         mem.close()
+        if view is not mem:
+            view.close()
 
 
-def _selection(live, live_path, folder, ids, backups, records) -> list:
+def _selection(live, live_path, folder, ids, backups, records, bring_up=False) -> list:
     out = []
     names = _names(folder)
     if backups:
@@ -338,16 +380,16 @@ def _selection(live, live_path, folder, ids, backups, records) -> list:
     for n in names:
         out.append(_classify(live, live_path, os.path.join(folder, n), ids, "backup"))
     for r in dict.fromkeys(records or ()):
-        out.append(_record(live, live_path, r, ids))
+        out.append(_record(live, live_path, r, ids, bring_up))
     return out
 
 
-def _record(live, live_path, given: str, ids: list) -> dict:
+def _record(live, live_path, given: str, ids: list, bring_up=False) -> dict:
     """An older record kept beside the live one, named one by one. One at an earlier format is refused plainly, never migrated."""
     root = os.path.dirname(live_path)
     path = given if os.path.isabs(given) else os.path.join(root, given)
     name = os.path.basename(path)
-    e = {"name": name, "kind": "record", "path": path, "made": "", "size": 0, "sha256": "", "state": "not scrubbed", "reason": "", "hold": [], "chain": []}
+    e = {"name": name, "kind": "record", "path": path, "made": "", "size": 0, "sha256": "", "state": "not scrubbed", "reason": "", "hold": [], "chain": [], "format": "", "earlier": False}
     if not os.path.isfile(path):
         e["reason"] = "there is no such file"
         return e
@@ -366,11 +408,18 @@ def _record(live, live_path, given: str, ids: list) -> dict:
     except sqlite3.Error:
         raise ArepoError(f"{name} can't be opened as an Arepo record, so it can't be scrubbed. It is left alone. Nothing was changed.") from None
     v = v[0] if v else None
-    if v != SCHEMA_VERSION:
+    if v != SCHEMA_VERSION and v not in MIGRATES_FROM:
+        newer = isinstance(v, str) and v.isdigit() and int(v) > int(SCHEMA_VERSION)
+        raise ArepoError(f"{name} was made by {'a newer Arepo than this one ' if newer else ''}(format {v}; this Arepo reads format {SCHEMA_VERSION}) and "
+                         + ("can't be read safely" if newer else "this Arepo can't bring it up to the current format") + f", so it can't be scrubbed here. It still holds "
+                         "whatever it held and is not changed. Nothing was changed.")
+    if v != SCHEMA_VERSION and not bring_up:
         raise ArepoError(
             f"{name} is an older record (format {v}); this Arepo reads format {SCHEMA_VERSION} and can't open it, and it is not changed or migrated "
-            "here. It still holds whatever it held. What to do: scrub it with the Arepo that made it (tell Andy: it needs a build session), or leave "
-            "it and accept that it still holds the erased thing, or take it out of the way yourself once you no longer need the way back. Nothing was changed.")
+            "here. It still holds whatever it held. What to do: the same scrub can bring it up to the current format as it scrubs it, if Andy adds "
+            f"--bring-up-older-records (after that the older Arepo can no longer open that record file); or scrub it with the Arepo that made it (tell Andy: "
+            "it needs a build session), or leave it and accept that it still holds the erased thing, or take it out of the way yourself once you no "
+            "longer need the way back. Nothing was changed.")
     try:
         _inspect(live, live_path, path, ids, "record", e)
     except _Left as x:
@@ -440,46 +489,48 @@ def _written(path: str, e: dict) -> bool:
 
 def _listing(sel: list) -> list:
     return [{"name": e["name"], "kind": e["kind"], "made": e["made"], "size": e["size"], "sha256": e["sha256"], "state": e["state"],
-             "reason": e["reason"]} for e in sel]
+             "reason": e["reason"], "format": e.get("format", ""), "brought_up": bool(e.get("earlier")) and e["state"] in ("holds it", "scrubbed")} for e in sel]
 
 
-def preview(con: sqlite3.Connection, ids, backups=None, records=()) -> dict:
+def preview(con: sqlite3.Connection, ids, backups=None, records=(), bring_up_older_records=False) -> dict:
     """Which backup files still hold these erased things (names, dates, sizes, never their words), which would be scrubbed, which are
     left alone and why, and a fingerprint the real run must match. A plain read: nothing is written."""
     try:
-        return _preview(con, ids, backups, records)
+        return _preview(con, ids, backups, records, bring_up_older_records)
     except sqlite3.OperationalError as e:
         if is_busy(e):
             raise ArepoError(BUSY) from None
         raise
 
 
-def _preview(con, ids, backups, records) -> dict:
+def _preview(con, ids, backups, records, bring_up=False) -> dict:
     ids = hidden._ids(ids)
     lines = _erased(con, ids)
     live_path, folder = _live_path(con), _folder(con)
-    sel = _selection(con, live_path, folder, ids, backups, records)
+    sel = _selection(con, live_path, folder, ids, backups, records, bring_up)
     pend = _pending(con, folder)
     last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
     fresh = _fresh(con, live_path, folder, max(lines.values()))
     body = {"ids": ids, "take_out_seqs": sorted(set(lines.values())), "log_last": [last["seq"], last["hash"]] if last else None,
             "backups": _listing(sel), "pending": [e["name"] for e, _ in pend], "fresh_backup": fresh,
-            "selected": sorted(backups or []), "records": sorted(records or [])}
+            "selected": sorted(backups or []), "records": sorted(records or []), "bring_up_older_records": bool(bring_up)}
     fp = hashlib.sha256(canonical(["scrub preview", body]).encode("utf-8")).hexdigest()
     return {"preview_sha256": fp, **body,
             "what_happens": ("Each backup listed as 'holds it' is rewritten for good so it no longer holds the erased things: in a private copy beside it, "
                              "each is taken out of view if it was in view there, then erased the way the live record's erase did it, the file is rewritten "
                              "(VACUUM, secure delete) and replaced in one step, and its fingerprint file is written again. The live log gets one `scrub` "
                              "line with each file's old and new fingerprints. A backup that doesn't hold them is not touched. A backup where something "
-                             "rests on them is not touched and is named. This can't be undone: the old copy of each rewritten backup is gone.")}
+                             "rests on them is not touched and is named. This can't be undone: the old copy of each rewritten backup is gone. A file listed as at an earlier format is first brought up to \
+the current format in its private copy (Arepo's own migrate, which adds its own line to the copy's log) and is then scrubbed as above: it \
+is a current-format file afterwards, and the older Arepo can no longer open it.")}
 
 
 # ------------------------------------------------------------------------------------------------------------ the run
-def scrub(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: str, backups=None, records=()) -> dict:
+def scrub(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: str, backups=None, records=(), bring_up_older_records=False) -> dict:
     """Scrub the backups, on the owner's word only, only for what is already erased for good, only after a preview of exactly this
     (its fingerprint must still match) and only when a fresh backup of the live record, made after the erase, proves."""
     try:
-        return _scrub(con, ids, who, why, preview_sha256, backups, records)
+        return _scrub(con, ids, who, why, preview_sha256, backups, records, bring_up_older_records)
     except sqlite3.OperationalError as e:
         if is_busy(e):
             con.rollback()
@@ -487,7 +538,7 @@ def scrub(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256: s
         raise
 
 
-def _scrub(con, ids, who, why, preview_sha256, backups, records) -> dict:
+def _scrub(con, ids, who, why, preview_sha256, backups, records, bring_up=False) -> dict:
     ids = hidden._ids(ids)
     why = (why or "").strip()
     who = (who or "").strip()
@@ -501,7 +552,7 @@ def _scrub(con, ids, who, why, preview_sha256, backups, records) -> dict:
         raise ArepoError("Run `arepo scrub-backups-preview` for exactly these first and give its fingerprint as --preview. Nothing was changed.")
     if con.in_transaction:
         con.commit()
-    p = _preview(con, ids, backups, records)
+    p = _preview(con, ids, backups, records, bring_up)
     if p["preview_sha256"] != preview_sha256.strip().lower():
         raise ArepoError("That preview is out of date: the record or its backups have changed since it was made, or it was made for other things. "
                          "Run `arepo scrub-backups-preview` again and show Andy what it says now. Nothing was changed.")
@@ -511,7 +562,7 @@ def _scrub(con, ids, who, why, preview_sha256, backups, records) -> dict:
     live_path, folder = _live_path(con), _folder(con)
     finished = _finish_pending(con, folder)
     _clear_stale(folder, [e["name"] for e, _ in _pending(con, folder)])
-    sel = _selection(con, live_path, folder, ids, backups, records)
+    sel = _selection(con, live_path, folder, ids, backups, records, bring_up)
     lines = _erased(con, ids)
     targets = [e for e in sel if e["state"] == "holds it"]
     built, temps = [], []
@@ -587,21 +638,31 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     for t in (work, work + "-journal", work + "-wal", work + "-shm", new):
         _remove(t)
     temps += [work, work + "-journal", work + "-wal", work + "-shm", new]
-    data = _read_gz_or_plain(path)
-    old_sha = sha256_file(path)
+    with open(path, "rb") as f:                              # ONE read: its fingerprint and its contents are of the same bytes
+        file_bytes = f.read()
+    old_sha = hashlib.sha256(file_bytes).hexdigest()
     if old_sha != e["sha256"]:
         raise _Left("it changed while the preview was being turned into a scrub: left alone")
+    data = gzip.decompress(file_bytes) if path.endswith(".gz") else file_bytes
     _write_file(work, data)
     _phase("unpacked", work=work)
     from .db import connect
+    migrated = None
+    if e.get("earlier"):
+        migrated = _bring_up(work, data, e)
     wc = connect(work)
     try:
         wc.execute("PRAGMA journal_mode = DELETE")
         wc.execute("PRAGMA secure_delete = ON")
         chain = e["chain"]
         last = wc.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
-        kept, kept_hash = (chain[0]["kept_through"], chain[0]["kept_hash"]) if chain else (last["seq"], last["hash"])
-        before = chain[0]["before"] if chain else counts(wc)
+        if migrated:
+            kept, kept_hash, before = migrated["kept_through"], migrated["kept_hash"], migrated["before"]
+        else:
+            kept, kept_hash = (chain[0]["kept_through"], chain[0]["kept_hash"]) if chain else (last["seq"], last["hash"])
+            before = chain[0]["before"] if chain else counts(wc)
+        if chain:
+            migrated = chain[0].get("migrated")
         present = [i for i in ids if hidden.kind_of(wc, i) not in (None, hidden.HIDDEN_WITH_DOCUMENT)]
         try:
             view = [i for i in present if not hidden.is_hidden(wc, i)]
@@ -626,7 +687,7 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     finally:
         wc.close()
     _phase("vacuumed", work=work)
-    problems = _check_copy(work, kept, before)
+    problems = _check_copy(work, kept, before, migrated)
     if problems:
         raise _Left("not scrubbed: the rows don't add up after the change (" + "; ".join(problems) + "): left exactly as it is")
     wc = connect(work)
@@ -650,13 +711,57 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
     _fsync_dir(folder)
     _phase("packed", work=work)
     entry = {"old_sha256": old_sha, "new_sha256": sha256_file(new), "kept_through": kept, "kept_hash": kept_hash, "added_total": added,
-             "before": before, "kind": e["kind"]}
+             "before": before, "kind": e["kind"], "format_was": (chain[0].get("format_was") or SCHEMA_VERSION) if chain else (e.get("format") or SCHEMA_VERSION),
+             "format_now": SCHEMA_VERSION}
+    if migrated:
+        entry["migrated"] = {k: migrated[k] for k in ("from", "to", "lines", "added")}
     return {"name": name, "path": path, "entry": entry}
 
 
-def _check_copy(work: str, kept: int, before: dict) -> list:
-    """The scrub's own look at its work file before anything is replaced: whole, its chain proves, the record check is clean, and no
-    row went that its own erase line doesn't account for."""
+def _bring_up(work: str, data: bytes, e: dict) -> dict:
+    """An earlier-format copy: bring it up to the current format with Arepo's own all-or-nothing `migrate`, in the private work file,
+    then look at what it did before anything is erased. Raises _Left (the backup is then left exactly as it is) if the migrate fails, or
+    the migrated copy isn't clean, or it added anything but what a migrate of this format is known to add."""
+    version = e["format"]
+    orig = _open_mem(data)
+    try:
+        last = orig.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+        pre = counts(orig)
+    finally:
+        orig.close()
+    if last is None:
+        raise _Left("its log is empty, so there is no line to tie it to the live record with: left exactly as it is")
+    try:
+        _db.migrate(work)
+    except Exception as x:
+        raise _Left(f"it is at an earlier format (schema {version}) and its private copy couldn't be brought up to the current one ({x}): left exactly as it is") from None
+    _phase("migrated", work=work)
+    problems = _clean_problems(work)
+    if problems:
+        raise _Left("not scrubbed: the copy, once brought up to the current format, isn't clean before anything is erased (" + "; ".join(problems) + "): left exactly as it is")
+    c = _ro(work)
+    try:
+        post = counts(c)
+        lines = c.execute("SELECT seq, action, detail_json FROM audit WHERE seq > ? ORDER BY seq", (last["seq"],)).fetchall()
+    finally:
+        c.close()
+    info = {"from": version, "to": SCHEMA_VERSION, "lines": len(lines), "added": {}, "kept_through": last["seq"], "kept_hash": last["hash"], "before": pre}
+    bad = []
+    for t, n in post.items():
+        d = n - pre.get(t, 0)
+        if d < 0:
+            bad.append(f"{t} lost {-d} row(s)")
+        elif d and t == "prints" and any(r["action"] == "fingerprint" for r in lines):
+            info["added"]["prints"] = d
+        elif d:
+            bad.append(f"{t} gained {d} row(s) the bring-up isn't known to add")
+    if bad or _migrate_lines_problems(lines, info):
+        raise _Left("not scrubbed: bringing it up changed more than a migrate of this format should (" + "; ".join(bad + _migrate_lines_problems(lines, info)) + "): left exactly as it is")
+    return info
+
+
+def _clean_problems(work: str) -> list:
+    """Whole, its log chain proves, and the record check finds nothing to fix."""
     from .check import run_check
     from .db import verify_audit
     c = _ro(work)
@@ -673,7 +778,17 @@ def _check_copy(work: str, kept: int, before: dict) -> list:
                 out.append(f"the record check finds {blocking} thing(s) to fix in it")
         except Exception as x:
             out.append(f"the record check couldn't run on it ({type(x).__name__})")
-        return out + row_problems(c, kept, before)
+        return out
+    finally:
+        c.close()
+
+
+def _check_copy(work: str, kept: int, before: dict, migrated=None) -> list:
+    """The scrub's own look at its work file before anything is replaced: whole, its chain proves, the record check is clean, and no
+    row went that its own erase line doesn't account for."""
+    c = _ro(work)
+    try:
+        return _clean_problems(work) + row_problems(c, kept, before, migrated)
     finally:
         c.close()
 
@@ -686,7 +801,10 @@ def _sidecar_text(name: str, sha: str) -> bytes:
 def _meta_json(name: str, entry: dict, line: dict) -> bytes:
     j = {"file": name, "old_sha256": entry["old_sha256"], "new_sha256": entry["new_sha256"], "take_out_seq": (line["take_out_seqs"] or [None])[0],
          "take_out_seqs": line["take_out_seqs"], "taken_out": line["ids"], "when": line["at"], "who": line["actor"], "scrub_line": line["seq"],
-         "kept_through": entry["kept_through"], "kept_hash": entry["kept_hash"], "added_lines": entry["added_total"], "before": entry["before"]}
+         "kept_through": entry["kept_through"], "kept_hash": entry["kept_hash"], "added_lines": entry["added_total"], "before": entry["before"],
+         "format_was": entry.get("format_was"), "format_now": entry.get("format_now")}
+    if entry.get("migrated"):
+        j["migrated"] = entry["migrated"]
     return (json.dumps(j, sort_keys=True, indent=1) + "\n").encode("utf-8")
 
 

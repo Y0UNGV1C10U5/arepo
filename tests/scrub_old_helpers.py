@@ -96,7 +96,7 @@ def old_world(tmp_path, version, *, erase_it=True):
     from arepo.db import connect, migrate
     from erase_helpers import hide
     case = tmp_path / "case"
-    case.mkdir()
+    case.mkdir(parents=True)
     db = str(case / "case.db")
     folder = str(case / "Backups" / "arepo")
     r = run_old(version, {"db": db, "folder": folder, "version": version})

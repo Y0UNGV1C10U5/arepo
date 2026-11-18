@@ -942,7 +942,7 @@ def _scrub_lines(listing):
 
 def cmd_scrub_backups_preview(a):
     from .scrub import preview
-    p = preview(connect(a.db), a.taken_out, backups=a.backup, records=a.also_record or [])
+    p = preview(connect(a.db), a.taken_out, backups=a.backup, records=a.also_record or [], bring_up_older_records=a.bring_up_older_records)
     print("SCRUB THE BACKUPS. This is what it would touch; nothing has been changed.")
     _scrub_lines(p["backups"])
     if p["pending"]:
@@ -955,7 +955,8 @@ def cmd_scrub_backups_preview(a):
 
 def cmd_scrub_backups(a):
     from .scrub import scrub
-    r = scrub(connect(a.db), a.taken_out, who=a.who, why=a.why, preview_sha256=a.preview or "", backups=a.backup, records=a.also_record or [])
+    r = scrub(connect(a.db), a.taken_out, who=a.who, why=a.why, preview_sha256=a.preview or "", backups=a.backup, records=a.also_record or [],
+               bring_up_older_records=a.bring_up_older_records)
     print(r["message"])
     _scrub_lines(r["backups"])
     return 3 if r["still_holding"] else 0
@@ -1262,7 +1263,9 @@ def main(argv=None):
     s.add_argument("--taken-out", nargs="+", required=True, metavar="ID", help="Things already erased for good.")
     s.add_argument("--backup", nargs="+", default=None, metavar="NAME", help="Only these backup files (default: every backup).")
     s.add_argument("--also-record", action="append", default=None, metavar="PATH", help="Also this older record kept beside the live one (named one by one; "
-                   "one at an earlier format is refused, never migrated).")
+                   "one at an earlier format is refused unless --bring-up-older-records is given).")
+    s.add_argument("--bring-up-older-records", action="store_true", help="Let the scrub bring an older record named with --also-record up to the current format as it scrubs it "
+                   "(after that the older Arepo can no longer open that record file). Without it, an older record is refused.")
     s.set_defaults(fn=cmd_scrub_backups_preview)
 
     s = sub.add_parser("scrub-backups", help="Rewrite the older backups for good so they no longer hold things already erased for good, on the owner's word only, "
@@ -1274,6 +1277,8 @@ def main(argv=None):
     s.add_argument("--preview", default=None, help="The fingerprint `arepo scrub-backups-preview` gave for exactly this, still matching.")
     s.add_argument("--backup", nargs="+", default=None, metavar="NAME", help="Only these backup files (default: every backup).")
     s.add_argument("--also-record", action="append", default=None, metavar="PATH", help="Also this older record kept beside the live one (named one by one).")
+    s.add_argument("--bring-up-older-records", action="store_true", help="Let the scrub bring an older record named with --also-record up to the current format as it scrubs it "
+                   "(after that the older Arepo can no longer open that record file). Without it, an older record is refused.")
     s.set_defaults(fn=cmd_scrub_backups)
 
     s = sub.add_parser("finish-take-out", help="Finish an erase that was stopped part-way: put its files back if nothing was erased, or finish the clean-up if it was.")

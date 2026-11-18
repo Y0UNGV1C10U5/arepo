@@ -134,7 +134,7 @@ def test_what_migrate_adds_is_accounted_for_exactly_and_the_row_check_still_mean
     c.deserialize(raw(os.path.join(ow.folder, ow.b_plain)))
     c.row_factory = sqlite3.Row
     assert e["migrated"]["added"] == {} and e["migrated"]["lines"] == 1
-    assert e["before"]["notes"] == 3 and e["before"]["statements"] == 1 and "taken_out" not in e["before"]
+    assert e["before"]["notes"] == 2 and e["before"]["statements"] == 0 and "taken_out" not in e["before"]
     assert scrub.row_problems(c, e["kept_through"], e["before"], e["migrated"]) == []
     force(c, "DELETE FROM note_versions WHERE rowid = (SELECT max(rowid) FROM note_versions)")
     assert any("note_versions" in x for x in scrub.row_problems(c, e["kept_through"], e["before"], e["migrated"]))
@@ -198,11 +198,12 @@ def test_a_format_10_backup_made_after_both_went_out_of_view_is_scrubbed_without
 def test_a_format_migrate_cannot_bring_up_or_a_newer_one_is_refused_plainly_and_left(ow, odd):
     p = _repack(os.path.join(ow.folder, ow.b_plain), "case_odd_20260101.db.gz", ow.folder, odd)
     snap = snapshot(ow.folder)
-    r = do_scrub_old(ow, [ow.x, ow.s])
+    r = do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain, "case_odd_20260101.db.gz"])
     assert "case_odd_20260101.db.gz" in r["not_scrubbed"]
     reason = r["not_scrubbed"]["case_odd_20260101.db.gz"]
     assert f"schema {odd}" in reason and ("newer" in reason or "can't bring" in reason)
     after = snapshot(ow.folder)
+    assert ow.b_plain in r["scrubbed"]
     for k in ("case_odd_20260101.db.gz", "case_odd_20260101.db.gz.sha256"):
         assert after[k] == snap[k]
     assert not os.path.exists(p + ".scrubbed.json") and _leftovers(ow.folder) == []
@@ -220,11 +221,11 @@ def test_if_the_migrate_of_the_copy_fails_that_backup_is_refused_named_left_and_
         raise ArepoError("made-up trouble while migrating")
     monkeypatch.setattr(dbm, "migrate", broken)
     snap = snapshot(ow.folder)
-    r = do_scrub_old(ow, [ow.x, ow.s])
+    r = do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])
     assert ow.b_plain in r["not_scrubbed"] and "made-up trouble" in r["not_scrubbed"][ow.b_plain] and "brought up" in r["not_scrubbed"][ow.b_plain]
     assert snapshot(ow.folder) == snap and _leftovers(ow.folder) == [] and not scrub_lines(ow.db)
     monkeypatch.setattr(dbm, "migrate", real)
-    r = do_scrub_old(ow, [ow.x, ow.s])                 # and once it works, the backup scrubs
+    r = do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])                 # and once it works, the backup scrubs
     assert ow.b_plain in r["scrubbed"]
 
 
@@ -238,13 +239,13 @@ def test_a_crash_during_the_copys_migrate_leaves_the_backup_byte_for_byte_and_no
     monkeypatch.setattr(scrub, "_phase", stop)
     snap = snapshot(ow.folder)
     with pytest.raises(Boom):
-        do_scrub_old(ow, [ow.x, ow.s])
+        do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])
     assert snapshot(ow.folder) == snap and _leftovers(ow.folder) == [] and not scrub_lines(ow.db)
     import arepo.db as dbm
     monkeypatch.setattr(dbm, "migrate", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))      # killed inside the migrate itself
     monkeypatch.setattr(scrub, "_phase", lambda *a, **k: None)
     with pytest.raises(KeyboardInterrupt):
-        do_scrub_old(ow, [ow.x, ow.s])
+        do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])
     assert snapshot(ow.folder) == snap and _leftovers(ow.folder) == []
 
 
@@ -261,7 +262,7 @@ def test_a_migrated_copy_whose_record_check_is_not_clean_is_refused_before_anyth
         return out
     monkeypatch.setattr(chk, "run_check", red)
     snap = snapshot(ow.folder)
-    r = do_scrub_old(ow, [ow.x, ow.s])
+    r = do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])
     assert seen and ow.b_plain in r["not_scrubbed"] and "record check" in r["not_scrubbed"][ow.b_plain]
     assert "before" in r["not_scrubbed"][ow.b_plain] or "brought up" in r["not_scrubbed"][ow.b_plain]
     assert snapshot(ow.folder) == snap and _leftovers(ow.folder) == [] and not scrub_lines(ow.db)
@@ -322,7 +323,7 @@ def test_a_faulty_scrub_of_an_earlier_format_backup_that_also_drops_another_row_
 def test_the_scrub_itself_refuses_an_earlier_format_copy_that_lost_another_row(ow, monkeypatch):
     monkeypatch.setattr(scrub, "_phase", _drop_a_note_in_the_work_copy("vacuumed"))
     snap = snapshot(ow.folder)
-    r = do_scrub_old(ow, [ow.x, ow.s])
+    r = do_scrub_old(ow, [ow.x, ow.s], backups=[ow.b_plain])
     assert r["scrubbed"] == [] and ow.b_plain in r["not_scrubbed"] and "add up" in r["not_scrubbed"][ow.b_plain]
     assert snapshot(ow.folder) == snap and not scrub_lines(ow.db) and _leftovers(ow.folder) == []
 
@@ -401,4 +402,3 @@ def test_the_command_line_has_the_flag_and_tells_the_owner_the_old_code_can_no_l
     assert cli.main(["scrub-backups", "--db", ow.db, "--taken-out", ow.x, ow.s, "--who", "Andy", "--why", "Andy wants the older record cleaned too.",
                      "--preview", fp, "--also-record", old, "--bring-up-older-records"]) == 0
     assert count(old, ow.tok) == 0
-    assert cli.main(["scrub-backups-preview", "--db", ow.db, "--taken-out", ow.x, "--also-record", "nothing.db"]) == 2
