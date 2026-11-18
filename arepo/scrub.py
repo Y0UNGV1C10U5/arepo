@@ -125,6 +125,17 @@ def _erased(con: sqlite3.Connection, ids: list) -> dict:
     return lines
 
 
+def _approved(live: sqlite3.Connection, ids: list) -> set:
+    """Every id the live record's take-out (erase) line(s) for these things say they retired: what Andy's approved erase really removed.
+    erase.py writes the list as `retired` in the line's detail (the things named count too)."""
+    out = set()
+    for seq in set(_erased(live, ids).values()):
+        row = live.execute("SELECT detail_json FROM audit WHERE seq = ?", (seq,)).fetchone()
+        d = json.loads(row[0])
+        out |= set(d.get("retired") or []) | {it.get("id") for it in d.get("items") or [] if it.get("id")}
+    return out
+
+
 def _chain(live: sqlite3.Connection, name: str) -> list:
     """The live log's `scrub` lines that name this file, oldest first: [{seq, at, actor, **entry}]."""
     out = []
@@ -694,7 +705,7 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
             plan = erase._plan(wc, present)
             ref = _open_mem(wc.serialize())           # the copy just before the erase: what the plan accounts for is worked out from it
             try:
-                exp = _expected(ref, plan, view, present)
+                exp = _expected(ref, plan, view, present, _approved(live, ids))
             finally:
                 ref.close()
             block = erase._blockers(wc, plan["specs"], set(present))
@@ -951,13 +962,24 @@ def _nonword(n: int, what: str) -> str:
     return f"{n} {what}"
 
 
-def _expected(ref: sqlite3.Connection, plan: dict, view: list, present: list) -> dict:
+def _expected(ref: sqlite3.Connection, plan: dict, view: list, present: list, approved: set) -> dict:
     """What erase's own plan accounts for, worked out on the copy as it stands just BEFORE the erase (taken out of view already).
-    Raises _Left for a plan this check can't account for row by row."""
+    Raises _Left for a plan this check can't account for row by row, or that goes beyond what the live erase (`approved`: the ids its
+    take-out line says it retired) really removed: (1) every id the plan retires is in that list; (2) every row it removes holds one of
+    those ids in one of its id columns."""
     specs = plan["specs"]
     ids = set()
     for s in specs:
         ids |= s["ids"]
+    for s in specs:
+        extra = (set(s["retired"]) | set(s["ids"]) | set(s["search_ids"])) - approved
+        if extra:
+            raise _Left(f"not scrubbed: in this backup the erase's plan would retire {', '.join(sorted(extra))}, which the live erase Andy approved did not retire: left exactly as it is")
+        for t, where, args in s["deletes"]:
+            cols = [c for c in erase.ID_COLUMNS if c in _columns(ref, t)]
+            for r in ref.execute(f'SELECT * FROM "{t}" WHERE {where}', args):
+                if not any(r[c] in approved for c in cols):
+                    raise _Left(f"not scrubbed: in this backup the erase's plan would remove a row of {t} that holds none of the ids the live erase retired: left exactly as it is")
     removed, search_ids, own_files, gone = {}, set(), set(), set()
     for s in specs:
         if s["kind"] == "front":
