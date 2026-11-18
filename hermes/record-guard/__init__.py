@@ -27,18 +27,38 @@ def _bypassed():
         return None
 
 
+def _webui_turn():
+    """True when this call belongs to a Hermes WebUI chat turn: the WebUI binds the chat's session id in a task-local context
+    variable for every turn (gateway.session_context._SESSION_UI_SESSION_ID). False when it isn't bound, or can't be read."""
+    try:
+        import importlib
+        mod = importlib.import_module("gateway.session_context")
+        bound = mod._SESSION_UI_SESSION_ID.get()
+    except Exception:
+        return False
+    return isinstance(bound, str) and bool(bound.strip())
+
+
 def _chat_folder():
     """The project folder of the chat this call belongs to, or '' when it can't be told (outside Hermes, or an older Hermes).
-    Hermes holds it in a context variable for each chat turn, and tool threads inherit it. Never the server's own cwd."""
-    for name in ("scoped_session_cwd", "scope_terminal_cwd"):
-        try:
-            import importlib
-            found = getattr(importlib.import_module("agent.runtime_cwd"), name)()
-        except Exception:
-            continue
-        if found:
-            return str(found)
-    return ""
+    Hermes holds it in a context variable for each chat turn, and tool threads inherit it. Never the server's own cwd.
+    In a WebUI turn with no folder of its own, '' (unknown): the terminal's process-wide folder is the case folder, or
+    another chat's, and is never this chat's."""
+    try:
+        import importlib
+        found = importlib.import_module("agent.runtime_cwd").scoped_session_cwd()
+    except Exception:
+        found = ""
+    if found:
+        return str(found)
+    if _webui_turn():
+        return ""
+    try:
+        import importlib
+        found = importlib.import_module("agent.runtime_cwd").scope_terminal_cwd()
+    except Exception:
+        return ""
+    return str(found) if found else ""
 
 
 def _guard(tool_name=None, args=None, task_id="", **kwargs):
