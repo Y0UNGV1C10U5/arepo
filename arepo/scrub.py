@@ -444,6 +444,11 @@ def _record(live, live_path, given: str, ids: list, bring_up=False) -> dict:
         raise ArepoError("That is the live record itself, not an older one. Nothing was changed.")
     if os.path.dirname(os.path.realpath(path)) != root:
         raise ArepoError(f"{given} isn't beside the live record. Only older records kept in the same folder can be named. Nothing was changed.")
+    for left in ("-journal", "-wal"):
+        if os.path.exists(path + left):           # SQLite would apply that leftover to the new file after the replace
+            raise ArepoError(f"{name} has a leftover {name}{left} file beside it (an earlier write to it was cut short), which SQLite would apply to "
+                             f"the scrubbed file. It is left alone and still holds whatever it held. Settle that first (open it once with the Arepo that made it, "
+                             "or take the leftover file out of the way yourself). Nothing was changed.")
     try:
         c = _ro(path)
         try:
@@ -605,6 +610,53 @@ def _scrub(con, ids, who, why, preview_sha256, backups, records, bring_up=False)
         raise ArepoError("There is no fresh backup of the live record, made after the erase, that proves. Make one first (the nightly job does, or "
                          "`arepo backup`), so there is a whole copy to come back to. Nothing was changed.")
     live_path, folder = _live_path(con), _folder(con)
+    lock = _take_lock(folder)                    # one scrub at a time: they would clear each other's work files
+    try:
+        return _scrub_locked(con, ids, who, why, p, backups, records, bring_up, live_path, folder)
+    finally:
+        _remove(lock)
+
+
+LOCK = ".scrub.lock"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _take_lock(folder: str) -> str:
+    """A lock file in the backups folder for the whole run (it holds the pid of the run). A second scrub is refused plainly; a lock whose
+    pid is not alive is a stopped run's: it is cleared."""
+    path = os.path.join(folder, LOCK)
+    for _ in range(3):
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    pid = int((f.read().split() or ["0"])[0])
+            except (OSError, ValueError):
+                pid = 0
+            if pid > 0 and _alive(pid):
+                raise ArepoError(f"Another scrub is running (process {pid}; its lock is {LOCK} in the backups folder). Wait for it to finish, "
+                                 "then run the preview again. Nothing was changed.") from None
+            _remove(path)                         # a stopped run's lock
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+            f.flush()
+            os.fsync(f.fileno())
+        return path
+    raise ArepoError(f"The scrub lock ({LOCK}) could not be taken. Nothing was changed.")
+
+
+def _scrub_locked(con, ids, who, why, p, backups, records, bring_up, live_path, folder) -> dict:
     finished = _finish_pending(con, folder)
     _clear_stale(folder, [e["name"] for e, _ in _pending(con, folder)])
     sel = _selection(con, live_path, folder, ids, backups, records, bring_up)
