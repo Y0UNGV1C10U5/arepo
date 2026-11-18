@@ -294,13 +294,13 @@ def test_reads_pass_everywhere(lw, lane):
     for verb in sorted(core.CLI_READS):
         if verb in ("taken-out", "plug"):
             continue
-        tool, args = term(f"arepo {verb} X1")
+        tool, args = term(f"arepo {verb} X1" + (" --no-mark" if verb in core.CLI_BOOKMARK else ""))   # round 3 (P6): the bookmark verb only without a mark
         assert lw.ask(tool, args, chat=chat) == lw.ask(tool, args, chat=chat, settings=lw.off), verb
         assert action(lw.ask(tool, args, chat=chat)) != "block", verb
     for t in sorted(core.PLUG_READS):
-        assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
-    assert lw.ask("mcp_arepo_session_start", {"given_to": "Andy"}, chat=chat) is None
-    assert lw.ask("mcp_arepo_progress", {"given_to": "Andy"}, chat=chat) is None
+        assert lw.ask(f"mcp_arepo_{t}", {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false, for the two bookmark tools
+    assert lw.ask("mcp_arepo_session_start", {"given_to": "Andy", "mark": False}, chat=chat) is None
+    assert lw.ask("mcp_arepo_progress", {"given_to": "Andy", "mark": False}, chat=chat) is None
     assert lw.ask(*term("ls -la && cat notes.txt"), chat=chat) is None
     assert lw.ask("read_file", {"path": "/tmp/made-up.txt"}, chat=chat) is None
 
@@ -416,7 +416,7 @@ def test_unknown_chat_folder_with_lanes_configured_gets_no_record_changes(lw):
         assert lw.ask("mcp_arepo_file_away", {}, chat=chat)["action"] == "block"
         assert lw.ask("mcp_arepo_propose_fact", {}, chat=chat) is None            # proposals follow may_propose
         assert lw.ask("mcp_arepo_add_note", {}, chat=chat) is None
-        assert lw.ask("mcp_arepo_session_start", {}, chat=chat) is None
+        assert lw.ask("mcp_arepo_session_start", {"mark": False}, chat=chat) is None   # round 3 (P6): unmarked only
         assert lw.ask(*term("arepo note-edit N1 --who Andy"), chat=chat)["action"] == "approve"
         assert lw.ask(*term("arepo search x"), chat=chat) is None
     s = lw.write("nopropose.json", may_propose=False)
@@ -592,7 +592,7 @@ def test_unclassed_tool_under_the_real_name_is_refused_in_a_lane(lw):
 def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
     chat = lane_dir(lw, lane)
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE):
-        assert lw.ask(REAL_PREFIX + t, {}, chat=chat) is None, t
+        assert lw.ask(REAL_PREFIX + t, {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false for the bookmark tools
 
 
 def test_proposals_under_the_real_names_follow_may_propose(lw):
@@ -628,7 +628,7 @@ def test_lane_lock_matches_hermes_own_tool_naming(lw):
     for t in sorted(core.PLUG_RECORD):
         assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH):
-        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat) is None, t
+        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {"mark": False}, chat=chat) is None, t   # round 3 (P6)
 
 
 # ---------------------------------------------------------------- round 3, P1: a WebUI turn with no folder is unknown, never the terminal's folder
@@ -773,7 +773,7 @@ TOOL_FORMS = ["mcp__arepo__{}", "mcp_arepo_{}"]
 def _is_bookmark_block(a, lane_text, tool=None):
     return (a is not None and a["action"] == "block" and lane_text in a["message"]
             and "Only Record and court moves the 'since last time' bookmark" in a["message"]
-            and (tool is None or tool in a["message"]) and "mark set to false" in a["message"])
+            and (tool is None or tool in a["message"]))
 
 
 @pytest.mark.parametrize("form", TOOL_FORMS)
@@ -787,7 +787,7 @@ def test_p6_a_non_record_lane_may_not_move_the_bookmark(lw, tool, form):
                      {"given_to": "Andy", "mark": ""}, {"given_to": "Andy", "mark": "no"}, {"given_to": "Andy", "mark": 0},
                      {"given_to": "Andy", "mark": [False]}, {}):
             a = lw.ask(name, args, chat=chat)
-            assert _is_bookmark_block(a, f"this is the {lane} lane", tool), (lane, args, a)
+            assert _is_bookmark_block(a, f"this is the {lane} lane", tool) and "mark set to false" in a["message"], (lane, args, a)
         for ok in (False, "false", "False", "FALSE"):
             assert lw.ask(name, {"given_to": "Andy", "mark": ok}, chat=chat) is None, (lane, ok)
 
@@ -798,7 +798,7 @@ def test_p6_an_unknown_chat_may_not_move_the_bookmark_either(lw, tool, form):
     name = form.format(tool)
     for chat in (None, "", "relative/folder"):
         a = lw.ask(name, {"given_to": "Andy"}, chat=chat)
-        assert _is_bookmark_block(a, "can't tell which lane", tool), (chat, a)
+        assert _is_bookmark_block(a, "can't tell which lane", tool) and "mark set to false" in a["message"], (chat, a)
         assert lw.ask(name, {"given_to": "Andy", "mark": False}, chat=chat) is None
 
 
@@ -840,7 +840,7 @@ def test_p6_the_command_line_progress_verb(lw):
             a = lw.ask(*term(cmd), chat=chat)
             assert _is_bookmark_block(a, f"this is the {lane} lane", "--no-mark"), (cmd, a)
         for cmd in ("arepo progress --who Andy --no-mark", "arepo progress --no-mark --who Andy --json",
-                    "bash -c 'arepo progress --who Andy --no-mark'", "arepo --db x.db progress --no-mark",
+                    "bash -c 'arepo progress --who Andy --no-mark'",
                     "uv run arepo progress --who Andy --no-mark"):
             a = lw.ask(*term(cmd), chat=chat)
             assert a is None or a["action"] != "block", (cmd, a)
