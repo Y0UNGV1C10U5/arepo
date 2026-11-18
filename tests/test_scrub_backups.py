@@ -336,6 +336,18 @@ def test_the_nightly_jobs_proof_accepts_a_scrubbed_backup(w):
         assert proof["problems"] == [] and any("scrub" in x for x in proof["notes"])
 
 
+def test_scrubbed_backups_keep_proving_as_the_live_record_goes_on_and_new_backups_prove(w):
+    do_scrub(w)
+    for i in range(3):
+        wb.add_note(w.con, kind="lead", title=f"Later note {i}", body="Written after the scrub.", who="Hermes")
+    w.con.commit()
+    later = make_backup(w.con, "later")                              # the nightly job's own way of making and proving one
+    assert verify_backup(w.db, later)["problems"] == []
+    for n in (w.b1, w.b2, w.before):
+        assert verify_backup(w.db, os.path.join(w.folder, n))["problems"] == [], n
+    assert _clean(w.con) == 0
+
+
 # ------------------------------------------------------------------------------------------------ what rests on it in an old backup
 @pytest.fixture
 def w2(planted):
