@@ -147,3 +147,16 @@ def test_the_command_does_not_accept_an_abbreviation_of_its_own_name():
         with pytest.raises(SystemExit) as e:
             cli.main([name, "--taken-out", "N12", "--who", "Andy", "--why", "x", "--db", "/nonexistent/none.db"])
         assert e.value.code == 2, name
+
+
+def test_the_scrub_card_tells_him_an_earlier_format_backup_is_brought_up_and_what_the_flag_adds(world):
+    """An earlier-format backup is brought up to the current format as part of the scrub (the older Arepo can't open it afterwards); with
+    --bring-up-older-records an older record named with --also-record is too. The card says so, and the flag changes the call's key."""
+    base = "arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc --also-record old.db"
+    a = world["ask"]("terminal", {"command": base})
+    m = a["message"]
+    assert "earlier format" in m and "brought up to the current format" in m and "older Arepo can no longer open" in m
+    assert "without --bring-up-older-records" in m and "old.db" in m and "is refused" in m              # without the flag an older record is refused
+    b = world["ask"]("terminal", {"command": base + " --bring-up-older-records"})
+    assert "--bring-up-older-records" in b["message"] and "old.db" in b["message"] and "brought up to the current format" in b["message"]
+    assert "is refused" not in b["message"] and b["rule_key"] != a["rule_key"]

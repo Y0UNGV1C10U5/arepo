@@ -1120,7 +1120,16 @@ def _scrub_card(rest: list) -> str:
             "each backup that holds them is unpacked, they are removed from it, and it is packed again and put in its place. That can't be undone: "
             "the old copy of each backup it rewrites is gone, and the log gets a line with each backup's old and new fingerprint.")
     text += (" The call names these backup files: " + ", ".join(backups) + ".") if backups else " The call names no file, so it covers every backup that holds them."
-    text += (" It would also rewrite these older records kept beside the live one: " + ", ".join(records) + ".") if records else " It names no older record: those are left alone."
+    text += " A backup at an earlier format is first brought up to the current format as part of the scrub, and the older Arepo can no longer open it afterwards."
+    bring = "--bring-up-older-records" in rest
+    if records and bring:
+        text += (" It would also rewrite these older records kept beside the live one: " + ", ".join(records) + ", and, because the call says "
+                 "--bring-up-older-records, bring any of them that is at an earlier format up to the current format (the older Arepo can no longer open that record file).")
+    elif records:
+        text += (" It would also rewrite these older records kept beside the live one: " + ", ".join(records) + "; one at an earlier format is refused "
+                 "(without --bring-up-older-records).")
+    else:
+        text += " It names no older record: those are left alone."
     return text + (" Allow once only if Hermes showed you the preview and you said yes to exactly this (check the call at the end); "
                    "otherwise Deny.")
 
