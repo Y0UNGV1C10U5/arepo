@@ -64,7 +64,6 @@ def test_a_wrapped_scrub_pointed_at_another_database_is_refused(judge, form):
     "arepo scrub-b\"\"ackups --taken-out N12 --who Andy --why x --preview abc",
     "arepo 'scrub-backups' --taken-out N12 --who Andy --why x --preview abc",
     "A=1 arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc",
-    "arepo --db CASE.db scrub-backups --taken-out N12 --who Andy --why x --preview abc",
     "python -m arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc",
     "nohup arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc &",
     "timeout 600 arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc",
@@ -74,6 +73,11 @@ def test_a_wrapped_scrub_pointed_at_another_database_is_refused(judge, form):
 ])
 def test_the_named_wrapped_spellings_are_asked_and_refused_with_nobody(judge, cmd):
     assert judge(cmd) == BARE, cmd
+
+
+def test_a_scrub_pointed_at_a_record_that_is_not_the_plugs_is_refused_not_asked(judge):
+    assert judge("arepo --db CASE.db scrub-backups --taken-out N12 --who Andy --why x --preview abc") == ("block", "block")
+    assert judge("arepo scrub-backups --taken-out N12 --who Andy --why x --preview abc --db /tmp/other.db") == ("block", "block")
 
 
 def test_the_scrub_card_says_it_rewrites_backups_for_good_and_names_the_numbers(world):
