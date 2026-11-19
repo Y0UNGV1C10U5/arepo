@@ -79,3 +79,37 @@ def test_a_csv_line_with_the_wrong_number_of_cells_is_refused_naming_the_line_an
         assert con.execute("SELECT count(*) FROM docket").fetchone()[0] == 0 and con.execute("SELECT count(*) FROM docket_versions").fetchone()[0] == 0
     p.write_text('doc_id,filed_on,entry_text,party\nDOC0002,2025-03-01,"Order, setting the hearing",Zqp\n', encoding="utf-8")
     assert dk.load_csv(con, str(p), who="H")["entries"] == 1
+
+
+# ---- break 5: a rejected replacement leaves the row as it was
+def _replaced_then(lanes_db, accept):
+    con = open_case(lanes_db)
+    did = seed(con)["discovery"]
+    r = serve(con, did)
+    tick(con, r["proposal_id"])
+    k = con.execute("SELECT clock_id FROM clocks WHERE from_proposal = ?", (r["proposal_id"],)).fetchone()[0]
+    p = dv.propose_discovery_clock(con, did, which="response", who="H", sources=[PROOF], rule_text="order moved it", due_date="2027-01-30", replaces_clock=k)
+    con.commit()
+    tick(con, p["proposal_id"], accept=accept)
+    return con, did, k, r["proposal_id"], p["proposal_id"]
+
+
+def test_rejecting_a_replacement_puts_the_row_back_to_the_clocks_own_proposal_and_keeps_the_check_clean(lanes_db):
+    con, did, k, first, second = _replaced_then(lanes_db, accept=False)
+    row = con.execute("SELECT due_on, clock_proposal, rule_text FROM discovery WHERE discovery_id = ?", (did,)).fetchone()
+    assert (row["due_on"], row["clock_proposal"]) == ("2026-12-04", first) and "order moved it" not in row["rule_text"]
+    assert run_check(con, files=False)[1] == 0
+    p = dv.propose_discovery_clock(con, did, which="response", who="H", sources=[PROOF], rule_text="again", due_date="2027-02-10", replaces_clock=k)
+    con.commit()
+    tick(con, p["proposal_id"])                                  # and the second try goes through
+    assert con.execute("SELECT due_date FROM clocks WHERE clock_id = ?", (k,)).fetchone()[0] == "2027-02-10"
+    assert run_check(con, files=False)[1] == 0 and dv.open_discovery(con, did)["clock"]["state"] == "ticked"
+
+
+def test_an_accepted_replacement_is_not_undone_and_a_rejected_second_one_goes_back_to_it(lanes_db):
+    con, did, k, first, second = _replaced_then(lanes_db, accept=True)
+    p = dv.propose_discovery_clock(con, did, which="response", who="H", sources=[PROOF], rule_text="and again", due_date="2027-03-03", replaces_clock=k)
+    con.commit()
+    tick(con, p["proposal_id"], accept=False)
+    assert con.execute("SELECT due_on, clock_proposal FROM discovery WHERE discovery_id = ?", (did,)).fetchone()[:] == ("2027-01-30", second)
+    assert run_check(con, files=False)[1] == 0

@@ -221,8 +221,12 @@ def clock_state(con, row) -> dict:
         return {"state": "missing", "proposal_id": pid}
     if p["status"] == "pending":
         return {"state": "proposed", "proposal_id": pid}
-    if p["status"] != "accepted":
+    if p["status"] != "accepted" and p["kind"] != "change":
         return {"state": "rejected", "proposal_id": pid}
+    if p["status"] != "accepted":       # a replacement of the clock's day was turned down: the clock it would have changed is still the row's clock
+        k = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (json.loads(p["payload_json"]).get("row_id"),)).fetchone()
+        return ({"state": "ticked", "clock_id": k["clock_id"], "proposal_id": pid, "due_date": k["due_date"], "clock_status": k["status"]} if k
+                else {"state": "rejected", "proposal_id": pid})
     if p["kind"] == "change":
         k = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (json.loads(p["payload_json"]).get("row_id"),)).fetchone()
     else:
@@ -230,6 +234,31 @@ def clock_state(con, row) -> dict:
     if not k:
         return {"state": "missing", "proposal_id": pid}
     return {"state": "ticked", "clock_id": k["clock_id"], "proposal_id": pid, "due_date": k["due_date"], "clock_status": k["status"]}
+
+
+def after_reject(con, proposal_id: str, who: str) -> None:
+    """Called by the tick when a proposal is rejected (inside its transaction). A rejected REPLACEMENT of a ticked clock's day puts the row's
+    clock fields (due day, rule words, proposal, proof page, event day) back as they were before it was proposed, so the row shows its live
+    clock and its real due day. Nothing else is written, and the clock itself is not touched."""
+    p = _proposal(con, proposal_id)
+    if not p or p["kind"] != "change":
+        return
+    m = re.match(r"(DV\d+):", str(json.loads(p["payload_json"]).get("why") or ""))
+    if not m or _from_row(p, m.group(1)) != "change":
+        return
+    did = m.group(1)
+    from ..hidden import is_hidden
+    row = lanes.get(con, LANE, did)
+    if not row or is_hidden(con, did) or row["clock_proposal"] != proposal_id:
+        return
+    made = con.execute("SELECT min(version) FROM discovery_versions WHERE discovery_id = ? AND clock_proposal = ?", (did, proposal_id)).fetchone()[0]
+    before = con.execute("SELECT * FROM discovery_versions WHERE discovery_id = ? AND version = ?", (did, (made or 1) - 1)).fetchone()
+    if not before:
+        return
+    back = {f: (before[f] if before[f] is not None else lanes.CLEAR) for f in ("due_on", "rule_text", "clock_proposal", "proof_stamp", "event_on")}
+    lanes.update(con, LANE, did, back, who=who, why=f"the change of its clock ({proposal_id}) was rejected: the clock is as it was",
+                 detail={"proposal": proposal_id})
+    search.reindex(con, did)
 
 
 def _has_response(con, did: str) -> bool:
