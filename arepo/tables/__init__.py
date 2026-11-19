@@ -128,6 +128,28 @@ def session(con) -> dict:
             "note": "Counts only. A working record, kept and checked: not a fact. Read a table with its own list tool."}
 
 
+_ONE_MANY = {"entries": ("entry", "entries"), "rows": ("row", "rows"), "clocks_waiting_for_tick": ("clock waiting for your tick", "clocks waiting for your tick"),
+             "clock_proposals_rejected": ("clock proposal turned down", "clock proposals turned down"),
+             "responses_without_request": ("response with no request", "responses with no request")}
+_WORDS = {"live": "in play", "awaiting_response": "awaiting a response", "overdue": "overdue", "served_no_clock": "served, no clock",
+          "paid": "paid by us", "claimed_open": "claimed and still open"}
+
+
+def plain_counts(name: str, c: dict) -> str:
+    """One table's counts for the checker, in plain words with singular and plural right. Counts only, never an amount."""
+    bits = []
+    for k, v in c.items():
+        one, many = _ONE_MANY.get(k, (None, None))
+        bits.append(f"{v} {one if v == 1 else many}" if one else f"{v} {_WORDS.get(k, k)}")
+    return f"{name}: " + ", ".join(bits) + "."
+
+
+def authorities_line(con) -> str:
+    """'authorities: 3 listed, 1 checked, 2 not checked.' or '' when there are none (the warnings have their own line, in the check)."""
+    a = _authority_numbers(con)
+    return f"authorities: {a['rows']} listed, {a['checked']} checked, {a['not_checked']} not checked." if a["rows"] else ""
+
+
 def footer_fields(con) -> list:
     """Parts of the open register's footer: discovery served with no clock, authorities not checked in a filed paper. Empty when none."""
     out = []

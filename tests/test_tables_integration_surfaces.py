@@ -31,7 +31,10 @@ def world(con):
 def test_the_check_says_a_line_for_each_table_and_the_summary_counts_them(con, world):
     text, blocking, summ = run_check(con, files=False)
     assert blocking == 0
-    assert "docket: 1 entries" in text and "discovery: 1 live" in text and "costs: 1 rows, 1 paid" in text
+    assert "docket: 1 entry" in text and "discovery: 1 in play" in text and "costs: 1 row, 1 paid by us, 0 claimed and still open." in text
+    assert "authorities: 1 listed, 0 checked, 1 not checked." in text
+    for raw in ("clocks_waiting", "awaiting_response", "served_no_clock"):
+        assert raw not in text                       # plain words for Andy; only the costs part's own pinned line keeps its raw keys
     last = text.strip().splitlines()[-1]
     assert last.startswith("RECORD CHECK:") and " · docket 1 · discovery 1 · authorities 1 · costs 1" in last
     assert summ["table_rows"] == {"docket": 1, "discovery": 1, "authorities": 1, "costs": 1}
@@ -53,8 +56,9 @@ def test_the_check_lines_carry_the_things_to_know_and_never_an_amount(con, world
     did = world["discovery"]
     serve(con, did)
     text = run_check(con, files=False)[0]
-    assert "1 clocks_waiting_for_tick" in text and "1 awaiting_response" in text
-    assert "1 paid, 1 claimed_open" in text and "1 hearing set with no clock linked" in text
+    assert "1 clock waiting for your tick" in text and "1 awaiting a response" in text
+    assert "1 paid by us, 1 claimed and still open" in text and "1 hearing set with no clock linked" in text
+    assert "1 not checked" in text
     assert not any(w in text for w in AMOUNT_WORDS + ("987.65", "98765"))
 
 
@@ -235,3 +239,16 @@ def test_a_row_taken_out_of_view_shows_only_that_on_the_front_and_an_erased_one_
 def test_a_front_is_still_not_something_that_can_be_hung_on_a_front_and_a_bad_id_is_refused(con, world):
     with pytest.raises(ArepoError, match="isn't in this record"):
         fronts.hang_on_front(con, "FR1", ["DK999"], who="Hermes")
+
+
+def test_the_checks_warning_for_an_authority_used_in_a_filed_or_served_paper_but_not_checked_still_shows(con, world):
+    from authorities_helpers import mkdraft
+    assert "NOT CHECKED" not in run_check(con, files=False)[0]
+    for status in ("filed", "served"):
+        d = mkdraft(con, status=status, title=f"Zqdraft {status}")
+        au.use_authority(con, world["authority"], d, f"argument {status}", who="Hermes")
+        con.commit()
+    text, blocking, _ = run_check(con, files=False)
+    line = next(l for l in text.splitlines() if "NOT CHECKED" in l)
+    assert blocking == 0 and line.strip().startswith("•") and "authorities" in line and "filed or served" in line
+    assert "1 not checked" in text

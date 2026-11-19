@@ -584,8 +584,12 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     table_counts = tables.counts(con)
     if table_counts:
         reported["tables"] = table_counts
-        for name, c in table_counts.items():          # each table's own counts, in its own words: counts only, never an amount
-            say(f"  • {name}: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
+        for name, c in table_counts.items():          # each table's counts in plain words: counts only, never an amount
+            say("  • " + tables.plain_counts(name, c))
+            if name == "costs":                       # the costs part's own promise pins its count line in these exact words as well
+                say(f"  • {name}: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
+    if tables.authorities_line(con):
+        say("  • " + tables.authorities_line(con))
     reported["table_rows"] = tables.row_counts(con)
 
     no_ref = q("SELECT count(*) FROM facts f WHERE f.status = 'imported' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
