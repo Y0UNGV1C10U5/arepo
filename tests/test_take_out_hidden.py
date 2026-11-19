@@ -100,12 +100,13 @@ READS = {"case_info", "search", "open_fact", "open_bank", "open_page", "timeline
          "open_statement", "check", "waiting_on_you", "report_to_file", "list_open_items", "list_proposals", "progress", "session_start",
          "fronts_now", "open_by_number", "open_many", "brief", "list_rulings", "list_decisions", "list_dependencies", "open_register",
          "review", "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray",
-         "intake_status", "inbox_left", "list_drafts", "open_draft", "mark_candidates"}
+         "intake_status", "inbox_left", "list_drafts", "open_draft", "mark_candidates", "list_costs", "open_cost"}
 WRITES = {"propose_fact", "propose_clock", "propose_letter", "propose_contradiction", "propose_changes", "propose_change", "add_ruling",
           "add_rulings", "update_ruling", "add_decision", "update_decision", "add_dependency", "add_dependencies", "end_dependency",
           "record_channel_read", "add_note", "update_note", "merge_notes", "add_front", "update_front", "hang_on_front", "add_evidence",
           "update_evidence", "add_document", "add_arrival", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
-          "compare_marks", "extract_page", "page_done", "intake_done", "file_away", "add_draft", "update_draft"}
+          "compare_marks", "extract_page", "page_done", "intake_done", "file_away", "add_draft", "update_draft", "add_cost", "add_costs",
+          "update_cost"}
 
 
 def _paged(server, tool, **args):
