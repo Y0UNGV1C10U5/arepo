@@ -44,6 +44,14 @@ CLOCK_WORDS = ("A discovery row's due_on, rule_text and clock_proposal are writt
 ROW_ORDER = "CAST(substr(discovery_id, 3) AS INTEGER)"
 
 
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _name(d: dt.date) -> str:
+    """The day's name in English, whatever the machine's locale."""
+    return DAYS[d.weekday()]
+
+
 def _today() -> dt.date:
     return dt.date.today()
 
@@ -82,12 +90,12 @@ def count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calend
                              "make it earlier. Nothing was proposed.")
         return {"counted": None, "due_date": given.isoformat(), "rolled": False,
                 "words": (f"counted from service on {served_on}: {days} days + {extra} court days, counted by the caller ({reason}), "
-                          f"so due {given.isoformat()} ({given.strftime('%A')})")}
+                          f"so due {given.isoformat()} ({_name(given)})")}
     counted = served + dt.timedelta(days=days + extra)
-    shown = f"{days} days + {extra} days = {counted.isoformat()} ({counted.strftime('%A')})"
+    shown = f"{days} days + {extra} days = {counted.isoformat()} ({_name(counted)})"
     base = f"counted from service on {served_on}: {shown}"
     monday = counted + dt.timedelta(days=7 - counted.weekday()) if counted.weekday() >= 5 else None
-    rolled_words = f"{base}; that is a {counted.strftime('%A')}, so it moves to Monday {monday.isoformat() if monday else ''}"
+    rolled_words = f"{base}; that is a {_name(counted)}, so it moves to Monday {monday.isoformat() if monday else ''}"
     if given is None:
         if monday:
             return {"counted": counted.isoformat(), "due_date": monday.isoformat(), "rolled": True, "words": rolled_words}
@@ -99,11 +107,11 @@ def count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calend
     if given < counted:
         raise ArepoError(f"Served {served_on} + {shown}, so {given.isoformat()} is earlier than the count. Nothing was proposed.")
     if not reason:
-        what = f"a {counted.strftime('%A')}, which moves to Monday {monday.isoformat()} and no other day, " if monday else ""
-        raise ArepoError(f"Served {served_on} + {shown}: {what}so {given.isoformat()} ({given.strftime('%A')}) needs rolled_reason: say in words why "
+        what = f"a {_name(counted)}, which moves to Monday {monday.isoformat()} and no other day, " if monday else ""
+        raise ArepoError(f"Served {served_on} + {shown}: {what}so {given.isoformat()} ({_name(given)}) needs rolled_reason: say in words why "
                          "it is later (a named holiday, say). Nothing was proposed.")
     return {"counted": counted.isoformat(), "due_date": given.isoformat(), "rolled": True,
-            "words": f"{base}; moved to {given.isoformat()} ({given.strftime('%A')}): {reason}"}
+            "words": f"{base}; moved to {given.isoformat()} ({_name(given)}): {reason}"}
 
 
 # ------------------------------------------------------------------------------------------------------------------- small checks
@@ -370,6 +378,13 @@ def update_discovery(con: sqlite3.Connection, did: str, *, who: str, why: str, t
         row = lanes.must_get(con, LANE, did, LOOKS_LIKE)
         if title is not None and not clean(title):
             raise ArepoError("A row's title can't be empty.")
+        cs = clock_state(con, row)
+        if cs["state"] in ("proposed", "ticked"):
+            held = [f for f, v in (("served_on", served_on), ("proof_stamp", proof_stamp)) if v is not None and (clean(v) or None) != row[f]]
+            if held:
+                raise ArepoError(f"{did}'s clock {cs['proposal_id']} rests on its {' and '.join(held)}, so {'it' if len(held) == 1 else 'they'} can't be edited "
+                                 "away from it. To correct them, propose the corrected day with propose_discovery_clock "
+                                 "(replaces_clock when it is ticked), or reject the proposal first. Nothing was changed.")
         changes = {"title": clean(title), "kind": kind, "set_no": _text_or_clear(set_no), "party": _text_or_clear(party), "body": _text_or_clear(body),
                    "served_how": _text_or_clear(served_how), "status": status}
         for col, val, check in (("paper_doc", paper_doc, lambda v: _paper(con, v, "The paper")),

@@ -717,3 +717,70 @@ def test_every_discovery_tool_in_a_whole_flow_leaves_clocks_untouched_until_the_
     assert len(clocks(con)) == 1
     tick(con, pid)
     assert len(clocks(con)) == 2
+
+
+# ================================================================================================================ more hostile cases
+@pytest.mark.parametrize("field,value", [("served_on", "2026-11-03"), ("proof_stamp", NOTICE)])
+def test_the_service_facts_a_proposal_rests_on_cannot_be_edited_away_from_it(con, field, value):
+    did = request(con)
+    pid = serve(con, did)["proposal_id"]
+    with pytest.raises(ArepoError) as e:
+        dv.update_discovery(con, did, who="Hermes", why="correcting", **{field: value})
+    assert pid in str(e.value) and "propose_discovery_clock" in str(e.value)
+    tick(con, pid)
+    with pytest.raises(ArepoError):
+        dv.update_discovery(con, did, who="Hermes", why="correcting", **{field: value})
+    assert lanes.get(con, lanes.DISCOVERY, did)["version"] == 2
+
+
+def test_after_a_rejection_the_service_facts_may_be_corrected_and_logged_again(con):
+    did = request(con)
+    tick(con, serve(con, did)["proposal_id"], accept=False)
+    dv.update_discovery(con, did, who="Hermes", why="the proof shows the 3rd", served_on="2026-11-03")
+    again = serve(con, did, served_on="2026-11-03")
+    assert again["due_date"] == "2026-12-07" and "Saturday" in again["working"]           # 3 Nov + 32 days is Saturday 5 Dec: Monday the 7th
+    assert run_check(con)[1] == 0
+
+
+def test_erasing_a_ticked_clock_together_with_its_row_leaves_the_check_clean(con):
+    from erase_helpers import erase_now
+    did = request(con)
+    pid = serve(con, did)["proposal_id"]
+    tick(con, pid)
+    kid = con.execute("SELECT clock_id FROM clocks WHERE from_proposal = ?", (pid,)).fetchone()[0]
+    from erase_helpers import hide
+    hide(con, [did, kid])
+    with pytest.raises(ArepoError):                   # the row still names the proposal: the clock alone can't go
+        erase_now(con, kid, hidden_first=False)
+    con.rollback()
+    erase_now(con, [did, kid], hidden_first=False)
+    assert lanes.get(con, lanes.DISCOVERY, did) is None and dv.problems(con) == []
+    assert run_check(con)[1] == 0
+
+
+def test_andys_tick_on_the_command_line_is_the_only_way_the_clock_appears(lanes_db, capsys):
+    from arepo.cli import main
+    c = connect(lanes_db)
+    move_in(c, who="Andy")
+    c.commit()
+    did = request(c)
+    pid = serve(c, did)["proposal_id"]
+    c.close()
+    assert main(["accept", pid, "--db", lanes_db, "--who", "Andy"]) == 0
+    c = connect(lanes_db)
+    assert c.execute("SELECT added_by FROM clocks WHERE from_proposal = ?", (pid,)).fetchone()[0] == "Andy"
+    assert dv.open_discovery(c, did)["clock"]["state"] == "ticked"
+
+
+def test_the_days_of_the_week_are_named_the_same_in_any_locale():
+    import locale
+    saved = locale.setlocale(locale.LC_TIME)
+    try:
+        for name in ("de_DE.UTF-8", "fr_FR.UTF-8", "C"):
+            try:
+                locale.setlocale(locale.LC_TIME, name)
+            except locale.Error:
+                continue
+            assert "Sunday" in dv.count_due("2026-10-30", 30)["words"]
+    finally:
+        locale.setlocale(locale.LC_TIME, saved)
