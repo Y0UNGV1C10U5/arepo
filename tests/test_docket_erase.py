@@ -193,7 +193,7 @@ def test_a_row_that_names_a_register_page_blocks_the_erase_of_that_document_too(
     hide(con, "DOC0002")
     con.commit()
     p = erase.preview(con, ["DOC0002"])
-    assert {b["id"] for b in p["blocked_by"]} == {ids["elsewhere"], ids["reg_elsewhere"]}
+    assert {b["id"] for b in p["blocked_by"] if b["side"] == "table"} == {ids["elsewhere"], ids["reg_elsewhere"]}
 
 
 def test_a_row_that_once_named_a_document_and_now_names_another_does_not_stop_the_first_erasing(con):
@@ -218,3 +218,28 @@ def test_the_check_is_clean_and_reads_the_row_again_after_a_document_it_names_is
     con.commit()
     assert dk.problems(con) == [] and clean(con)
     assert dk.counts(con)["entries"] == 4 and ids
+
+
+@pytest.mark.parametrize("columns", [dict(doc_id="DOC0003", first_stamp="SMP000004", last_stamp="SMP000004", register_stamp="SMP000005"),
+                                     dict(doc_id="DOC0002", first_stamp="SMP000003", last_stamp="SMP000003", register_stamp="SMP000004")],
+                         ids=["doc_id, first_stamp, last_stamp", "register_stamp"])
+def test_for_every_paper_column_erasing_what_it_names_is_refused_naming_the_row_or_leaves_the_check_clean(con, columns):
+    """Claude's P3, for the docket: doc_id, first_stamp, last_stamp and register_stamp each name something that can be erased (DOC0003)."""
+    target = "DOC0003"
+    rid = add(con, roa_no="30", **columns)
+    other = add(con, doc_id="DOC0004", roa_no="31", entry_text="Zqunrelated")
+    con.commit()
+    its_pages = [r[0] for r in con.execute("SELECT stamp FROM pages WHERE doc_id = ?", (target,))]
+    hide(con, target)
+    con.commit()
+    assert hidden.is_hidden(con, rid)                                              # the cascade took it out with the paper
+    p = erase.preview(con, [target])
+    assert [b["id"] for b in p["blocked_by"] if b["side"] == "table"] == [rid]    # refused, and it names the row
+    with pytest.raises(ArepoError, match="can't be erased yet"):
+        erase.erase(con, [target], who="Andy", why=WHY, preview_sha256=p["preview_sha256"])
+    con.rollback()
+    p = erase.preview(con, [target, rid])
+    erase.erase(con, [target, rid], who="Andy", why=WHY, preview_sha256=p["preview_sha256"])
+    assert {r[0] for r in con.execute("SELECT docket_id FROM docket")} == {other}
+    assert tables_naming(con, target) == [] and tables_naming(con, rid) == [] and clean(con)
+    assert its_pages and all(tables_naming(con, st) == [] for st in its_pages)

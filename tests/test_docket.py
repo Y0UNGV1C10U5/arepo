@@ -330,8 +330,8 @@ def test_the_page_of_an_entry_says_what_it_rests_on_and_that_it_is_not_a_fact(co
 
 
 # ------------------------------------------------------------------------------------------------------ bulk: all or none
-def entries(n=3, **over):
-    return [{"entry_text": f"Zqbulk line {i}", "filed_on": f"2025-04-0{i}", "roa_no": str(100 + i), "doc_id": "DOC0001", **over} for i in range(1, n + 1)]
+def entries(n=3, start=100, **over):
+    return [{"entry_text": f"Zqbulk line {i}", "filed_on": f"2025-04-0{i}", "roa_no": str(start + i), "doc_id": "DOC0001", **over} for i in range(1, n + 1)]
 
 
 def test_a_bulk_add_writes_every_entry_or_none(con):
@@ -340,7 +340,7 @@ def test_a_bulk_add_writes_every_entry_or_none(con):
     assert [row(con, i)["roa_no"] for i in out["added"]] == ["101", "102", "103"]
     assert blocking(con) == 0
     n_audit = con.execute("SELECT count(*) FROM audit").fetchone()[0]
-    bad = entries(5)
+    bad = entries(5, start=200)
     bad[1]["filed_on"] = "2025-13-45"
     bad[3]["doc_id"] = "DOC0099"
     bad[4]["roa_no"] = "101"                                                  # also taken already
@@ -350,7 +350,7 @@ def test_a_bulk_add_writes_every_entry_or_none(con):
     assert "Entry 2" in msg and "Entry 4" in msg and "Entry 5" in msg and "Entry 1" not in msg and "Entry 3" not in msg   # every bad one is named
     assert con.execute("SELECT count(*) FROM docket").fetchone()[0] == 3
     assert con.execute("SELECT count(*) FROM audit").fetchone()[0] == n_audit
-    assert dk.add_entries(con, entries(1, roa_no="777"), who="Hermes")["added"] == ["DK4"]       # no number was used up by the failure
+    assert dk.add_entries(con, entries(1, start=700), who="Hermes")["added"] == ["DK4"]       # no number was used up by the failure
 
 
 def test_a_bulk_add_refuses_a_repeated_court_number_inside_the_batch_and_over_a_hundred(con):
@@ -665,17 +665,17 @@ def test_the_command_line_adds_lists_loads_and_sets_aside(lanes_db, tmp_path, ca
     assert "Recorded 3 entries" in capsys.readouterr().out
     assert run_cli(lanes_db, "docket") == 0
     out = capsys.readouterr().out
-    assert "DK1" in out and "DK4" in out and "Zqcli register line" in out and "not a fact" in out
+    assert " DK1  " in out and " DK4  " in out and "Zqcli register line" in out and "not a fact" in out
     assert run_cli(lanes_db, "docket", "--state", "no paper") == 0
     out = capsys.readouterr().out
-    assert "DK4" in out and "DK1" not in out
+    assert " DK4  " in out and " DK1  " not in out
     assert run_cli(lanes_db, "docket-edit", "DK1", "--state", "set aside", "--why", "the court struck it", "--who", "Andy") == 0
     assert connect(lanes_db).execute("SELECT state FROM docket WHERE docket_id = 'DK1'").fetchone()[0] == "set aside"
     assert run_cli(lanes_db, "docket-edit", "DK2", "--party", "Zqdefendant", "--first-stamp", "", "--why", "party added", "--who", "Hermes", "--link", "FR1") == 0
     r = connect(lanes_db).execute("SELECT party, first_stamp, version FROM docket WHERE docket_id = 'DK2'").fetchone()
     assert tuple(r) == ("Zqdefendant", None, 2)
-    with pytest.raises(ArepoError, match="register_stamp"):
-        run_cli(lanes_db, "docket-add", "--entry-text", "Zq", "--filed-on", "2025-06-01", "--who", "Hermes")
+    assert run_cli(lanes_db, "docket-add", "--entry-text", "Zq", "--filed-on", "2025-06-01", "--who", "Hermes") == 2        # refused, in words
+    assert "register_stamp" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------------- the module stays on the workbench
