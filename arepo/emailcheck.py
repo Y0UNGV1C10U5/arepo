@@ -12,6 +12,10 @@ returns {"problems": [...], "notes": [...], "counts": {...}}:
 Privacy (DESIGN section 12): every text is made of a document id, a rule tag, a field's NAME from this module's own fixed list,
 and counts. Never a header's value, and never a key name found in a line (a hostile line could put words there).
 
+NOT BUILT, on purpose (R119 part 8, DESIGN 10 row C5): the "rotating tenth" fallback. The design said that if the real check ran over its
+time, C5 would read only a tenth of the emails each run and say so. This check reads EVERY current line's kept original once, with files
+on, and has no such fallback; if the real record's check ever takes too long, that is the place to add it (and to say so in the report).
+
 The kept original (.eml) is opened ONLY by C5, only with files=True, only for a document in view, once per line, and only to
 read the one file the line says it was read from (and only when its fingerprint is still the line's `eml_sha256`).
 """

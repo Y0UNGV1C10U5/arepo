@@ -832,7 +832,11 @@ def _read_hold(path: str) -> dict:
 def _header_line(raw: bytes):
     """R119: the email's header line from its raw bytes, by part 1's reader. Returns (line, None), or (None, kind word). The kind
     is `no_headers` or `header_unreadable` and nothing else: no failure ever carries a word of the email, and no failure fails
-    the arrival (the headers are secondary; a later backfill fills them in)."""
+    the arrival (the headers are secondary; a later backfill fills them in).
+
+    The arrival's answer carries one of THREE reason words when no line is written (`headers_why`): `no_headers` and `header_unreadable`
+    (this function's, the reader's own words) and `no_page` (this module's own: the email's own page did not go into the record, so there
+    is no document to tie a line to). `no_page` is kept and documented; it is not a reader word and never carries any of the email."""
     from . import emailheaders
     try:
         return emailheaders.build_line(raw, source="intake"), None
