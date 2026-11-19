@@ -391,3 +391,227 @@ def test_c7_an_email_out_of_view_is_counted_and_never_named_or_read(world):
     assert r["problems"] == []
     assert r["counts"]["out_of_view"] == 1
     assert hidden not in everything(r) and MARK not in everything(r)
+
+
+# ------------------------------------------------------------------------------------------------ C5: read the original again
+def _tampered(w, n=1, parser=None):
+    """A line whose values were changed and whose own fingerprint was made to fit again: only the kept original can show it."""
+    line = w.line(n)
+    line["return_path"] = "<somebody-else@example.org>"
+    if parser is not None:
+        line["parser"] = parser
+    return refinger(line)
+
+
+def test_c5_a_line_that_is_not_what_the_kept_original_gives_is_red_with_files_on_only(world):
+    doc = world.arrive(1)
+    world.put(1, _tampered(world))
+    off = world.check(files=False)
+    assert off["problems"] == [] and off["counts"]["reread"] == 0
+    on = world.check(files=True)
+    assert tags(on) == {"C5"} and on["problems"][0].startswith(doc), on["problems"]
+    assert on["counts"]["reread"] == 1
+
+
+def test_c5_in_another_parser_version_it_is_a_note_not_a_problem(world):
+    from arepo.emailheaders import PARSER
+    world.arrive(1)
+    world.put(1, _tampered(world, parser=PARSER + 1))
+    r = world.check(files=True)
+    assert r["problems"] == [], r["problems"]
+    assert any("C5" in n and "another version" in n for n in r["notes"]), r["notes"]
+
+
+def test_c5_a_clean_line_is_read_again_and_agrees_with_and_without_addresses(world):
+    world.arrive(1)
+    world.put(1, world.line(1, keep_addresses=False))
+    world.email(2)
+    r = world.check(files=True)
+    assert r["problems"] == [] and r["counts"]["reread"] == 2, r
+
+
+def test_c5_a_kept_original_that_was_replaced_is_not_a_new_complaint_here(world):
+    world.email(1)
+    world.eml(1).write_bytes(ordinary(77))              # another email under the same name: the existing file check owns this
+    r = world.check(files=True)
+    assert r["problems"] == [] and r["counts"]["not_reread"] == 1 and r["counts"]["reread"] == 0, r
+
+
+def test_c5_a_kept_original_that_is_gone_is_not_a_new_complaint_here(world):
+    world.email(1)
+    world.eml(1).unlink()
+    r = world.check(files=True)
+    assert r["problems"] == [] and r["counts"]["not_reread"] == 1, r
+
+
+# ------------------------------------------------------------------------ which files the check opens (only C5's, only files=True)
+class OpenLog:
+    def __init__(self, monkeypatch):
+        import builtins
+        self.paths, real = [], builtins.open
+
+        def spy(file, *a, **k):
+            self.paths.append(str(file))
+            return real(file, *a, **k)
+
+        monkeypatch.setattr(builtins, "open", spy)
+
+
+def test_with_files_off_the_check_opens_no_file_at_all(world, monkeypatch):
+    for n in (1, 2, 3):
+        world.email(n)
+    spy = OpenLog(monkeypatch)
+    world.check(files=False)
+    assert spy.paths == []
+
+
+def test_with_files_on_it_opens_only_each_lines_own_kept_original_once(world, monkeypatch):
+    for n in (1, 2, 3):
+        world.email(n)
+    world.arrive(4)                                       # an email with no line: its original is not opened
+    spy = OpenLog(monkeypatch)
+    world.check(files=True)
+    assert sorted(spy.paths) == sorted(str(world.eml(n)) for n in (1, 2, 3)), spy.paths
+
+
+def test_an_email_out_of_view_has_its_original_left_unopened(world, monkeypatch):
+    from erase_helpers import hide
+    from arepo.movein import move_in
+    move_in(world.con, who="Andy")
+    gone = world.email(1)
+    world.email(2)
+    hide(world.con, gone)
+    spy = OpenLog(monkeypatch)
+    r = world.check(files=True)
+    assert spy.paths == [str(world.eml(2))] and r["problems"] == [], (spy.paths, r)
+
+
+# ------------------------------------------------------------------------------------------------------------------ privacy
+def _marked_mail(n, word=MARK):
+    return make_email([("Received", received(frm=f"{word}.example.org", by=f"{word}.example.net")),
+                       ("Authentication-Results", auth_results(by=f"{word}.example.net")),
+                       ("Return-Path", f"<{word}@example.org>"), ("From", "a@example.org"), ("Date", "Tue, 17 Nov 2026 09:59:50 +1000"),
+                       ("Message-ID", f"<{word}-{n}@example.org>"), ("In-Reply-To", f"<{word}-parent@example.org>"),
+                       ("References", f"<{word}-root@example.org> <{word}-parent@example.org>")])
+
+
+def _marked_breaks():
+    """Lines broken in many ways, each with the marker word in the broken place, in a value or a field name."""
+    def mk(w, f):
+        line = w.line(1)
+        f(line)
+        return refinger(line)
+
+    def words_in_answers(l): l.update(answers=[f"<{MARK}-parent@example.org>"], answers_n=1)
+    def words_in_thread(l): l.update(thread=[f"<{MARK}-root@example.org>", f"<{MARK}-parent@example.org>"], thread_n=2)
+    def control(l): l.update(return_path=f"<{MARK}@example.org>\x01")
+    def odd_key(l): l[f"{MARK}_extra"] = f"{MARK} value"
+    def odd_hop_key(l): l["hops"][0][f"{MARK}_extra"] = MARK
+    def not_hop(l): l["hops"] = [f"{MARK}"]
+    def key_of_other(l): l["message_id_key"] = MARK
+    def too_long(l): l["return_path"] = MARK * 100
+    def wrong_flag(l): l["flags"] = [MARK]
+    def wrong_type(l): l["answers_n"] = MARK
+    def wrong_source(l): l["source"] = MARK.upper()
+    return [lambda w, f=f: mk(w, f) for f in (words_in_answers, words_in_thread, control, odd_key, odd_hop_key, not_hop, key_of_other, too_long,
+                                              wrong_flag, wrong_type, wrong_source)]
+
+
+def test_no_message_of_the_check_carries_a_headers_words_even_when_the_line_is_broken(world, capsys, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    for i, make in enumerate(_marked_breaks(), 1):
+        world.arrive(i, _marked_mail(i))
+        world.put(i, make_bad(world, i, make))
+    r = world.check(files=True)
+    assert len(r["problems"]) >= len(_marked_breaks()) - 2, r["problems"]
+    assert MARK not in everything(r)
+    out = capsys.readouterr()
+    assert MARK not in out.out + out.err and MARK not in caplog.text
+    assert all(p.startswith("DOC") for p in r["problems"])
+
+
+def make_bad(world, n, make):
+    line = world.line(n)
+    marker_world = type("W", (), {"line": lambda self, k: line})()
+    return make(marker_world)
+
+
+def test_the_marker_is_in_the_good_lines_and_still_nowhere_in_the_check(world):
+    for i in range(1, 4):
+        world.arrive(i, _marked_mail(i))
+        world.put(i, world.line(i))
+        assert MARK in json.dumps(world.line(i))             # the words are in the line (as they should be) ...
+    r = world.check(files=True)
+    assert r["problems"] == [] and MARK not in everything(r)            # ... and not in anything the check says
+
+
+def test_a_document_out_of_view_is_not_read_out_even_with_a_broken_line(world):
+    from erase_helpers import hide
+    from arepo.movein import move_in
+    move_in(world.con, who="Andy")
+    doc = world.arrive(1, _marked_mail(1))
+    bad = world.line(1)
+    bad["return_path"] = f"<{MARK}>\x02"
+    world.put(1, refinger(bad))
+    hide(world.con, doc)
+    r = world.check(files=True)
+    assert MARK not in everything(r)
+    assert r["counts"]["out_of_view"] == 1
+
+
+# ------------------------------------------------------------------------------------------------------------------- 5,000 emails
+def _bulk(w, n, files_too=True):
+    """n made-up emails put in directly (documents, an arrive line and a header line each) so a big record is made in seconds."""
+    from arepo.db import now
+    root = Path(w.db).parent
+    folder = root / "Inbox" / "bulk"
+    folder.mkdir(parents=True, exist_ok=True)
+    case_id = w.con.execute("SELECT case_id FROM cases LIMIT 1").fetchone()[0]
+    for i in range(1, n + 1):
+        raw = ordinary(i, answers=i - 1 if i > 1 else None, refs=[i - 1] if i > 1 else ())
+        eml, pdf = folder / f"m{i}.eml", folder / f"m{i} email.pdf"
+        eml.write_bytes(raw)
+        sha = __import__("hashlib").sha256(raw).hexdigest()
+        doc = f"DOC{10000 + i}"
+        w.con.execute("INSERT INTO documents(doc_id, case_id, file_name, file_path, sha256, container_type, source_location, page_total, added_at, "
+                      "legacy_ref, status, held_at, held_sha256, held_how) VALUES (?,?,?,?,?,?,?,NULL,?,NULL,'received',?,?,?)",
+                      (doc, case_id, pdf.name, str(pdf), f"{i:064x}", "pdf", "made up", now(), str(pdf), f"{i:064x}", "fingerprint"))
+        rel = lambda p: os.path.relpath(p, root).replace(os.sep, "/")
+        audit(w.con, "Hermes", "arrive", doc, {"original": rel(eml), "sha256": sha, "in_tray": [doc], "not_taken": [],
+                                              "made": [{"file": rel(pdf), "sha256": f"{i:064x}", "made_by": "test", "from_file": rel(eml), "from_sha256": sha}],
+                                              "message_id": mid(i), "content_sha256": f"{i:064x}"})
+        from arepo.emailheaders import build_line
+        audit(w.con, "Hermes", "email-headers", doc, build_line(raw))
+    w.con.commit()
+
+
+import os  # noqa: E402
+
+
+def test_the_check_on_5000_made_up_emails_finishes_in_a_time_we_report(world):
+    import time
+    n = 5000
+    _bulk(world, n)
+    out = []
+    for files in (False, True):
+        t = time.perf_counter()
+        r = world.check(files=files)
+        out.append((files, round(time.perf_counter() - t, 2)))
+        assert r["problems"] == [] and r["counts"]["with_lines"] == n and r["counts"]["without_lines"] == 0, (r["problems"][:3], r["counts"])
+        assert r["counts"]["loops"] == 0 and r["counts"]["ambiguous_ids"] == 0
+        assert r["counts"]["reread"] == (n if files else 0)
+    scratch = os.environ.get("TEST_SCRATCH") or "."
+    Path(scratch, "perf-email-check-5000.txt").write_text(f"5000 emails: files=False {out[0][1]} s; files=True {out[1][1]} s\n")
+    print(f"\nTIMING 5000 emails: files=False {out[0][1]} s, files=True {out[1][1]} s")
+    assert out[0][1] < 20 and out[1][1] < 60
+
+
+def test_c7_a_loop_with_a_tail_and_an_email_answering_itself_are_counted_once_each(world):
+    # 1 answers 2, 2 answers 3, 3 answers 1 (a loop of three); 4 answers 1 (a tail, not in the loop); 5 answers itself
+    for n, raw in ((1, ordinary(1, answers=2)), (2, ordinary(2, answers=3)), (3, ordinary(3, answers=1)),
+                   (4, ordinary(4, answers=1)), (5, ordinary(5, answers=5))):
+        world.arrive(n, raw)
+        world.put(n, world.line(n))
+    r = world.check(files=False)
+    assert r["problems"] == [] and r["counts"]["loops"] == 4, r["counts"]

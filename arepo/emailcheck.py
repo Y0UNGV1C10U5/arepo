@@ -298,14 +298,18 @@ def check_email_headers(con, files: bool = True) -> dict:
         ids = (d.get("answers") if isinstance(d.get("answers"), list) and d.get("answers") else d.get("thread")) or []
         if isinstance(ids, list) and ids and _hex(ids[-1]) and len(by_key.get(ids[-1], ())) == 1:
             parent[doc] = by_key[ids[-1]][0]
-    on_loop = set()
+    on_loop, done = set(), set()                # each email is walked once, so a reply chain of any length costs one pass
     for start in parent:
-        seen, x = [], start
-        while x in parent and x not in seen:
-            seen.append(x)
+        if start in done:
+            continue
+        path, index, x = [], {}, start
+        while x in parent and x not in done and x not in index:
+            index[x] = len(path)
+            path.append(x)
             x = parent[x]
-        if x in seen:
-            on_loop |= set(seen[seen.index(x):])
+        if x in index:
+            on_loop |= set(path[index[x]:])
+        done.update(path)
     without = [doc for doc in pages if doc in docs and doc not in out_of_view and doc not in lines]
     counts = {"with_lines": len(current), "without_lines": len(without), "ambiguous_ids": ambiguous, "loops": len(on_loop),
               "cut_lines": cut, "out_of_view": sum(1 for doc in current if doc in out_of_view), "reread": reread, "not_reread": not_reread}
