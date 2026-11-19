@@ -15,7 +15,7 @@ import datetime as dt
 import json
 import sqlite3
 
-from .clocks import OVERDUE_DAYS, say_day, upcoming
+from .clocks import OVERDUE_DAYS, say_day, shown_label, upcoming
 from .db import ArepoError, audit, begin_write, get_meta, now, set_meta
 from .hidden import is_hidden, not_hidden
 
@@ -301,7 +301,7 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "statements_settled": listing(pick("statements", "statement_id", "given_by, settled_at", m["statements"])),
         "documents_taken_in": listing(pick("documents", "doc_id", "file_name, page_total AS pages", m["taken_in"])),
         "letters_ticked_in": listing(pick("correspondence", "corr_id", "date_text, parties, content", m["letter"])),
-        "clocks_ticked_in": listing(pick("clocks", "clock_id", "label, due_text", m["clock"])),
+        "clocks_ticked_in": listing([{**c, "label": shown_label(con, c["label"])} for c in pick("clocks", "clock_id", "label, due_text", m["clock"])]),
         "contradictions_ticked_in": listing(pick("contradictions", "d_id", "title", m["contradiction"])),
         "changes_ticked": listing([c for c in m["changes"] if not is_hidden(con, c["row_id"])]),
     }

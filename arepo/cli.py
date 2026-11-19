@@ -219,6 +219,7 @@ def cmd_open(a):
 
 def cmd_proposals(a):
     con = connect(a.db)
+    from .clocks import shown_label
     from .hidden import not_hidden
     rows = con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) AND " + not_hidden("proposal_id") + " ORDER BY proposed_at",
                        (a.status, a.kind, a.kind)).fetchall()
@@ -229,7 +230,7 @@ def cmd_proposals(a):
         p = json.loads(r["payload_json"])
         print(f"{r['proposal_id']}  [{r['kind']}]  {r['proposed_at']}  by {r['proposed_by']}")
         if r["kind"] == "clock":
-            print(f"    due {p.get('due_date')}{' ' + p['due_time'] if p.get('due_time') else ''} — {p.get('label', '')}"
+            print(f"    due {p.get('due_date')}{' ' + p['due_time'] if p.get('due_time') else ''} — {shown_label(con, p.get('label', ''))}"
                   + (f" (counted: {p['rule']})" if p.get("rule") else ""))
         elif r["kind"] == "letter":
             print(f"    {p.get('date')} {p.get('channel')}, {p.get('parties')}: {p.get('content')} [{p.get('status')}]")
