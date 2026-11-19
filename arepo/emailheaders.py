@@ -10,9 +10,19 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from email import policy as _policy
+from datetime import timezone
+from email.parser import BytesHeaderParser
+from email.utils import parsedate_to_datetime
 
 PARSER = 1          # the version of this reader: a later reader that reads more or differently bumps it
 LINE_VERSION = 1    # the version of the log line's shape
+
+# The only words a line's flags may hold, in the order they are written. (The design's list, plus: return_path_twice, thread_odd,
+# thread_scan_cut, answers_cut, answers_odd, answers_scan_cut, head_cut. no_headers is a reason, never in a line.)
+FLAGS = ("message_id_twice", "message_id_odd", "return_path_twice", "thread_cut", "thread_scan_cut", "thread_odd",
+         "answers_cut", "answers_scan_cut", "answers_odd", "hops_cut", "hop_unparsed", "date_odd", "auth_cut", "cleaned",
+         "shrunk", "head_cut")
 
 # --- the cleaning --------------------------------------------------------------------------------------------------------
 
@@ -65,8 +75,185 @@ def key_of(text) -> str | None:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# --- the caps (the contract: a later part may rely on every number here) -------------------------------------------------
+
+HEAD_CAP = 8 * 1024 * 1024        # bytes of header block read at all; more is cut (flag head_cut)
+MESSAGE_ID_CAP = 512              # characters
+MESSAGE_ID_OTHER_MAX = 5          # keys of the 2nd and later Message-ID headers
+ANSWERS_MAX = 8                   # In-Reply-To ids kept
+ANSWERS_SCAN = 64 * 1024          # characters of In-Reply-To text scanned (first half and last half if more)
+THREAD_MAX = 50                   # References ids kept: the first 1 and the last 49 of them
+THREAD_SCAN = 256 * 1024          # characters of References text scanned (first half and last half if more)
+
+RETURN_PATH_CAP = 256
+DATE_CAP = 100
+
+# Headers whose presence makes a file an email at all: a file with none of them is "not an email" (no_headers).
+_MAIL_HEADERS = frozenset(h.lower() for h in (
+    "From", "To", "Cc", "Bcc", "Date", "Subject", "Message-ID", "In-Reply-To", "References", "Received", "Return-Path",
+    "Reply-To", "Sender", "MIME-Version", "Content-Type", "Delivered-To", "Authentication-Results", "DKIM-Signature",
+    "Received-SPF", "X-Original-To"))
+
+_ID = re.compile(r"<[^<>\s]+>")
+_WELL_FORMED_ID = re.compile(r"<[^<>\s]+>")
+_BREAK = re.compile(rb"\r\n(?:\r\n|\r|\n)|\r(?!\n)(?:\r\n|\r|\n)|\n(?:\r\n|\r|\n)")
+_FIRST_EOL = re.compile(rb"\r\n|\r|\n")
+
+
+class _Ctx:
+    """What one read collects on the side: the flag words (and whether any stored value had to be cleaned)."""
+
+    def __init__(self):
+        self.flags = set()
+
+    def text(self, value, cap):
+        """One stored value from the parser's raw text. The parser hands over bytes that are not ASCII as lone surrogates
+        (U+DC80..U+DCFF): put the bytes back and read them as UTF-8, so real UTF-8 is the characters it is and a byte that is not
+        UTF-8 becomes U+FFFD (flag cleaned). Then clean(): controls, invisible characters, white space, the cap."""
+        try:
+            value = value.encode("utf-8", "surrogateescape").decode("utf-8")
+        except UnicodeDecodeError:
+            value = value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+            self.flags.add("cleaned")
+        except UnicodeEncodeError:     # a surrogate that is not one of the parser's: clean() replaces it
+            pass
+        out, changed = clean(value, cap)
+        if changed:
+            self.flags.add("cleaned")
+        return out
+
+
+def _scan_ids(parts, scan_cap, ctx, cut_flag):
+    """All well-formed ids (`<...>`, no white space or angle bracket inside) in the texts of every copy of one header, in order,
+    as keys, without repeats. Returns (keys, odd): odd is True when the header had text and no well-formed id in it. A text longer
+    than scan_cap is scanned as its first half and its last half (the cut is flagged): the two ends of a reply chain are the root
+    and the parent, and the parent is last."""
+    text = " ".join(parts)
+    if len(text) > scan_cap:
+        half = scan_cap // 2
+        text = text[:half] + " " + text[-half:]
+        ctx.flags.add(cut_flag)
+    text = ctx.text(text, len(text))
+    found = _ID.findall(text)
+    seen, keys = set(), []
+    for raw_id in found:
+        if raw_id in seen:
+            continue
+        seen.add(raw_id)
+        k = key_of(raw_id)
+        if k is not None and k not in keys_set(keys):
+            keys.append(k)
+    return keys, (bool(text) and not found)
+
+
+def keys_set(keys):
+    return set(keys)
+
+
+def _head_of(raw: bytes):
+    """The header block's bytes (up to and including the line break that ends the last header) and whether it was cut."""
+    m = _BREAK.search(raw)
+    if m is None:
+        end = len(raw)
+    else:
+        first = _FIRST_EOL.match(raw, m.start())
+        end = first.end()
+    if end > HEAD_CAP:
+        return raw[:HEAD_CAP], True
+    return raw[:end], False
+
+
+def _utc_of(date_text):
+    """The instant a Date header names, in UTC as 2026-11-16T23:59:50Z, or None when it names none. Only used to order a thread on
+    screen, never to join anything. A date with no zone (or -0000) is taken as UTC."""
+    try:
+        when = parsedate_to_datetime(date_text)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        return None
+
+
 def read_headers(raw, *, keep_addresses=True):
-    return {"ok": False, "reason": "stub"}
+    """Read the headers of one email's raw bytes. Never raises and never puts header words in a reason.
+
+    Returns {"ok": False, "reason": "no_headers"} for an empty file or one that is not an email, {"ok": False, "reason":
+    "header_unreadable"} for anything that went wrong inside, and otherwise {"ok": True, ...} with the fields the log line
+    holds, in the line's order (see build_line)."""
+    try:
+        return _read(raw, keep_addresses)
+    except Exception:       # by class only: a parser's message can quote the header
+        return {"ok": False, "reason": "header_unreadable"}
+
+
+def _read(raw, keep_addresses):
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return {"ok": False, "reason": "header_unreadable"}
+    raw = bytes(raw)
+    head, head_cut = _head_of(raw)
+    if not head:
+        return {"ok": False, "reason": "no_headers"}
+    msg = BytesHeaderParser(policy=_policy.default).parsebytes(head)
+    ctx = _Ctx()
+    if head_cut:
+        ctx.flags.add("head_cut")
+    by_name = {}
+    for name, value in msg.raw_items():                       # never msg.get(): that parse is quadratic on long headers
+        by_name.setdefault(name.strip().lower(), []).append(value)
+    if not (_MAIL_HEADERS & by_name.keys()):
+        return {"ok": False, "reason": "no_headers"}
+
+    out = {"ok": True, "head_sha256": hashlib.sha256(head).hexdigest()}
+
+    # the email's own id
+    ids = by_name.get("message-id", [])
+    mid_text = ctx.text(ids[0][:2048], MESSAGE_ID_CAP) if ids else ""
+    well = bool(_WELL_FORMED_ID.fullmatch(mid_text))
+    out["message_id"] = mid_text or None
+    out["message_id_key"] = key_of(mid_text) if well else None
+    out["message_id_n"] = len(ids)
+    other = []
+    for extra in ids[1:6]:
+        t = ctx.text(extra[:2048], MESSAGE_ID_CAP)
+        if _WELL_FORMED_ID.fullmatch(t):
+            other.append(key_of(t))
+    out["message_id_other"] = other[:MESSAGE_ID_OTHER_MAX]
+    if len(ids) > 1:
+        ctx.flags.add("message_id_twice")
+    if not well:
+        ctx.flags.add("message_id_odd")
+
+    # the Return-Path and the Date, as written
+    rp = by_name.get("return-path", [])
+    out["return_path"] = ctx.text(rp[0][:2048], RETURN_PATH_CAP) or None if rp else None
+    if len(rp) > 1:
+        ctx.flags.add("return_path_twice")
+    dt = by_name.get("date", [])
+    out["date"], out["date_utc"] = None, None
+    if dt:
+        out["date"] = ctx.text(dt[0][:2048], DATE_CAP) or None
+        out["date_utc"] = _utc_of(out["date"])
+        if out["date"] and out["date_utc"] is None:
+            ctx.flags.add("date_odd")
+
+    # who it answers, and the thread: stamps only, never the words
+    keys, odd = _scan_ids(by_name.get("in-reply-to", []), ANSWERS_SCAN, ctx, "answers_scan_cut")
+    out["answers"], out["answers_n"] = keys[:ANSWERS_MAX], len(keys)
+    if len(keys) > ANSWERS_MAX:
+        ctx.flags.add("answers_cut")
+    if odd:
+        ctx.flags.add("answers_odd")
+    keys, odd = _scan_ids(by_name.get("references", []), THREAD_SCAN, ctx, "thread_scan_cut")
+    out["thread"] = keys if len(keys) <= THREAD_MAX else keys[:1] + keys[-(THREAD_MAX - 1):]
+    out["thread_n"] = len(keys)
+    if len(keys) > THREAD_MAX:
+        ctx.flags.add("thread_cut")
+    if odd:
+        ctx.flags.add("thread_odd")
+
+    out["flags"] = [w for w in FLAGS if w in ctx.flags]
+    return out
 
 
 def build_line(raw, *, source="intake", keep_addresses=True):
