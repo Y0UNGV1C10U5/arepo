@@ -42,6 +42,18 @@ RELIED_ON = ("filed", "served")                                       # the pape
 LOOKS_LIKE = "Authorities look like AU4; 'arepo authorities' lists them."
 NOT_A_FACT = "An authority: a working record, kept and checked, not a fact. Nothing in the record may cite it as proof."
 OUTSIDE = re.compile(r"no copy|outside|copy not kept|not kept|not in the record")
+_NOT_READ = re.compile(r"\b(?:not|never|no|cannot|can't|can’t|couldn't|couldn’t|unable|without|haven't|hasn't|wasn't|weren't|didn't|didn’t|n't)\b(?:\s+\w+){0,3}?\s+"
+                       r"(?:read|look(?:ed)?|open(?:ed)?|find|found|see|seen|saw|view(?:ed)?|check(?:ed)?|access(?:ed)?|review(?:ed)?|consult(?:ed)?)\b")
+_DID_READ = re.compile(r"\b(?:read|looked|opened|viewed|saw|seen|reviewed|consulted|pulled up|downloaded|checked)\b")
+
+
+def read_outside(how: str) -> bool:
+    """True if the words say the authority was READ outside the record: they name the place or the missing copy, say it was read, and do
+    not say it was not (a check on 'did not read it, not in the record' is a check that was never made)."""
+    how = (how or "").casefold().replace("’", "'")
+    return bool(OUTSIDE.search(how)) and bool(_DID_READ.search(how)) and not _NOT_READ.search(how)
+
+
 K_FILED = "used in a filed or served draft but NOT CHECKED (a warning: check it before it is relied on)"
 K_DRAFT = "used in a draft in progress or a sent paper, not yet checked (a warning)"
 K_LAW = "still used, but its good law is in doubt (questioned, or overruled or superseded)"
@@ -327,9 +339,10 @@ def check_authority(con: sqlite3.Connection, authority_id: str, *, says: str, ho
             _duplicate(con, cit, authority_id)
         d, s = (clean(copy_doc), clean(copy_stamp)) if (copy_doc is not None or copy_stamp is not None) else (a["copy_doc"], a["copy_stamp"])
         doc, stamp = _copy(con, d, s)
-        if not doc and not OUTSIDE.search(how.casefold()):
+        if not doc and not read_outside(how):
             raise ArepoError("A check needs the authority's copy in the record (copy_doc, copy_stamp), or how_checked must say it was read "
-                             "outside the record, for example 'read on the court's site, no copy kept'. Nothing was changed.")
+                             "outside the record and say so in so many words (for example 'read on the court's site, no copy kept'); words that say it was not read, "
+                             "or never name a reading, don't count. Nothing was changed.")
         changes = {"citation": cit, "says": says, "quote": clean(quote), "copy_doc": doc or CLEAR, "copy_stamp": stamp or CLEAR,
                    "status": "checked", "good_law": good_law, "good_law_note": clean(good_law_note), "checked_by": who,
                    "checked_at": now()[:10], "how_checked": how}
@@ -615,7 +628,7 @@ def _version_problems(v, p, new_checks=frozenset()) -> list:
         else:
             if not _is_date(v["checked_at"]) or v["checked_at"] > v["changed_at"][:10]:
                 out.append(f"{name} says it was checked on '{v['checked_at']}', which isn't a date that has come.")
-            if not v["copy_doc"] and not OUTSIDE.search(v["how_checked"].casefold()):
+            if not v["copy_doc"] and not read_outside(v["how_checked"]):
                 out.append(f"{name} is checked with no copy in the record and no word that it was read outside the record.")
             new_check = not (p is not None and p["status"] == "checked" and carried) or (aid, v["version"]) in new_checks
             if new_check and v["changed_by"] != v["checked_by"]:

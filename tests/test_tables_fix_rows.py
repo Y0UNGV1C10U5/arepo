@@ -141,3 +141,23 @@ def test_a_cascaded_row_is_refused_alone_naming_the_paper_and_comes_back_with_it
     con.commit()
     assert set(res["brought_back_with"]) >= {ids["cost"], ids["docket"], ids["discovery"]}
     assert not hidden.is_hidden(con, ids["cost"])
+
+
+# ---- break 11: only words that say it WAS read outside count
+@pytest.mark.parametrize("how,ok", [("read on the court's site, no copy kept", True), ("read it outside, no copy kept", True), ("I read it outside the record on the court site", True),
+                                    ("did not read it, not in the record", False), ("no copy, never opened it", False), ("couldn't find it outside the record", False),
+                                    ("not read: no copy", False), ("outside the record", False), ("did not look outside the record at all", False),
+                                    ("I haven't opened it, no copy", False), ("DID NOT READ IT; no copy kept", False)])
+def test_read_outside_means_it_was_read(how, ok):
+    from arepo.tables import authorities as au
+    assert au.read_outside(how) is ok
+
+
+def test_a_check_without_a_copy_is_made_only_on_words_that_say_it_was_read(lanes_db):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    aid = au.add_authority(con, kind="case", citation="Zqro v. Made, 1 Test 1 (2000)", who="H")["authority_id"]
+    with pytest.raises(ArepoError, match="was not read|say it was read|say so"):
+        au.check_authority(con, aid, says="Zq", how_checked="did not read it; no copy kept", who="H")
+    au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who="H")
+    assert run_check(con, files=False)[1] == 0
