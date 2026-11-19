@@ -73,6 +73,7 @@ TICKS = frozenset({
     "migrate", "receive", "finish-intake", "notes-from-legacy", "move-in", "drafts-seed", "mark-read",
     "note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
+    "email-headers-backfill",   # R119: writes one header line per email already in the record (a mass write); a card every use, in every lane that may run it, never the AI's own
     "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
     "scrub-backups",                 # R101 scrub: rewrites the older backups for good so they no longer hold what was erased (its own card)
@@ -85,7 +86,8 @@ AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", 
                          "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
                          "inbox-left", "take-out-preview", "taken-out",       # R101: the preview and the plain list only read
                          "scrub-backups-preview",                               # R101 scrub: lists which backups hold it and a fingerprint; writes nothing
-                         "docket", "discovery", "authorities", "costs"})        # the four tables' plain lists only read
+                         "docket", "discovery", "authorities", "costs",         # the four tables' plain lists only read
+                         "email-headers-preview", "email-headers", "email-thread"})   # R119: the dry run (counts) and the two readers only read; the names share a prefix with the backfill, which is not a read
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -99,6 +101,7 @@ CLI_RECORD = frozenset({
     "import-legacy", "import-ocr", "receive", "migrate", "carry-signoffs", "move-in", "notes-from-legacy", "labels-from-legacy",
     "finish-intake", "intake-add", "arrive", "arrive-inbox", "intake-start", "intake-done", "file-away", "intake-by-machine",
     "mark-read", "mark-resolve", "mark-compare", "draft-file",
+    "email-headers-backfill",         # R119: also in TICKS (a card every use)
     "take-out", "bring-back", "scrub-backups", "finish-take-out",
     # `plug` starts the tool server. When Hermes starts it (its own mcp_servers config, never a terminal command) its tools are
     # judged one by one. Started from a chat's terminal, with the tool calls piped in, the guard sees only the shell command,
@@ -137,6 +140,7 @@ PLUG_READS = frozenset({
     "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray", "mark_candidates",
     "intake_status", "inbox_left", "list_drafts", "open_draft",
     "list_docket", "open_docket_entry", "list_discovery", "open_discovery", "list_authorities", "open_authority", "list_costs", "open_cost",
+    "email_headers", "email_thread",      # R119: what an email's headers and its thread say, from the record; nothing is written. NO plug tool writes headers (only the arrival step and the backfill command do)
 })
 # ---- TABLE-OWNED: the four tables of record format 12 (DESIGN.md 2.3 and section 8). Each is a workbench table, but its writes belong to
 # its own lane(s) alone: a tool or verb below is allowed only in a lane named for its table, and the Record and court lane is not one
@@ -1566,6 +1570,11 @@ def _tick(sub: str) -> str:
                "taken-out --show": "show you the words of something taken out of view, and so put them in the AI's sight"}[sub]
         return (f"This would {say} (arepo {sub}). Allow once only if Hermes has shown you what it covers and you said yes to "
                 "exactly this (check the call at the end); otherwise Deny.")
+    if sub == "email-headers-backfill":                                    # R119
+        return ("This would write the email header information (who an email answers, the servers it went through, the sender checks) "
+                "into the case record for every email already in it, one log line each (arepo email-headers-backfill). It adds lines and "
+                "changes nothing that is there, and running it again adds nothing. Allow once only if Hermes ran the preview, showed you "
+                "the counts and you said yes to exactly this (check the call at the end); otherwise Deny.")
     if sub == "answer":
         return ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
                 "is ticked in, rejected, put in force or marked held. Allow once only if it's the list you read and these are "
@@ -2481,6 +2490,30 @@ def _foreign_plug_tool(tool: str) -> list[str]:
     return sorted(n for n in PLUG_KNOWN_CHANGES if low.startswith("mcp_") and low.endswith("_" + n))
 
 
+# R119: the plug has NO tool that writes email headers (the arrival step and `arepo email-headers-backfill` do). A tool whose name speaks of
+# email headers or an email thread and of writing is therefore not one of the plug's: it is judged as a record change, never as a read, under
+# any server key. The two real names (email_headers, email_thread) are reads.
+EMAIL_HEADER_NAME = re.compile(r"email_?headers?|email_?threads?|headers?_?backfill")
+EMAIL_WRITE_WORDS = frozenset({
+    "add", "adds", "write", "writes", "set", "update", "record", "records", "save", "store", "put", "insert", "backfill", "fill", "create",
+    "edit", "change", "import", "load", "apply", "run", "make", "new", "delete", "remove", "erase", "replace", "patch", "upsert", "log",
+    "append", "attach", "stamp", "populate", "sync", "rebuild", "refresh", "fix", "repair", "migrate", "rewrite", "overwrite", "backfills"})
+
+
+def _email_header_write(tool: str, plug_tool: str | None) -> bool:
+    """Is this tool call to a made-up tool that would write email headers? plug_tool: its name inside a listed plug key, else None."""
+    if plug_tool is not None:
+        name = re.sub(r"[^a-z0-9]+", "_", plug_tool.lower())
+        return bool(EMAIL_HEADER_NAME.search(name)) and plug_tool not in PLUG_READS
+    name = re.sub(r"[^a-z0-9]+", "_", tool.lower())
+    return bool(EMAIL_HEADER_NAME.search(name)) and bool(EMAIL_WRITE_WORDS & set(name.split("_")))
+
+
+_EMAIL_HEADER_WRITE_CARD = ("This tool would write email header information into the case record, and Arepo has no such tool: the headers are "
+                            "written only when an email arrives and by the command arepo email-headers-backfill, which is yours to run. "
+                            "Allow once only if you asked for exactly this (check the call at the end); otherwise Deny.")
+
+
 def _mark_false(value) -> bool:
     """Is a tool's mark argument really false? Only the JSON false or the text 'false'; anything else, or nothing, is not."""
     return value is False or (isinstance(value, str) and value.strip().lower() == "false")
@@ -2669,6 +2702,11 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             blocks += _lane_tool(s.lane, plug_tool, args)
         elif s.lane.judges_tables and plug_tool is not None:
             blocks += _table_tool(s.lane, plug_tool)
+        if _email_header_write(tool, plug_tool):
+            if s.lane.locked:
+                blocks.append(s.lane.refuses_record())
+            else:
+                asks.append(_EMAIL_HEADER_WRITE_CARD)
         if (plug_tool == "check_authority" or "check_authority" in foreign) and not blocks and s.names_owner(args.get("filed_by")):
             asks.append(_AS_YOURS_CHECK)             # P10: recorded under the person's name is his word, so his card
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
