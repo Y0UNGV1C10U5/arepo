@@ -27,7 +27,7 @@ def _row(con, item_id, kind, change, why="made up"):
 def test_a_new_record_has_the_table_and_nothing_is_out_of_view(tmp_path):
     from arepo.hidden import hidden_ids
     con = connect(str(tmp_path / "new.db"), create=True)
-    assert con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "11"
+    assert con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "12"
     assert con.execute("SELECT count(*) FROM taken_out").fetchone()[0] == 0
     assert hidden_ids(con) == set()
 
@@ -81,7 +81,7 @@ def test_a_record_with_nothing_taken_out_reads_the_same_after_migrating_from_sch
     raw = sqlite3.connect(old)
     assert not raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'taken_out'").fetchone()
     raw.close()
-    assert "up to version 11" in migrate(old, who="test")
+    assert "up to version 12" in migrate(old, who="test")
     con = connect(old)
     names = lambda c: {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
     assert names(con) == names(connect(str(tmp_path / "fresh.db"), create=True))     # exactly what a new record has

@@ -165,7 +165,7 @@ def test_a_version_8_record_comes_up_to_9_and_takes_its_labels(lanes_db, tmp_pat
     raw = sqlite3.connect(old)
     assert not raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'labels'").fetchone()
     raw.close()
-    assert "up to version 11" in migrate(old, who="test")
+    assert "up to version 12" in migrate(old, who="test")
     con = connect(old)
     names = lambda c: {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
     assert names(con) == names(connect(str(tmp_path / "fresh.db"), create=True))   # exactly what a new record has, triggers too

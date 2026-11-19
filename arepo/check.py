@@ -39,7 +39,7 @@ def _logged(con: sqlite3.Connection) -> dict:
            "note_links": set(), "lane_links": set(), "hung": [], "front_changes": {}, "taken_out": {}}
     lane_actions = {f"{ln.name}-{x}": ln.name for ln in lanes.LANES for x in ("add", "edit")}
     bulk = {"notes-from-legacy": "note", **{a: ln.name for a, ln in lanes.BULK_ACTIONS.items()}}
-    lane_links = {f"{ln.name}-link" for ln in lanes.LANES}
+    lane_links = {f"{ln.name}-link" for ln in (lanes.DOCKET, lanes.DISCOVERY, lanes.AUTHORITY, lanes.COST)}   # (front-link has its own branch below)
     from .erase import audit_details
     for action, obj, d in audit_details(con):
         if action in ("note-add", "note-edit") or action in lane_actions:

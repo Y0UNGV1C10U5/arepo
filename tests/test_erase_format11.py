@@ -42,16 +42,17 @@ def test_a_format_10_record_comes_up_to_11_with_nothing_erased_and_every_row_the
         connect(old)                                                      # 10 needs the step; it is not silently read as 11
     before = _rows(old, skip=("meta",))
     n_log = len(before["audit"])
-    assert "up to version 11" in migrate(old, who="test")
+    assert "up to version 12" in migrate(old, who="test")
     after = _rows(old, skip=("meta",))
-    assert set(after) == set(before) | {"erasing"} and after["erasing"] == []
+    new_in_12 = {"docket", "docket_versions", "discovery", "discovery_versions", "authorities", "authority_versions", "authority_uses", "costs", "cost_versions"}
+    assert set(after) == set(before) | {"erasing"} | new_in_12 and after["erasing"] == [] and all(after[t] == [] for t in new_in_12)      # (the step now goes on to 12)
     for t, rows in before.items():
         if t == "audit":
             assert set(rows) <= set(after[t]) and len(after[t]) == n_log + 1   # only this migration's own log line is new
         else:
             assert after[t] == rows, f"{t} changed"
     con = connect(old)
-    assert con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == SCHEMA_VERSION == "11"
+    assert con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == SCHEMA_VERSION == "12"
     assert con.execute("SELECT action FROM audit ORDER BY seq DESC LIMIT 1").fetchone()[0] == "migrate"
     names = lambda c: {(r[0], r[1]) for r in c.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
     fresh = connect(str(tmp_path / "fresh.db"), create=True)
@@ -59,13 +60,13 @@ def test_a_format_10_record_comes_up_to_11_with_nothing_erased_and_every_row_the
     sql = lambda c: {r[0]: r[1] for r in c.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")}
     assert sql(con) == sql(fresh)                                         # the triggers are the new ones, not the old ones kept
     assert verify_audit(con)[1] is None and run_check(con)[1] == 0
-    assert "up to date" in migrate(old, who="test") or "already at version 11" in migrate(old, who="test")
+    assert "up to date" in migrate(old, who="test") or "already at version 12" in migrate(old, who="test")
 
 
 def test_a_format_9_record_comes_up_to_11_with_the_new_triggers(lanes_db, tmp_path):
     from conftest import make_old_db
     old = make_old_db(lanes_db, str(tmp_path / "v9.db"), "9")
-    assert "up to version 11" in migrate(old, who="test")
+    assert "up to version 12" in migrate(old, who="test")
     con = connect(old)
     assert "erasing" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'notes_no_delete'").fetchone()[0]
 
@@ -111,7 +112,11 @@ GUARDS = {
 def test_the_list_below_names_every_trigger_that_changed():
     changed = set(erase_triggers())
     # erasing_only_by_erase (added on review, hostile case 1): the door table `erasing` accepts rows only from the erase's own connection
-    assert changed == set(GUARDS) | {"audit_no_update", "erasing_only_by_erase"}, sorted(changed ^ (set(GUARDS) | {"audit_no_update", "erasing_only_by_erase"}))
+    # format 12 adds the four tables' own never-delete triggers, which have the same way past for the erase (tests/test_tables_p0_tables.py)
+    new_in_12 = {f"{t}_no_delete" for t in ("docket", "discovery", "authority", "cost", "authority_uses")} | \
+                {f"{t}_versions_no_delete" for t in ("docket", "discovery", "authority", "cost")}
+    want = set(GUARDS) | new_in_12 | {"audit_no_update", "erasing_only_by_erase"}
+    assert changed == want, sorted(changed ^ want)
     unchanged_deletes = {st.split()[5] for st in schema_statements("CREATE TRIGGER") if "BEFORE DELETE" in st and st.split()[5] not in changed}
     # these stay absolute: nothing can ever delete them, erasing or not
     assert unchanged_deletes == {"taken_out_no_delete", "audit_no_delete", "channel_reads_no_delete", "prints_no_delete", "legacy_sections_no_delete"}

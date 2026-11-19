@@ -20,7 +20,7 @@ from scrub_old_helpers import OLD_COMMITS, do_scrub_old, old_world
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git (the earlier code is unpacked from its commits)")
 
 
-@pytest.fixture(params=["9", "10"])
+@pytest.fixture(params=["9", "10", "11"])
 def ow(request, tmp_path):
     return old_world(tmp_path, request.param)
 
@@ -194,7 +194,7 @@ def test_a_format_10_backup_made_after_both_went_out_of_view_is_scrubbed_without
 
 
 # ------------------------------------------------------------------------------------------ refused, byte for byte
-@pytest.mark.parametrize("odd", ["1", "12", "99"])
+@pytest.mark.parametrize("odd", ["1", "13", "99"])        # (12 is the current format since the four tables)
 def test_a_format_migrate_cannot_bring_up_or_a_newer_one_is_refused_plainly_and_left(ow, odd):
     p = _repack(os.path.join(ow.folder, ow.b_plain), "case_odd_20260101.db.gz", ow.folder, odd)
     snap = snapshot(ow.folder)

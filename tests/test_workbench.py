@@ -251,7 +251,7 @@ INSERT INTO fs3 SELECT * FROM fact_sources; DROP TABLE fact_sources; ALTER TABLE
     con.close()
     with pytest.raises(ArepoError, match="arepo migrate"):
         connect(db)
-    assert "version 11" in migrate(db, who="test")
+    assert "version 12" in migrate(db, who="test")
     con = connect(db)
     assert con.execute("SELECT count(*) FROM fact_sources").fetchone()[0] == n_sources
     assert "'statement'" in con.execute("SELECT sql FROM sqlite_master WHERE name = 'fact_sources'").fetchone()[0]

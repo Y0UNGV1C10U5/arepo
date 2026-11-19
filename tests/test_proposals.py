@@ -193,7 +193,7 @@ def test_a_version_5_database_comes_up_to_6_with_its_clocks_dated(sample_db, tmp
     assert "due_date" not in {r[1] for r in raw.execute("PRAGMA table_info(clocks)")}
     raw.close()
     msg = migrate(old, who="test")
-    assert "up to version 11" in msg and "2 clocks dated from their words" in msg
+    assert "up to version 12" in msg and "2 clocks dated from their words" in msg
     con = connect(old)
     assert con.execute("SELECT due_date FROM clocks WHERE clock_id = 'K1'").fetchone()[0] == "2025-01-10"
     pid = proposals.propose_clock(con, label="New date", due_date="2026-12-03", sources=["K1"], proposed_by="m")["proposal_id"]
