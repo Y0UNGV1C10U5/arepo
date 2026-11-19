@@ -2490,23 +2490,21 @@ def _foreign_plug_tool(tool: str) -> list[str]:
     return sorted(n for n in PLUG_KNOWN_CHANGES if low.startswith("mcp_") and low.endswith("_" + n))
 
 
-# R119: the plug has NO tool that writes email headers (the arrival step and `arepo email-headers-backfill` do). A tool whose name speaks of
-# email headers or an email thread and of writing is therefore not one of the plug's: it is judged as a record change, never as a read, under
-# any server key. The two real names (email_headers, email_thread) are reads.
+# R119: the plug has NO tool that writes email headers (the arrival step and `arepo email-headers-backfill` do). So a tool under a plug key
+# the settings LIST (default `arepo`) whose name speaks of email headers or an email thread and is not one of the two reads is not one of
+# the plug's: it is judged as a record change, never as a read. The two real names (email_headers, email_thread) are reads.
+# Under a key the settings do NOT list, nothing is guessed from a name: such a tool is judged exactly as it was before this feature
+# (R119 part 8: the guess blocked an unrelated server's `create_email_thread` and let `emailheadersadd` through).
 EMAIL_HEADER_NAME = re.compile(r"email_?headers?|email_?threads?|headers?_?backfill")
-EMAIL_WRITE_WORDS = frozenset({
-    "add", "adds", "write", "writes", "set", "update", "record", "records", "save", "store", "put", "insert", "backfill", "fill", "create",
-    "edit", "change", "import", "load", "apply", "run", "make", "new", "delete", "remove", "erase", "replace", "patch", "upsert", "log",
-    "append", "attach", "stamp", "populate", "sync", "rebuild", "refresh", "fix", "repair", "migrate", "rewrite", "overwrite", "backfills"})
 
 
 def _email_header_write(tool: str, plug_tool: str | None) -> bool:
-    """Is this tool call to a made-up tool that would write email headers? plug_tool: its name inside a listed plug key, else None."""
-    if plug_tool is not None:
-        name = re.sub(r"[^a-z0-9]+", "_", plug_tool.lower())
-        return bool(EMAIL_HEADER_NAME.search(name)) and plug_tool not in PLUG_READS
-    name = re.sub(r"[^a-z0-9]+", "_", tool.lower())
-    return bool(EMAIL_HEADER_NAME.search(name)) and bool(EMAIL_WRITE_WORDS & set(name.split("_")))
+    """Is this tool call to a tool, under a LISTED plug key, whose name speaks of email headers but is not one of the two reads?
+    plug_tool: its name inside a listed plug key, else None (then: never, the name of an unlisted server's tool decides nothing)."""
+    if plug_tool is None:
+        return False
+    name = re.sub(r"[^a-z0-9]+", "_", plug_tool.lower())
+    return bool(EMAIL_HEADER_NAME.search(name)) and plug_tool not in PLUG_READS
 
 
 _EMAIL_HEADER_WRITE_CARD = ("This tool would write email header information into the case record, and Arepo has no such tool: the headers are "

@@ -7,7 +7,8 @@ Four command names and two tool names, judged by their TEXT (the commands and to
                            card, every use, in the Record and court lane and at the front desk (the case folder itself). Never silent.
   email-headers-preview, email-headers, email-thread   reads: they go wherever `arepo items` goes.
   email_headers, email_thread (plug tools)   reads, in every lane, under both of Hermes's tool-name forms and any server key.
-  no plug tool writes headers: a made-up write name is never waved through as a read.
+  no plug tool writes headers: a made-up write name under a LISTED plug key (default `arepo`) is never waved through as a read. Under a key
+  the settings do not list the guard guesses nothing from a tool's name: such a tool is judged exactly as before this feature (R119 part 8).
 
 Made-up folders and names only. Nothing here opens a real record.
 """
@@ -462,9 +463,9 @@ MADE_UP_WRITES = ["add_email_headers", "email_headers_backfill", "backfill_email
 
 
 @pytest.mark.parametrize("place", [RECORD_LANE, "front desk", "Strategy", "Discovery", "Drafting and filing", "Settlement", "unknown"])
-def test_a_made_up_write_tool_is_not_waved_through_as_a_read_under_any_key(lw, place):
+def test_a_made_up_write_tool_under_the_listed_key_is_not_waved_through_as_a_read(lw, place):
     chat = places(lw)[place]
-    for key in ("arepo", "other", "case_plug", "x"):
+    for key in ("arepo",):
         for t in MADE_UP_WRITES:
             for name in forms_of(t, key):
                 a = judge(lw, name, {"doc_id": "DOC0007"}, chat)
@@ -477,7 +478,7 @@ def test_a_made_up_write_tool_is_not_waved_through_as_a_read_under_any_key(lw, p
 
 def test_a_made_up_write_tool_is_refused_when_nobody_would_be_asked(lw):
     for place in ASKS_IN:
-        for key in ("arepo", "other"):
+        for key in ("arepo",):
             for name in forms_of("add_email_headers", key):
                 a = judge(lw, name, {}, places(lw)[place], bypass=True)
                 assert a is not None and a["action"] == "block", (place, name)
@@ -485,18 +486,47 @@ def test_a_made_up_write_tool_is_refused_when_nobody_would_be_asked(lw):
 
 def test_a_made_up_write_tool_is_refused_in_a_locked_lane_with_the_lane_message(lw):
     for lane in NON_RECORD_LANES:
-        for key in ("arepo", "other"):
+        for key in ("arepo",):
             for name in forms_of("email_headers_backfill", key):
                 assert is_lane_block(judge(lw, name, {}, lane_dir(lw, lane)), lane), (lane, name)
 
 
-def test_the_double_underscore_form_with_a_server_key_that_holds_underscores(lw):
+def test_the_double_underscore_form_with_a_server_key_that_holds_underscores_and_is_listed(lw):
+    raw = json.loads(lw.on.read_text(encoding="utf-8"))
+    raw["plug_server_keys"] = ["arepo", "my_case_plug"]
+    p = lw.tmp / "keys2.json"
+    p.write_text(json.dumps(raw), encoding="utf-8")
+
+    def listed(name, chat):
+        payload = {"hook_event_name": "pre_tool_call", "tool_name": name, "tool_input": {}, "session_id": "s1", "cwd": str(lw.home),
+                   "chat_folder": str(chat)}
+        return core.respond(payload, p)
     for name in ("mcp__my_case_plug__add_email_headers", "mcp__my_case_plug__email_headers_backfill"):
-        assert judge(lw, name, {}, lane_dir(lw, "Settlement"))["action"] == "block"
-        assert judge(lw, name, {}, lw.case)["action"] == "approve"
+        assert listed(name, lane_dir(lw, "Settlement"))["action"] == "block"
+        assert listed(name, lw.case)["action"] == "approve"
     for name in ("mcp__my_case_plug__email_headers", "mcp__my_case_plug__email_thread"):
         for place, chat in places(lw).items():
             assert judge(lw, name, {}, chat) is None, (place, name)
+
+
+UNLISTED_NAMES = MADE_UP_WRITES + ["emailheadersadd", "email_headers_writer", "post_email_headers", "create_email_thread",
+                                   "delete_email_thread", "load_email_headers"]
+
+
+@pytest.mark.parametrize("place", [RECORD_LANE, "front desk", "Strategy", "Discovery", "Drafting and filing", "Settlement", "unknown"])
+def test_a_tool_under_a_key_the_settings_do_not_list_is_judged_as_before_this_feature_whatever_its_name(lw, place):
+    """R119 part 8. Before this feature the guard knew nothing of such a tool: none of these names (they speak of email headers or a thread,
+    some of writing) is blocked, asked or let through any differently from a tool with a name that speaks of nothing. The old guess blocked an
+    unrelated server's `create_email_thread` and `delete_email_thread` and let `emailheadersadd` through; no name is guessed from now on.
+    The same calls were captured against the guard before part 6 (capture/guard_capture.py): every one gave `go`."""
+    chat = places(lw)[place]
+    for key in ("other", "case_plug", "x", "my_case_plug"):
+        for t in UNLISTED_NAMES:
+            for name in forms_of(t, key):
+                control = re.sub(r"email_?headers?|email_?thread", "widgets", name)
+                assert control != name or "emailheadersadd" == t
+                a, c = judge(lw, name, {"doc_id": "DOC0007"}, chat), judge(lw, control, {"doc_id": "DOC0007"}, chat)
+                assert a == c == None, (place, name, a, c)          # noqa: E711  (no answer at all: the call goes ahead)
 
 
 def test_other_tools_that_only_mention_nothing_of_headers_are_untouched(lw):
