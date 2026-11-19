@@ -146,8 +146,6 @@ def check_lines(con) -> list:
     if n["authorities"]:
         a = _authority_numbers(con)
         bits = [f"{a['checked']} checked", f"{a['not_checked']} not checked"]
-        if a["unchecked_in_filed_paper"]:
-            bits.append(f"{a['unchecked_in_filed_paper']} not checked in a filed or served paper")
         out.append(f"Authorities: {a['rows']} listed, {', '.join(bits)}.")
     if n["costs"]:
         c = costs.counts(con)

@@ -22,7 +22,7 @@ def open_case(lanes_db):
     return c
 
 
-def seed(con, doc="DOC0002", stamp=PROOF, tag="") -> dict:
+def seed(con, doc="DOC0002", stamp=PROOF, tag="", copy=True) -> dict:
     """One row of every table, all resting on `doc` (a document in the record), with made-up words that are nowhere else."""
     ids = {}
     ids["docket"] = dk.add_entry(con, entry_text=f"Zqdkt{tag} order setting the berth hearing.", filed_on="2025-03-01", who="Hermes",
@@ -33,7 +33,8 @@ def seed(con, doc="DOC0002", stamp=PROOF, tag="") -> dict:
     ids["cost"] = ct.add_cost(con, direction="paid by us", category="filing fee", description=f"Zqcost{tag} fee", amount="123.45",
                               incurred_on="2025-03-02", proof_doc=doc, proof_stamp=stamp, who="Hermes")
     a = au.add_authority(con, kind="case", citation=f"Zqauth{tag} v. Pier Co, 1 Test 1 (2000)", who="Hermes", says=f"The zqauth{tag} case.",
-                         copy_doc=doc, copy_stamp=stamp)["authority_id"]
+                         copy_doc=doc if copy else None,
+                         copy_stamp=stamp if copy else None)["authority_id"]
     ids["authority"] = a
     con.commit()
     return ids

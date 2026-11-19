@@ -36,6 +36,7 @@ from . import erase, hidden
 from . import db as _db
 from .db import ArepoError, MIGRATES_FROM, SCHEMA_VERSION, audit, begin_write, canonical, is_busy, sha256_file
 
+from .lanes import CLEAR as lanes_CLEAR
 SCRUBBED = ".scrubbed.json"
 HIDE_WHY = "Taken out of view first, as in the live record, so that it could be erased in this older backup too."
 SKIP_COUNT = {"audit", "taken_out", "erasing", "meta"}
@@ -205,6 +206,17 @@ def _migrate_lines_problems(rows: list, migrated: dict) -> list:
     return out
 
 
+def _is_side_line(r) -> bool:
+    """A log line that is the erase's own side change: `authority-edit` or `discovery-edit` with exactly the words the erase gives when it
+    clears a link to what it erased (erase.CLEARED_WHY). It sits between the scrub's take-out-of-view lines and its erase line."""
+    if r["action"] not in ("authority-edit", "discovery-edit"):
+        return False
+    try:
+        return json.loads(r["detail_json"]).get("why") in erase.CLEARED_WHY.values()
+    except ValueError:
+        return False
+
+
 def row_problems(con: sqlite3.Connection, kept_through: int, before: dict, migrated=None) -> list:
     """What is wrong with the rows of a scrubbed copy: after the line `kept_through` there are only the scrub's own lines (when the
     backup was brought up first: exactly the bring-up's own lines, then take-out lines), and no table has fewer rows than it had
@@ -218,6 +230,8 @@ def row_problems(con: sqlite3.Connection, kept_through: int, before: dict, migra
         allowed = dict(migrated.get("added") or {})
     removed = {}
     for r in rows:
+        if _is_side_line(r):             # the erase's own clearing of a link by a new version (an authority's copy, a response's request)
+            continue
         if r["action"] != "take-out":
             out.append(f"line {r['seq']}, after the scrub's own lines begin, isn't a take-out line ({r['action']})")
             continue
@@ -400,10 +414,15 @@ def _inspect(live, live_path, path, ids, kind, e) -> None:
             return
         block = erase._blockers(view, [{"kind": hidden.kind_of(view, i), "id": i} for i in held], set(held))
         if block:
+            # a row of the four tables that rests on it in THIS backup but has since been corrected to other paper in the live record (so the
+            # live erase did not erase it): P4. Erasing the thing here would take the row too, so the backup is left whole and the preview says why.
+            moved_on = sorted(b["id"] for b in block if b["side"] == "table" and hidden.kind_of(live, b["id"]) is not None)
             raise _Left("not scrubbed, because " + "; ".join(f"{b['id']} ({b['kind']}) {b['how']}" for b in block)
                         + f" -- it rests on it there. Erasing {', '.join(sorted({b['of'] for b in block}))} in this older backup would leave a backup that "
-                        "can't be restored, so it is left exactly as it is and still holds it. Erase those in the live record too and name them in the "
-                        "same command")
+                        "can't be restored, so it is left exactly as it is and still holds it. "
+                        + (f"{', '.join(moved_on)} was corrected to other paper in the live record after this backup was made, so it no longer rests on it "
+                           "there and the live erase did not erase it: this backup stays whole, as it was." if moved_on else
+                           "Erase those in the live record too and name them in the same command"))
         e["state"] = "holds it"
         if e["earlier"]:
             e["reason"] = (f"it is at an earlier format (schema {version}) and will be brought up to the current one as part of the "
@@ -773,6 +792,7 @@ def _build_inner(live, e, ids, who, why, fp, temps) -> dict:
             ref = _open_mem(wc.serialize())           # the copy just before the erase: what the plan accounts for is worked out from it
             try:
                 exp = _expected(ref, plan, view, present, _approved(live, ids))
+                exp["who"] = who
             finally:
                 ref.close()
             block = erase._blockers(wc, plan["specs"], set(present))
@@ -1052,6 +1072,12 @@ def _expected(ref: sqlite3.Connection, plan: dict, view: list, present: list, ap
             for r in ref.execute(f'SELECT * FROM "{t}" WHERE {where}', args):
                 if not any(r[c] in approved for c in cols):
                     raise _Left(f"not scrubbed: in this backup the erase's plan would remove a row of {t} that holds none of the ids the live erase retired: left exactly as it is")
+    steps = erase.clearing_steps(ref, ids)          # P2: what the erase clears by a new version: its own known side change, gated apart
+    for st in steps:
+        loose = [n for n in st["named"] if n not in approved]
+        if loose:
+            raise _Left(f"not scrubbed: in this backup the erase would clear {st['id']}'s link to {', '.join(loose)}, which the live erase Andy approved "
+                        "did not retire: left exactly as it is")
     removed, search_ids, own_files, gone = {}, set(), set(), set()
     for s in specs:
         if s["kind"] == "front":
@@ -1070,7 +1096,7 @@ def _expected(ref: sqlite3.Connection, plan: dict, view: list, present: list, ap
         d = json.loads(row["detail_json"])
         if row["object_id"] not in ids and not any(token.search(x) for x in erase._leaves(d)) and not (row["action"] == "arrive" and set(d.get("in_tray") or []) & ids):
             raise _Left(f"not scrubbed: the erase's plan would blank log line {seq}, which isn't about the erased things: left exactly as it is")
-    return {"removed": removed, "search_ids": search_ids, "blank": set(blank), "view": list(view), "present": list(present)}
+    return {"removed": removed, "search_ids": search_ids, "blank": set(blank), "view": list(view), "present": list(present), "side": steps}
 
 
 def _gate_problems(final: sqlite3.Connection, base: sqlite3.Connection, exp: dict) -> list:
@@ -1082,6 +1108,8 @@ def _gate_problems(final: sqlite3.Connection, base: sqlite3.Connection, exp: dic
     tb, tf = _tables(base), _tables(final)
     if tb != tf:
         return out + [f"the new copy's tables aren't the old copy's ({', '.join(sorted(set(tb) ^ set(tf)))})"]
+    side_out, side_drop = _side_problems(final, base, exp)
+    out += side_out
     for t in tb:
         if t in ("audit", "taken_out"):
             continue
@@ -1089,6 +1117,7 @@ def _gate_problems(final: sqlite3.Connection, base: sqlite3.Connection, exp: dic
             out.append(f"{t}: its columns aren't the old copy's")
             continue
         b, f = _rows(base, t), _rows(final, t)
+        b, f = b - side_drop.get(t, (collections.Counter(), collections.Counter()))[0], f - side_drop.get(t, (collections.Counter(), collections.Counter()))[1]
         if t == _FTS:
             rem_rows = set()
             for sid in exp["search_ids"]:
@@ -1103,6 +1132,63 @@ def _gate_problems(final: sqlite3.Connection, base: sqlite3.Connection, exp: dic
                        f"{missing} row(s) of the old copy gone that the plan doesn't remove")
     out += _audit_problems(final, base, exp) + _taken_out_problems(final, base, exp)
     return out
+
+
+def _side_rows(base, exp) -> dict:
+    """{(lane, id): [predicted row dict per new version]} for the erase's own clearing steps, worked out from the OLD copy alone: the row as it
+    was, each step applied in turn (the columns emptied, the status dropped to needs re-check), version one higher, the scrub's own name and the
+    erase's own words. When it was written (changed_at) is the one thing it can't know."""
+    out = {}
+    for st in exp.get("side", []):
+        lane, key = st["lane"], (st["lane"].name, st["id"])
+        if key not in out:
+            cur = base.execute(f"SELECT * FROM {lane.table} WHERE {lane.id_col} = ?", (st["id"],)).fetchone()
+            out[key] = [dict(zip(cur.keys(), tuple(cur)))] if cur else []
+        if not out[key]:
+            continue
+        new = dict(out[key][-1])
+        for k, v in st["changes"].items():
+            new[k] = None if v is lanes_CLEAR else v
+        new.update(version=new["version"] + 1, changed_by=exp["who"], why=st["why"])
+        out[key].append(new)
+    return out
+
+
+def _side_problems(final, base, exp):
+    """The gate's own rule for the erase's side change (P2): an authority whose copy was erased, a response whose request was erased and a
+    discovery item whose draft was erased each get exactly the new version the erase writes, and nothing else about them or any other row moves.
+    Returns (problems, {table: (old rows to leave out of the comparison, new rows to leave out)})."""
+    out, drop = [], {}
+    for (name, rid), seq in _side_rows(base, exp).items():
+        if not seq:
+            continue
+        lane = next(st["lane"] for st in exp["side"] if st["id"] == rid and st["lane"].name == name)
+        old_main = base.execute(f"SELECT * FROM {lane.table} WHERE {lane.id_col} = ?", (rid,)).fetchone()
+        new_main = final.execute(f"SELECT * FROM {lane.table} WHERE {lane.id_col} = ?", (rid,)).fetchone()
+        mb, mf = drop.setdefault(lane.table, (collections.Counter(), collections.Counter()))
+        vb, vf = drop.setdefault(lane.versions, (collections.Counter(), collections.Counter()))
+        mb[_row_hash(old_main)] += 1
+        if new_main is None:
+            out.append(f"{lane.table}: {rid} is gone from the new copy")
+            continue
+        mf[_row_hash(new_main)] += 1
+        want = seq[-1]
+        bad = [c for c in want if c != "changed_at" and want[c] != new_main[c]]
+        if bad:
+            out.append(f"{lane.table}: {rid} changed in more than the erase's clearing ({', '.join(bad)})")
+        for i, v in enumerate(seq[1:], start=1):
+            row = final.execute(f"SELECT * FROM {lane.versions} WHERE {lane.id_col} = ? AND version = ?", (rid, v["version"])).fetchone()
+            if row is None:
+                out.append(f"{lane.versions}: the version {v['version']} of {rid} the erase writes is not in the new copy")
+                continue
+            vf[_row_hash(row)] += 1
+            wrong = [c for c in row.keys() if c != "changed_at" and c in v and v[c] != row[c]]
+            if wrong:
+                out.append(f"{lane.versions}: version {v['version']} of {rid} isn't the one the erase writes ({', '.join(wrong)})")
+        extra = final.execute(f"SELECT count(*) FROM {lane.versions} WHERE {lane.id_col} = ? AND version > ?", (rid, seq[-1]["version"])).fetchone()[0]
+        if extra:
+            out.append(f"{lane.versions}: {extra} more version(s) of {rid} than the erase writes")
+    return out, drop
 
 
 def _audit_problems(final, base, exp) -> list:
@@ -1135,14 +1221,23 @@ def _audit_problems(final, base, exp) -> list:
     if not_blank:
         out.append(_nonword(len(not_blank), "log line(s) the plan blanks were not blanked as it says"))
     new = sorted(s for s in frows if s > base_max)
-    if len(new) != len(exp["view"]) + 1:
-        out.append(f"the new copy has {len(new)} new log line(s), but the scrub's own are {len(exp['view']) + 1}")
+    side = exp.get("side", [])
+    if len(new) != len(exp["view"]) + len(side) + 1:
+        out.append(f"the new copy has {len(new)} new log line(s), but the scrub's own are {len(exp['view']) + len(side) + 1}")
         return out
     for seq, i in zip(new, exp["view"]):
         r = frows[seq]
         d = json.loads(r["detail_json"])
         if r["action"] != "take-out" or r["object_id"] != i or d.get("change") != "out of view":
             out.append(f"new log line {seq} isn't the take-out-of-view line for {i}")
+    from . import lanes as _lanes
+    for seq, st in zip(new[len(exp["view"]):-1], side):          # then one `<lane>-edit` line for each clearing step, in order
+        r = frows[seq]
+        v = final.execute(f"SELECT * FROM {st['lane'].versions} WHERE {st['lane'].id_col} = ? AND version = ?",
+                          (st["id"], json.loads(r["detail_json"]).get("version"))).fetchone()
+        want = ({"version": v["version"], "why": st["why"], "sha256": _lanes.version_sha(st["lane"], v), "stamp": _lanes.row_stamp(v)} if v else None)
+        if r["action"] != f"{st['lane'].name}-edit" or r["object_id"] != st["id"] or want is None or json.loads(r["detail_json"]) != want:
+            out.append(f"new log line {seq} isn't the erase's own clearing line for {st['id']}")
     last = frows[new[-1]]
     d = json.loads(last["detail_json"])
     if last["action"] != "take-out" or d.get("change") != "erased" or {it.get("id") for it in d.get("items") or []} != set(exp["present"]):

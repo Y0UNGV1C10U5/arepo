@@ -584,6 +584,9 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     table_counts = tables.counts(con)
     if table_counts:
         reported["tables"] = table_counts
+        c = table_counts.get("authorities")       # its things to know are warnings, each in its own words (the other tables' counts are in the lines below)
+        if c:
+            say("  • authorities: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
     for line in tables.check_lines(con):          # one plain line per table that has rows (counts only, never a cost amount)
         say(f"  • {line}")
     reported["table_rows"] = tables.row_counts(con)

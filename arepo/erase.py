@@ -679,20 +679,37 @@ def _validated(con, ids, why, preview_sha256, and_originals, _ignore=()) -> dict
     return {"plan": plan, "originals": _check_originals(con, plan["specs"], and_originals)}
 
 
+CLEARED_WHY = {"copy": "the copy it pointed at was erased for good", "in_reply_to": "the request it answered was erased for good",
+               "draft_id": "its draft was erased for good"}
+
+
+def clearing_steps(con, ids: set) -> list:
+    """What the erase CLEARS by a new version, in the order it does it, read from the record as it stands (nothing is written):
+    [{lane, id, changes, why, named}] where named are the erased ids the row names now. An authority's copy (and it drops to needs
+    re-check if it was checked), a response's request, a discovery item's draft. The scrub reads the same list to know these new
+    versions are the erase's own side change (and checks them against what the live erase retired)."""
+    from . import lanes
+    marks = ",".join("?" * len(ids))
+    args = tuple(sorted(ids))
+    out = []
+    for a in con.execute(f"SELECT authority_id, copy_doc, copy_stamp, status FROM authorities WHERE (copy_doc IN ({marks}) OR copy_stamp IN ({marks})) "
+                         f"AND authority_id NOT IN ({marks}) ORDER BY authority_id", args * 3).fetchall():
+        change = {"copy_doc": lanes.CLEAR, "copy_stamp": lanes.CLEAR}
+        if a["status"] == "checked":
+            change["status"] = "needs re-check"
+        out.append({"lane": lanes.AUTHORITY, "id": a[0], "changes": change, "why": CLEARED_WHY["copy"], "named": [x for x in (a[1], a[2]) if x in ids]})
+    for col in ("in_reply_to", "draft_id"):
+        for d in con.execute(f"SELECT discovery_id, {col} FROM discovery WHERE {col} IN ({marks}) AND discovery_id NOT IN ({marks}) ORDER BY discovery_id", args * 2).fetchall():
+            out.append({"lane": lanes.DISCOVERY, "id": d[0], "changes": {col: lanes.CLEAR}, "why": CLEARED_WHY[col], "named": [d[1]]})
+    return out
+
+
 def _clear_what_names_them(con, ids: set, who: str) -> None:
     """What names an erased thing by a column that is cleared, not erased: an authority's copy (and it drops to needs re-check), a
     response's request, a discovery item's draft. Each gets a new version with the column empty (the old versions keep the id: HISTORY)."""
     from . import lanes
-    marks = ",".join("?" * len(ids))
-    args = tuple(sorted(ids))
-    for (a,) in con.execute(f"SELECT authority_id FROM authorities WHERE (copy_doc IN ({marks}) OR copy_stamp IN ({marks})) AND authority_id NOT IN ({marks})", args * 3).fetchall():
-        change = {"copy_doc": lanes.CLEAR, "copy_stamp": lanes.CLEAR}
-        if con.execute("SELECT status FROM authorities WHERE authority_id = ?", (a,)).fetchone()[0] == "checked":
-            change["status"] = "needs re-check"
-        lanes.update(con, lanes.AUTHORITY, a, change, who=who, why="the copy it pointed at was erased for good")
-    for col, what in (("in_reply_to", "the request it answered"), ("draft_id", "its draft")):
-        for (d,) in con.execute(f"SELECT discovery_id FROM discovery WHERE {col} IN ({marks}) AND discovery_id NOT IN ({marks})", args * 2).fetchall():
-            lanes.update(con, lanes.DISCOVERY, d, {col: lanes.CLEAR}, who=who, why=f"{what} was erased for good")
+    for step in clearing_steps(con, ids):
+        lanes.update(con, step["lane"], step["id"], step["changes"], who=who, why=step["why"])
 
 
 def _transaction(con, plan, originals, who, why, fp) -> dict:
