@@ -20,6 +20,15 @@ needs_a_maker = pytest.mark.skipif(not any(shutil.which(m) for m in MAKERS) or n
 OLD = time.time() - 3600
 
 
+@pytest.fixture(autouse=True)
+def _a_slow_machine_does_not_age_the_fresh_file(monkeypatch):
+    """R126: arrive-inbox leaves a file changed in the last 2 minutes alone ('still arriving'). _mixed() writes fresh.txt 'now' and
+    expects it to be left alone by every run in the test; on a loaded machine a test can take more than 2 minutes, fresh.txt
+    ages past the window, and a later run takes it. The window here is 30 minutes: fresh.txt (just now) is inside it, and the
+    other files (an hour old) are outside it, however slow the run. The real window (120 s) is untouched."""
+    monkeypatch.setattr(arrivals, "STILL_ARRIVING", 1800)
+
+
 def _put(folder, rel, data, age=OLD):
     p = os.path.join(folder, *rel.split("/"))
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -135,6 +144,12 @@ def test_a_mixed_inbox_goes_in_the_tray_in_one_go(lanes_db, tmp_path):
     assert os.path.isfile(os.path.join(folder, "Inbox", "mail A.eml"))      # originals are kept
 
 
+def _why(res, folder):
+    """What a failing assertion should print: the run's counts and every report row (R126)."""
+    rows = _rows(folder, res["report"]) if res.get("report") else []
+    return f"counts={res['counts']}\n" + "\n".join(f"  {r['file']} | {r['outcome']} | {r['reason']}" for r in rows)
+
+
 def lock_of(db):
     return db + ".arrive-inbox.lock"
 
@@ -147,14 +162,15 @@ def before_names(before, prefix):
 def test_running_it_again_takes_nothing_new(lanes_db, tmp_path):
     folder = _mixed(lanes_db, tmp_path)
     con = connect(lanes_db)
-    arrive_inbox(con, folders=True, who="Hermes")
+    first = arrive_inbox(con, folders=True, who="Hermes")
     docs = con.execute("SELECT count(*) FROM documents").fetchone()[0]
     again = arrive_inbox(con, folders=True, who="Hermes")
     c = again["counts"]
-    assert c["taken"] == 0 and c["documents"] == 0 and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs
+    why = "second run: " + _why(again, folder) + "\nfirst run: " + _why(first, folder)
+    assert c["taken"] == 0 and c["documents"] == 0 and con.execute("SELECT count(*) FROM documents").fetchone()[0] == docs, why
     # the refused ones are refused again. The same email's copy was written down as a copy by the first run (the arrival fixes,
     # R116), so the Inbox listing no longer calls it a file the record doesn't know and this run doesn't look at it again.
-    assert c["office_file"] == 1 and c["recording"] == 1 and c["copies"] == 0 and c["failed"] == 0
+    assert c["office_file"] == 1 and c["recording"] == 1 and c["copies"] == 0 and c["failed"] == 0, why
     from arepo.filing import inbox_left
     assert inbox_left(con, look_for_missing=False)["counts"].get("copies") == 1
     assert run_check(con)[1] == 0
@@ -184,12 +200,13 @@ def test_limit_stops_after_that_many_and_the_rest_are_not_tried(lanes_db, tmp_pa
     res = arrive_inbox(con, folders=True, who="Hermes", limit=2)
     c = res["counts"]
     # 9 files are tried in name order ("My sorted/thing.txt", then "a made-up letter.pdf"... are first); two are tried, seven wait
-    assert c["taken"] + c["copies"] + c["office_file"] + c["recording"] == 2 and c["not_tried"] == 7 and c["stopped_early"] is False
+    assert c["taken"] + c["copies"] + c["office_file"] + c["recording"] == 2 and c["not_tried"] == 7 and c["stopped_early"] is False, _why(res, folder)
     rows = _rows(folder, res["report"])
     assert sum(r["outcome"] == "not tried" for r in rows) == 7
     more = arrive_inbox(con, folders=True, who="Hermes")                                  # carrying on later finishes the job
-    assert more["counts"]["not_tried"] == 0 and run_check(con)[1] == 0
-    assert more["counts"]["taken"] + c["taken"] == 6
+    why = "first: " + _why(res, folder) + "\ncarry-on: " + _why(more, folder)
+    assert more["counts"]["not_tried"] == 0 and run_check(con)[1] == 0, why
+    assert more["counts"]["taken"] + c["taken"] == 6, why
 
 
 @needs_a_maker
@@ -434,3 +451,30 @@ def test_files_in_a_folder_inside_the_inbox_are_left_alone_unless_folders_is_ask
     out = capsys.readouterr().out
     assert "Taken: 2 arrivals" in out and "In folders inside the Inbox, left alone: 0" in out
     assert run_check(connect(lanes_db))[1] == 0
+
+
+class _SlowClock:
+    """arrivals' view of `time`, running 'late' by `late` seconds once switched on: stands in for a loaded machine where the
+    tests above take more than two minutes between one run and the next (R126)."""
+    late = 0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self):
+        return time.time() + self.late
+
+
+@needs_a_maker
+def test_the_two_run_tests_do_not_depend_on_how_fast_the_machine_is(lanes_db, tmp_path, monkeypatch):
+    """R126: a file written 'just now' is 'still arriving' for two minutes. The tests that run arrive-inbox twice on _mixed()
+    must give the same answer however long the machine takes between the runs (here: 3 minutes)."""
+    clock = _SlowClock()
+    monkeypatch.setattr(arrivals, "time", clock)
+    folder = _mixed(lanes_db, tmp_path)
+    con = connect(lanes_db)
+    first = arrive_inbox(con, folders=True, who="Hermes", limit=2)
+    clock.late = 180
+    again = arrive_inbox(con, folders=True, who="Hermes")
+    assert again["counts"]["still_arriving"] == 1, _why(again, folder)
+    assert first["counts"]["still_arriving"] == 1, _why(first, folder)
