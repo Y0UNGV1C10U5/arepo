@@ -113,3 +113,15 @@ def test_an_accepted_replacement_is_not_undone_and_a_rejected_second_one_goes_ba
     tick(con, p["proposal_id"], accept=False)
     assert con.execute("SELECT due_on, clock_proposal FROM discovery WHERE discovery_id = ?", (did,)).fetchone()[:] == ("2027-01-30", second)
     assert run_check(con, files=False)[1] == 0
+
+
+# ---- break 8: a same-day re-check with new words is a proper new check version, and the record check stays clean
+def test_a_same_day_recheck_is_a_new_check_and_the_check_stays_clean(lanes_db):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    aid = au.add_authority(con, kind="case", citation="Zqre v. Made, 1 Test 1 (2000)", who="H", copy_doc="DOC0002", copy_stamp=PROOF)["authority_id"]
+    for says in ("Zq one", "Zq two", "Zq three"):
+        au.check_authority(con, aid, says=says, how_checked="read the copy at " + PROOF, who="Hermes")
+    con.commit()
+    assert con.execute("SELECT says, version, status FROM authorities WHERE authority_id = ?", (aid,)).fetchone()[:] == ("Zq three", 4, "checked")
+    assert run_check(con, files=False)[1] == 0

@@ -333,7 +333,10 @@ def check_authority(con: sqlite3.Connection, authority_id: str, *, says: str, ho
         changes = {"citation": cit, "says": says, "quote": clean(quote), "copy_doc": doc or CLEAR, "copy_stamp": stamp or CLEAR,
                    "status": "checked", "good_law": good_law, "good_law_note": clean(good_law_note), "checked_by": who,
                    "checked_at": now()[:10], "how_checked": how}
-        version = lanes.update(con, LANE, authority_id, changes, who=who, why=f"checked: {how}")
+        # Checked again the same day, by the same person, in the same words of how: its check fields look carried over, so the log line says
+        # outright that this version is a new check (the record check reads that, and the log is chained, so it can't be added later).
+        again = a["status"] == "checked" and (a["checked_by"], a["checked_at"], a["how_checked"]) == (who, changes["checked_at"], how)
+        version = lanes.update(con, LANE, authority_id, changes, who=who, why=f"checked: {how}", detail={"new_check": True} if again else None)
         if not version:
             if commit:
                 con.rollback()
@@ -598,7 +601,7 @@ def _is_date(s) -> bool:
     return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", s))
 
 
-def _version_problems(v, p) -> list:
+def _version_problems(v, p, new_checks=frozenset()) -> list:
     """What is wrong with one version of an authority, given the one before it (p, or None)."""
     aid, st = v["authority_id"], v["status"]
     name = f"{aid} version {v['version']}"
@@ -614,7 +617,7 @@ def _version_problems(v, p) -> list:
                 out.append(f"{name} says it was checked on '{v['checked_at']}', which isn't a date that has come.")
             if not v["copy_doc"] and not OUTSIDE.search(v["how_checked"].casefold()):
                 out.append(f"{name} is checked with no copy in the record and no word that it was read outside the record.")
-            new_check = not (p is not None and p["status"] == "checked" and carried)
+            new_check = not (p is not None and p["status"] == "checked" and carried) or (aid, v["version"]) in new_checks
             if new_check and v["changed_by"] != v["checked_by"]:
                 out.append(f"{name} records a check as {v['checked_by']}'s, but {v['changed_by']} wrote it: nobody can claim another's check.")
             if not new_check:
@@ -682,12 +685,14 @@ def _use_problems(con) -> list:
 def problems(con) -> list:
     """What `arepo check` blocks on for authorities (empty when all is right). Every version as logged and the current row as its latest
     version come from the lane; these are the authority rules."""
+    from ..erase import audit_details
     out = []
     prev = None
+    new_checks = {(obj, d.get("version")) for _, obj, d in audit_details(con, ["authority-edit"]) if d.get("new_check")}
     for v in con.execute("SELECT * FROM authority_versions ORDER BY authority_id, version"):
         p = prev if prev is not None and prev["authority_id"] == v["authority_id"] else None
         prev = v
-        out += _version_problems(v, p)
+        out += _version_problems(v, p, new_checks)
     seen = {}
     for a in con.execute("SELECT * FROM authorities ORDER BY authority_id"):
         aid = a["authority_id"]
