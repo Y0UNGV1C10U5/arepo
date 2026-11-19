@@ -643,6 +643,7 @@ def cmd_arrive_inbox(a):
         print(f"Dry run: every file was read and nothing was changed. Would try {c['would_try']} of the {c['looked_at']} files in the Inbox "
               "the record doesn't know.")
         for line in (f"Emails: {c['emails']}.",
+                     f"Emails whose delivery details (header lines) would be recorded: {c['would_record_headers']}.",
                      f"Other files it would try: {c['other_files']}.", f"Copies by fingerprint: {c['copies_by_fingerprint']}.",
                      f"Copies by Message-ID and content: {c['copies_by_message_id']}.",
                      f"Same Message-ID, different content (would be flagged): {c['flagged']}.",
@@ -681,6 +682,43 @@ def cmd_arrive_inbox(a):
         print("!! THE COUNTS DO NOT ADD UP: the record's documents changed by a different number than were put in the tray. Check the record before going on.")
     print(f"Report, one row per file: {res['report']}")
     return 1 if res["stopped_early"] or not res["adds_up"] else 0
+
+
+def _say_json(obj) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def cmd_email_headers(a):
+    """One email's header details as its own file claims them (a read; prints the values: that is its purpose)."""
+    from .emailreads import headers_of
+    _say_json(headers_of(connect(a.db), a.doc_id))
+    return 0
+
+
+def cmd_email_thread(a):
+    from .emailreads import thread_of
+    _say_json(thread_of(connect(a.db), a.doc_id, offset=a.offset))
+    return 0
+
+
+def cmd_email_headers_preview(a):
+    """What the backfill would do: counts and document ids only. Writes nothing."""
+    from . import emailbackfill
+    out = emailbackfill.preview(connect(a.db), batch_size=a.batch, stop_after=a.limit, after_seq=a.after_seq)
+    _say_json(out)
+    return 0
+
+
+def cmd_email_headers_backfill(a):
+    """Write the header line for every email in the record that has none, from the original kept beside it. Counts and ids only.
+    Exits 1 if it stopped (busy, or three emails in a row failed) or if any email failed."""
+    from . import emailbackfill
+    from .emailreads import index_line
+    out = emailbackfill.run(connect(a.db), who=a.who, batch_size=a.batch, stop_after=a.limit, after_seq=a.after_seq, index=index_line)
+    _say_json(out)
+    if out.get("message"):
+        print(out["message"], file=sys.stderr)
+    return 1 if out.get("stopped") in ("busy", "failures") or out.get("failed") else 0
 
 
 def cmd_intake_start(a):
@@ -1524,6 +1562,35 @@ def main(argv=None):
     s.add_argument("--pictures", action="store_true", help="also make a document of each picture inside an email. Without it a picture "
                    "inside an email stays on file beside the email and is not made a document")
     s.set_defaults(fn=cmd_arrive_inbox)
+
+    s = sub.add_parser("email-headers", help="What one email's own file says about its delivery (servers, sender checks, who it answers), as the "
+                                             "file claims it, not as fact. Reads only.")
+    _db_arg(s)
+    s.add_argument("doc_id", help="The email's page, e.g. DOC0412.")
+    s.set_defaults(fn=cmd_email_headers)
+
+    s = sub.add_parser("email-thread", help="The conversation an email is in, linked only by the ids in the headers of emails in the record. Reads only.")
+    _db_arg(s)
+    s.add_argument("doc_id", help="Any email's page in the conversation, e.g. DOC0412.")
+    s.add_argument("--offset", type=int, default=0, help="Carry on from this email (200 are shown at a time).")
+    s.set_defaults(fn=cmd_email_thread)
+
+    s = sub.add_parser("email-headers-preview", help="What email-headers-backfill would do, as counts and document numbers only. Reads only; names no header.")
+    _db_arg(s)
+    s.add_argument("--batch", type=int, default=200, help="Arrival lines read at a time.")
+    s.add_argument("--limit", type=int, default=None, help="Count only this many emails that would be written.")
+    s.add_argument("--after-seq", type=int, default=0, help="Start after this arrival's log number.")
+    s.set_defaults(fn=cmd_email_headers_preview)
+
+    s = sub.add_parser("email-headers-backfill", help="Record the delivery details of emails already in the record, from the original kept beside each, "
+                                                      "one email at a time. Changes the record: asked on a card each time. Prints counts and document "
+                                                      "numbers only. Exits 1 if it stopped (busy) or any email failed.")
+    _db_arg(s)
+    s.add_argument("--who", required=True, help="The name this step goes under, written on every line it adds.")
+    s.add_argument("--batch", type=int, default=200, help="Arrival lines read at a time.")
+    s.add_argument("--limit", type=int, default=None, help="Write only this many emails; run it again for the rest.")
+    s.add_argument("--after-seq", type=int, default=0, help="Start after this arrival's log number.")
+    s.set_defaults(fn=cmd_email_headers_backfill)
 
     s = sub.add_parser("intake-by-machine", help="Take in everything waiting in the tray by machine, with no AI and nobody looking at a page "
                                                  "(Andy's rule, 18 November 2026: text in the record, not images): each document is started, each page "

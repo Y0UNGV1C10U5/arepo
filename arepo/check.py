@@ -577,10 +577,20 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     for line in tables.problems(con):
         blocking += 1
         say(f"  ✗ {line}")
+    from .emailcheck import check_email_headers      # R119: the delivery details recorded for emails (rules C1 to C6 block; C7 is counts)
+    mail = check_email_headers(con, files=files)
+    reported["email_headers"] = mail["counts"]
+    blocking += mail["counts"]["problems"]
+    for line in mail["problems"]:
+        say(f"  ✗ Email headers: {line}")
     n_st = kept["statements"]
 
     say("")
     say("Things to know (they don't turn the strip red):")
+    k = mail["counts"]
+    if k["with_lines"] or k["without_lines"]:      # one bullet for all of it: counts and document numbers only, never a header's words
+        say(f"  • Email headers: {k['with_lines']} of {k['with_lines'] + k['without_lines']} emails have their delivery details recorded. "
+            + " ".join(mail["notes"]))
     table_counts = tables.counts(con)
     if table_counts:
         reported["tables"] = table_counts

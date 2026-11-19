@@ -182,7 +182,8 @@ def test_the_preview_counts_each_reason_it_skips(world):
     out = bf.preview(world.con)
     assert out["mode"] == "preview"
     assert out["skipped"] == {"copy": 1, "not_email_page": 1, "document_gone": 0, "out_of_view": 1, "in_tray": 1,
-                              "original_not_logged": 0, "file_missing": 1, "file_changed": 1, "file_refused": 1}, out["skipped"]
+                              "original_not_logged": 0, "file_missing": 1, "file_changed": 1, "file_refused": 1,
+                              "header_removed": 0}, out["skipped"]
     assert out["would_record"] == 3 and out["already_have_line"] == 0 and out["replacing"] == 0
     assert out["refused_by"] == {"no_headers": 1}
     # every email page is counted once: recorded, already done, or skipped for one reason
@@ -678,12 +679,17 @@ MAKERS = ("soffice", "libreoffice", "google-chrome", "google-chrome-stable", "ch
 
 @pytest.mark.skipif(not any(__import__("shutil").which(m) for m in MAKERS), reason="needs a program that makes PDFs")
 def test_an_email_the_real_arrival_took_in_gets_the_line_an_arrival_would_write(world):
+    from unittest import mock
+    from arepo import arrivals
     from arepo.arrivals import arrive
     raw = ew.ordinary(5, answers=2, refs=(1, 2))
     src = world.root + "/Inbox/real.eml"
     with open(src, "wb") as f:
         f.write(raw)
-    res = arrive(world.con, "Inbox/real.eml", who="Hermes", source="made up")
+    # an email taken in with no line (as before the feature): the reader is made to fail, which the arrival answers with "not recorded"
+    with mock.patch.object(arrivals, "_header_line", lambda raw: (None, "header_unreadable")):
+        res = arrive(world.con, "Inbox/real.eml", who="Hermes", source="made up")
+    assert res["headers"] == "not recorded"
     page = res["in_tray"][0]["doc_id"]
     out = bf.run(world.con, who=WHO)
     assert out["recorded"] == 0 and out["skipped"]["in_tray"] == 1                  # still in the tray: left alone
@@ -696,3 +702,21 @@ def test_an_email_the_real_arrival_took_in_gets_the_line_an_arrival_would_write(
     line = world.lines()[0]
     assert line[1] == page and line[3]["sha256"] == ew.line_of(raw, source="intake")["sha256"]
     assert line[3]["eml_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+def test_an_email_whose_arrival_already_wrote_the_line_is_already_done_for_the_backfill(world):
+    from arepo.arrivals import arrive
+    raw = ew.ordinary(5, answers=2, refs=(1, 2))
+    with open(world.root + "/Inbox/real.eml", "wb") as f:
+        f.write(raw)
+    res = arrive(world.con, "Inbox/real.eml", who="Hermes", source="made up")
+    assert res["headers"] == "recorded"
+    page = res["in_tray"][0]["doc_id"]
+    world.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (page,))
+    from arepo.prints import vouch
+    vouch(world.con, [("document", page)], "Hermes", "test-setup")
+    world.con.commit()
+    before = world.con.execute("SELECT count(*) FROM audit WHERE action = 'email-headers'").fetchone()[0]
+    out = bf.run(world.con, who=WHO)
+    assert before == 1 and out["recorded"] == 0 and out["already_have_line"] == 1      # the arrival's line is the line the backfill would write
+    assert world.con.execute("SELECT count(*) FROM audit WHERE action = 'email-headers'").fetchone()[0] == 1

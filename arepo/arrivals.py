@@ -32,6 +32,7 @@ import time
 import unicodedata
 
 from .db import ArepoError, audit, begin_write, now, sha256_file
+from .emailreads import index_line, search_text as _search_text      # R119: ONE search text, shared with the backfill and the search source
 
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".gif", ".bmp", ".webp")
 AS_IS = (".pdf",) + IMAGE_EXT
@@ -669,8 +670,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
                 head_line, head_why = None, "no_page"
             if head_line is not None:
                 audit(con, who, "email-headers", email_doc, head_line)
-                con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('email', ?, ?, ?)",
-                            (email_doc, f"Email headers of {email_doc}", head_search))
+                index_line(con, email_doc, head_line)
         con.commit()
     except Exception:
         con.rollback()
@@ -840,17 +840,6 @@ def _header_line(raw: bytes):
         return None, (e.kind if e.kind in ("no_headers", "header_unreadable") else "header_unreadable")
     except Exception:
         return None, "header_unreadable"
-
-
-def _search_text(line: dict) -> str:
-    """What a search for the email's delivery details can find: its own id, Return-Path, each hop's server names and addresses,
-    the signing domains and the sender-check words. Not the stamps, not the long header texts. (DESIGN 7.3)"""
-    words = [line["message_id"], line["return_path"]]
-    for h in line["hops"]:
-        words += [h.get("from"), h.get("by"), *(h.get("ip") or [])]
-    words += [f"{k}={a[k]}" for a in line["auth"] for k in ("dkim", "spf", "dmarc") if a.get(k)]
-    words += [x["d"] for x in line["dkim_signed_by"]]
-    return " ".join(str(w) for w in words if w)
 
 
 def _header_search(line):

@@ -15,9 +15,10 @@ LABELS = {"note": "a working note: thinking, not a fact — open it to read it",
           "docket": "a docket entry: a working record: kept and checked, not a fact — open it to read it",
           "discovery": "a discovery item: a working record: kept and checked, not a fact — open it to read it",
           "authority": "an authority: a working record: kept and checked, not a fact — open it to read it",
-          "cost": "a cost: a working record: kept and checked, not a fact — open it to read it"}
+          "cost": "a cost: a working record: kept and checked, not a fact — open it to read it",
+          "email": "email headers: what the file says about its delivery, not a fact: open it with email_headers"}
 KINDS = ("fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "note", "statement", "front", "evidence", "draft",
-         "ruling", "decision", "docket", "discovery", "authority", "cost")
+         "ruling", "decision", "docket", "discovery", "authority", "cost", "email")
 
 
 # What goes in search, by kind: the SELECT that fills it and the column that holds each thing's id. Out-of-view things are left
@@ -62,6 +63,10 @@ def _fill(con: sqlite3.Connection, only=None) -> None:
     for row in con.execute(sql, args).fetchall():
         intro = row["text"].split("\n### ", 1)[0]
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('bank', ?, ?, ?)", (row["bank_id"], row["title"], intro))
+    # The delivery details of each email (R119): from its latest header line that is not blanked, for emails in view. One search text,
+    # made by emailreads.search_text for the arrival, the backfill and this source alike.
+    from .emailreads import fill_search
+    fill_search(con, only)
 
 
 def rebuild(con: sqlite3.Connection) -> int:

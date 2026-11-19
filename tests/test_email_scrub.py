@@ -66,7 +66,7 @@ def _proves_alone(w, folder, name, tmp_path, d, lines):
 def test_after_the_scrub_no_backup_file_holds_the_headers_words_and_each_stands_on_its_own(mail_world, tmp_path):
     w = mail_world()
     a = w.arrive("alpha")
-    seq = w.headers("alpha")
+    seq = w.line_of("alpha")                                          # the arrival's own line
     words = list(words_of("alpha").values())
     folder = folder_of(w.db)
     b1 = os.path.basename(make_backup(w.con, "nightly1"))            # made BEFORE the erase: holds every word
@@ -98,7 +98,6 @@ def test_after_the_scrub_no_backup_file_holds_the_headers_words_and_each_stands_
 def test_scrubbing_a_second_time_changes_nothing_and_holds_no_words(mail_world):
     w = mail_world()
     a = w.arrive("alpha")
-    w.headers("alpha")
     folder = folder_of(w.db)
     make_backup(w.con, "nightly1")
     _erase_with_original(w, "alpha")
@@ -112,7 +111,7 @@ def test_scrubbing_a_second_time_changes_nothing_and_holds_no_words(mail_world):
 # (7) ----------------------------------------------------------------------------------- an older state of the record
 def test_a_backup_made_before_the_header_line_existed_is_scrubbed_like_any_older_backup(mail_world, tmp_path):
     w = mail_world()
-    a = w.arrive("alpha")
+    a = w.arrive("alpha", no_line=True)                               # an email taken in before the feature: the reader fails, no line
     folder = folder_of(w.db)
     old = os.path.basename(make_backup(w.con, "nightly0"))           # the email is in, its header line is not yet
     seq = w.headers("alpha")

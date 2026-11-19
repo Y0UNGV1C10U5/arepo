@@ -54,7 +54,7 @@ def _row(con, seq):
 def test_erase_leaves_none_of_the_headers_words_in_the_record_file_and_blanks_the_line(mail_world):
     w = mail_world()
     a = w.arrive("alpha")
-    seq = w.headers("alpha")
+    seq = w.line_of("alpha")                                      # the arrival's own line
     before = _row(w.con, seq)
     assert places(w.db, words_of("alpha")["mid"]) > 0 and places(w.db, words_of("alpha")["host"]) > 0   # the words are in the file to begin with
     assert all(places(w.db, x) for x in words_of("alpha").values()), {k: places(w.db, x) for k, x in words_of("alpha").items()}
@@ -79,11 +79,10 @@ def test_erase_leaves_none_of_the_headers_words_in_the_record_file_and_blanks_th
 # (3) ----------------------------------------------------------------------------------------------- two header lines
 def test_an_email_with_two_header_lines_has_both_blanked(mail_world):
     w = mail_world()
-    a = w.arrive("alpha")
-    # an older line, and a newer one as after a re-run of the backfill; the older one holds a hop the newer one does not
-    older = raw_mail("alpha", extra_hops=[("zqoldfrom.example.org", "zqoldby.example.net", "198.51.100.91")])
-    s1 = w.headers("alpha", raw=older, source="intake")
-    s2 = w.headers("alpha", source="backfill")
+    # an older line, and a newer one as after a re-run of the backfill; the older one (the arrival's own) holds a hop the newer one does not
+    a = w.arrive("alpha", extra_hops=[("zqoldfrom.example.org", "zqoldby.example.net", "198.51.100.91")])
+    s1 = w.line_of("alpha")
+    s2 = w.headers("alpha", raw=raw_mail("alpha"), source="backfill")
     assert s1 < s2 and len(w.line_rows(a)) == 2
     extra = ["zqoldfrom", "zqoldby", "198.51.100.91"]
     assert all(places(w.db, x) for x in extra)
@@ -100,7 +99,7 @@ def test_an_email_with_two_header_lines_has_both_blanked(mail_world):
 # (5) ---------------------------------------------------------------------------------------------------- the preview
 def test_the_erase_preview_counts_the_header_lines_it_will_blank(mail_world):
     w = mail_world()
-    a = w.arrive("alpha")
+    a = w.arrive("alpha", no_line=True)                       # no line yet: the preview's counts start from none
     hide(w.con, a)
     p0 = erase.preview(w.con, [a])
     base = p0["items"][0]["log_lines"]
@@ -123,8 +122,7 @@ def test_the_erase_preview_counts_the_header_lines_it_will_blank(mail_world):
 def test_a_reply_keeps_its_line_and_its_stamp_and_the_erased_ids_words_are_nowhere(mail_world):
     w = mail_world()
     a, b = w.arrive("alpha"), w.arrive("bravo", answers="alpha")
-    w.headers("alpha")
-    sb = w.headers("bravo")
+    sb = w.line_of("bravo")
     stamp = key_of(f"<{words_of('alpha')['mid']}@example.org>")
     line_b = json.loads(w.con.execute("SELECT detail_json FROM audit WHERE seq = ?", (sb,)).fetchone()[0])
     assert line_b["answers"] == [stamp] and line_b["thread"] == [stamp]          # B names A by its stamp only
@@ -153,8 +151,6 @@ def test_KNOWN_LIMIT_not_a_pass_the_replys_own_kept_original_file_still_holds_th
     If a later change removes the limit, this test fails on purpose and is to be rewritten."""
     w = mail_world()
     a, b = w.arrive("alpha"), w.arrive("bravo", answers="alpha")
-    w.headers("alpha")
-    w.headers("bravo")
     mid_a = words_of("alpha")["mid"]
     _erase_email(w, ["alpha"], originals_too=True)          # A's page and A's own original go
     assert places(w.db, mid_a) == 0                         # the record holds none of it...
@@ -173,7 +169,7 @@ def test_erasing_one_email_of_a_thread_of_five_leaves_the_other_four_lines_byte_
     seqs = {}
     for t in order:
         w.arrive(t, answers=prev)
-        seqs[t] = w.headers(t)
+        seqs[t] = w.line_of(t)
         prev = t
     others = [t for t in order if t != "charlie"]
     rows_before = {t: _row(w.con, seqs[t]) for t in others}
@@ -198,11 +194,13 @@ def test_erasing_one_email_of_a_thread_of_five_leaves_the_other_four_lines_byte_
 # (9) -------------------------------------------------------------------------------------------------------- hostile
 def test_hostile_lines_naming_an_id_as_a_word_or_lookalikes_or_the_placeholder_text_do_not_confuse_the_erase(mail_world):
     w = mail_world()
-    x, c, d, p = w.arrive("alpha"), w.arrive("bravo"), w.arrive("charlie"), w.arrive("delta")
-    w.headers("alpha")
+    x = w.arrive("alpha")
     # bravo: a header whose Return-Path holds alpha's document id as a WORD. charlie: look-alikes that are not that word.
-    sc = w.headers("bravo", raw=raw_mail("bravo", ret=f"<{x}@example.org>"))
-    sd = w.headers("charlie", raw=raw_mail("charlie", ret=f"<x{x}@example.org> <{x}9@example.org> <{x[:-1]}@example.org>"))
+    # Both come in by the real arrival, whose own line holds those Return-Paths.
+    c = w.arrive("bravo", ret=f"<{x}@example.org>")
+    d = w.arrive("charlie", ret=f"<x{x}@example.org> <{x}9@example.org> <{x[:-1]}@example.org>")
+    p = w.arrive("delta", no_line=True)                           # delta's only line is the hand-made one below
+    sc, sd = w.line_of("bravo"), w.line_of("charlie")
     # delta: values that hold the placeholder text itself (and a second copy of it inside another value)
     ph = '{"taken out": 7}'
     from arepo.emailheaders import build_line
@@ -244,15 +242,18 @@ def test_hostile_lines_naming_an_id_as_a_word_or_lookalikes_or_the_placeholder_t
     _clean(w)
 
 
-def test_FINDING_a_header_line_naming_an_erased_id_as_a_word_is_blanked_whole_and_a_rewrite_brings_the_word_back(mail_world):
+def test_a_header_line_naming_an_erased_id_as_a_word_is_blanked_whole_and_the_real_backfill_does_not_write_it_back(mail_world):
     """What another email is left with when ITS header line held the erased document's id as a word (DESIGN 7.2 blanks by object id OR by
-    the erased id appearing as a word). It keeps no header line (blanked whole; only the line's own sha256 is carried), the check says nothing, and a later
-    line written for it (a backfill re-run) is a NEW log line that holds the id as a word again: nothing stops that, and the check and
-    `erase.problems` do not notice. This test pins what is true today; it is a finding, not a pass of the promise."""
+    the erased id appearing as a word). It keeps no header line (blanked whole; only the line's own sha256 is carried). Before part 8 a
+    backfill run wrote a NEW line from the kept original, which held the id as a word again, and nothing noticed (this test used to pin
+    that as a finding). Now the backfill's planner counts such a document as `header_removed` and never writes for it: through the
+    real preview and the real run, no new line, the erased id in no line, the check and `erase.problems` clean."""
+    from arepo import emailbackfill, emailreads
     w = mail_world()
-    x, c = w.arrive("alpha"), w.arrive("bravo")
-    w.headers("alpha")
-    sc = w.headers("bravo", raw=raw_mail("bravo", ret=f"<{x}@example.org>"))
+    x = w.arrive("alpha")
+    c = w.arrive("bravo", ret=f"<{x}@example.org>")
+    sc = w.line_of("bravo")
+    w.settle("alpha", "bravo")
     _erase_email(w, ["alpha"])
     assert placeholder_of(_row(w.con, sc)[5]) is not None                       # bravo's line is blanked whole
     left = [d for _, o, d in erase.audit_details(w.con, ["email-headers"]) if o == c]       # what the record still reads as bravo's line
@@ -260,6 +261,12 @@ def test_FINDING_a_header_line_naming_an_erased_id_as_a_word_is_blanked_whole_an
     # {"sha256": ...} for it, where an own-blanked line yields nothing. A reader of these lines (part 5's check C1) must not take that for a bad line.
     assert len(left) == 1 and set(left[0]) == {"sha256"} and len(left[0]["sha256"]) == 64
     _clean(w)                                                                   # and nothing complains
-    again = w.headers("bravo", raw=raw_mail("bravo", ret=f"<{x}@example.org>"), source="backfill")
-    assert x in w.con.execute("SELECT detail_json FROM audit WHERE seq = ?", (again,)).fetchone()[0]    # the erased id is in the log as a word again
+    lines = w.con.execute("SELECT count(*) FROM audit WHERE action = 'email-headers'").fetchone()[0]
+    pre = emailbackfill.preview(w.con)
+    assert pre["would_record"] == 0 and pre["skipped"]["header_removed"] == 1 and pre["ids"]["header_removed"] == [c]
+    run = emailbackfill.run(w.con, who="Hermes", index=emailreads.index_line)
+    assert run["recorded"] == 0 and run["failed"] == 0 and run["skipped"]["header_removed"] == 1
+    assert w.con.execute("SELECT count(*) FROM audit WHERE action = 'email-headers'").fetchone()[0] == lines
+    assert w.con.execute("SELECT count(*) FROM audit WHERE action = 'email-headers' AND detail_json LIKE ?", (f"%{x}%",)).fetchone()[0] == 0
     assert erase.problems(w.con) == [] and blocking(w.con) == 0
+    _clean(w)

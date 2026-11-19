@@ -7,6 +7,7 @@ function `audit` and part 1's `build_line`, then broken in exactly one way.
 import json
 import re
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -39,13 +40,20 @@ class World:
         self.con = connect(db)
         self.docs, self.raws = {}, {}
 
-    def arrive(self, n, raw=None, name=None):
+    def arrive(self, n, raw=None, name=None, no_line=False):
+        """no_line=True: the reader is made to fail, so the arrival answers "not recorded" and the email has no line (one from before the feature)."""
         raw = raw if raw is not None else ordinary(n)
         name = name or f"mail{n}.eml"
         p = self.case / "Inbox" / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(raw)
-        res = arrive(self.con, f"Inbox/{name}", who="Hermes", source="made up")
+        if no_line:
+            with mock.patch.object(arrivals, "_header_line", lambda b: (None, "header_unreadable")):
+                res = arrive(self.con, f"Inbox/{name}", who="Hermes", source="made up")
+            assert res["headers"] == "not recorded"
+        else:
+            res = arrive(self.con, f"Inbox/{name}", who="Hermes", source="made up")
+            assert res["headers"] == "recorded"
         doc = res["in_tray"][0]["doc_id"]
         self.docs[n], self.raws[n] = doc, raw
         return doc
@@ -62,10 +70,8 @@ class World:
         return doc
 
     def email(self, n=1, raw=None):
-        """An email that arrived and has its right header line."""
-        doc = self.arrive(n, raw)
-        self.put(n, self.line(n))
-        return doc
+        """An email that arrived and has its right header line (the arrival's own)."""
+        return self.arrive(n, raw)
 
     def check(self, files=True):
         return check_email_headers(self.con, files=files)
@@ -101,7 +107,6 @@ def test_a_clean_record_with_header_lines_passes(world):
 def test_a_reply_chain_with_stamps_passes(world):
     for k, raw in enumerate(reply_chain(5), 1):
         world.arrive(k, raw)
-        world.put(k, world.line(k))
     assert world.check()["problems"] == []
 
 
@@ -112,8 +117,8 @@ def test_a_record_with_no_email_at_all_passes_with_no_note(world):
 
 def test_an_email_with_no_header_line_is_a_note_with_a_count_not_a_problem(world):
     world.email(1)
-    world.arrive(2)
-    world.arrive(3)
+    world.arrive(2, no_line=True)
+    world.arrive(3, no_line=True)
     r = world.check()
     assert r["problems"] == []
     assert r["counts"]["without_lines"] == 2 and r["counts"]["with_lines"] == 1
@@ -273,7 +278,7 @@ RED = [
 
 @pytest.mark.parametrize("make, rule", RED)
 def test_a_line_that_breaks_one_rule_turns_the_check_red_for_that_rule_only(world, make, rule):
-    doc = world.arrive(1)
+    doc = world.arrive(1, no_line=True)                         # its only line is the broken one
     world.put(1, make(world))
     world.email(2)                                              # a good neighbour, which must not be named
     r = world.check(files=False)
@@ -368,8 +373,7 @@ def test_c7_counts_are_given_for_with_without_ambiguous_loops_cut_and_out_of_vie
                      + [("Received", received(frm=f"h{i}.example.org", by=f"h{i + 1}.example.net")) for i in range(60)])
     for n, raw in ((1, a), (2, b), (3, c), (4, d), (5, cut)):
         world.arrive(n, raw)
-        world.put(n, world.line(n))
-    world.arrive(6)
+    world.arrive(6, no_line=True)
     r = world.check(files=False)
     assert r["problems"] == [], r["problems"]
     k = r["counts"]
@@ -468,7 +472,7 @@ def test_with_files_off_the_check_opens_no_file_at_all(world, monkeypatch):
 def test_with_files_on_it_opens_only_each_lines_own_kept_original_once(world, monkeypatch):
     for n in (1, 2, 3):
         world.email(n)
-    world.arrive(4)                                       # an email with no line: its original is not opened
+    world.arrive(4, no_line=True)                         # an email with no line: its original is not opened
     spy = OpenLog(monkeypatch)
     world.check(files=True)
     assert sorted(spy.paths) == sorted(str(world.eml(n)) for n in (1, 2, 3)), spy.paths

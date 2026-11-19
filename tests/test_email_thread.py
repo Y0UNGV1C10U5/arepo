@@ -117,15 +117,20 @@ def test_a_page_that_is_not_an_email_says_so(w):
 
 
 def test_an_email_page_made_by_a_real_arrival_with_no_line_says_run_the_backfill(w):
+    from unittest import mock
+    from arepo import arrivals
     from arepo.arrivals import arrive
     (w.case / "Inbox" / "real.eml").write_bytes(ordinary(1))
-    res = arrive(w.con, "Inbox/real.eml", who="Hermes", source="made up")
+    # an email taken in with no line (as before the feature): the reader is made to fail, which the arrival answers with "not recorded"
+    with mock.patch.object(arrivals, "_header_line", lambda raw: (None, "header_unreadable")):
+        res = arrive(w.con, "Inbox/real.eml", who="Hermes", source="made up")
+    assert res["headers"] == "not recorded"
     did = res["in_tray"][0]["doc_id"]
     w.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (did,))
     w.con.commit()
     ans = headers_of(w.con, did)
     assert ans["ok"] is False and "backfill" in ans["reason"]
-    # and once its line is there (what the intake hook will write), the same document reads
+    # and once its line is there (a backfill's), the same document reads
     w.put(did, ew.line_of(ordinary(1)))
     assert headers_of(w.con, did)["message_id"] == mid(1)
     assert thread_of(w.con, did)["emails"][0]["doc_id"] == did

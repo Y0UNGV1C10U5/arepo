@@ -154,8 +154,12 @@ def _gate(con, doc_id) -> str:
     return doc
 
 
-def _why_no_line(con, doc) -> str:
-    """Why a document in view has no header line: it is not an email's page at all, or its email has not been read yet."""
+REMOVED = ("its header details were removed with an erase for good, and are not recorded again (running the backfill does not bring "
+           "them back)")
+
+
+def _original_of(con, doc):
+    """The logged place of the kept original email of this email page (from the arrival that made the page), or None."""
     from .arrivals import MAIL_EXT
     name = con.execute("SELECT file_name FROM documents WHERE doc_id = ?", (doc,)).fetchone()[0]
     for (text,) in con.execute("SELECT detail_json FROM audit WHERE action = 'arrive' AND detail_json LIKE ?", (f'%"{doc}"%',)):
@@ -171,8 +175,50 @@ def _why_no_line(con, doc) -> str:
             continue
         for m in d.get("made") or []:
             if isinstance(m, dict) and m.get("from_file") == original and os.path.basename(m.get("file") or "") == name:
-                return "headers not recorded yet (run the backfill)"
-    return "not an email page"
+                return original
+    return None
+
+
+def _why_no_line(con, doc) -> str:
+    """Why a document in view has no header line: its header details were removed with an erase, it is not an email's page at all,
+    or its email has not been read yet. (A document that was ITSELF erased is not here: the gate says there is no such document.)"""
+    if con.execute("SELECT 1 FROM audit WHERE action = ? AND object_id = ? AND detail_json LIKE '{\"taken out\":%' LIMIT 1",
+                   (ACTION, doc)).fetchone():
+        return REMOVED
+    return "headers not recorded yet (run the backfill)" if _original_of(con, doc) else "not an email page"
+
+
+ORIGINAL_SAYS = {"matches": "the kept original file still has the fingerprint this line was read from",
+                 "changed": "the kept original file is there but is not the file this line was read from (its fingerprint differs)",
+                 "gone": "the kept original file is gone",
+                 "unreadable": "the kept original file is there but could not be read, so it was not checked",
+                 "unknown": "the record does not say where the kept original file is, so it was not checked"}
+
+
+def _original_state(con, doc, line) -> dict:
+    """DESIGN 9.1: does the kept original still match the fingerprint the line was read from, or is it gone? Reads the one file, on
+    this call only (the gate has already refused a document out of view or in the tray). Never a file's words, name or place."""
+    import hashlib
+    from .drafts import case_folder
+    from .machine_intake import _mail_file
+    want = line.get("eml_sha256")
+    orig = _original_of(con, doc)
+    state = "unknown"
+    if orig and isinstance(want, str):
+        root = os.path.realpath(case_folder(con))
+        path = os.path.realpath(_mail_file(con, case_folder(con), orig))
+        if not (path == root or path.startswith(root + os.sep)) or not os.path.isfile(path):
+            state = "gone"
+        else:
+            try:
+                h = hashlib.sha256()
+                with open(path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+                state = "matches" if h.hexdigest() == want else "changed"
+            except OSError:                    # never its text: it names the file
+                state = "unreadable"
+    return {"state": state, "text": ORIGINAL_SAYS[state]}
 
 
 def _no_line(con, doc) -> dict:
@@ -231,6 +277,7 @@ def headers_of(con: sqlite3.Connection, doc_id: str) -> dict:
         "top_check_by_receiving_server": line.get("auth_top_trusted"),
         "signed_by": [{"d": s.get("d"), "s": s.get("s")} for s in (line.get("dkim_signed_by") or []) if isinstance(s, dict)],
         "flags": list(line.get("flags") or []), "source": line.get("source"), "parser": line.get("parser"),
+        "original_file": _original_state(con, doc, line),
     }
 
 
@@ -364,9 +411,12 @@ def thread_of(con: sqlite3.Connection, doc_id: str, offset: int = 0, limit: int 
 
 
 # ----------------------------------------------------------------------------------------------------------------- search
-def _search_text(line: dict) -> str:
-    """The email's own id, Return-Path, hop host names and addresses, sign-in domains and sender-check words. Not the stamps,
-    not the long text, not the dates."""
+# ONE search text (R119 part 8, section B). The arrival, the backfill's `index` hook, and the `email` source that `search.rebuild`
+# and `search.reindex` use all go through `search_row` (or `index_line`, which calls it), so a line gives byte-identical title and
+# text on every path and a rebuild changes nothing.
+def search_text(line: dict) -> str:
+    """The email's own id, Return-Path, hop host names and addresses, sign-in domains, the Authentication-Results server names
+    and the sender-check words. Not the stamps, not the long text fields, not the dates. Words appear once, in the order found."""
     words = [line.get("message_id"), line.get("return_path")]
     for h in line.get("hops") or []:
         if isinstance(h, dict):
@@ -376,6 +426,7 @@ def _search_text(line: dict) -> str:
             words.append(s.get("d"))
     for a in line.get("auth") or []:
         if isinstance(a, dict):
+            words.append(a.get("by"))
             words += [f"{k}={a[k]}" for k in ("dkim", "spf", "dmarc") if isinstance(a.get(k), str)]
     seen, out = set(), []
     for w in words:
@@ -385,9 +436,24 @@ def _search_text(line: dict) -> str:
     return " ".join(out)
 
 
+_search_text = search_text          # the name part 3 gave it; kept so nothing that used it breaks
+
+
+def search_title(doc_id: str) -> str:
+    return f"Email headers of {doc_id}"
+
+
 def search_row(doc_id: str, line: dict) -> tuple:
-    """(kind, object_id, title, text): the search entry for one document's line, for a writer indexing inside its own transaction."""
-    return ("email", doc_id, f"Email headers of {doc_id}", _search_text(line))
+    """(kind, object_id, title, text): the search entry for one document's line."""
+    return ("email", doc_id, search_title(doc_id), search_text(line))
+
+
+def index_line(con: sqlite3.Connection, doc_id: str, line: dict) -> None:
+    """Write a document's `email` search entry inside the caller's own transaction: first remove that document's old `email` entry
+    (a new line supersedes the old one; the old line stays in the log, its words must not stay findable), then add the new.
+    A blanked line is never passed here (callers hold real lines)."""
+    con.execute("DELETE FROM search_index WHERE kind = 'email' AND object_id = ?", (doc_id,))
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES (?,?,?,?)", search_row(doc_id, line))
 
 
 def fill_search(con: sqlite3.Connection, only=None) -> int:
@@ -403,12 +469,3 @@ def fill_search(con: sqlite3.Connection, only=None) -> int:
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES (?,?,?,?)", search_row(doc, lines[doc]))
         n += 1
     return n
-
-
-# REGISTRATION for the integration part (arepo/search.py; nothing here edits it):
-#   1. KINDS: add "email".
-#   2. LABELS: "email": "email headers: what the file says about its delivery, not a fact: open it with email_headers".
-#   3. In _fill(), after the loop over _SOURCES and the bank-sections block, ONE line:
-#          from .emailreads import fill_search; fill_search(con, only)
-#      (rebuild calls _fill(con) and reindex calls _fill(con, only=[id]); fill_search leaves out what is out of view itself.)
-#   4. plug: tools email_headers(doc_id) -> headers_of(con, doc_id); email_thread(doc_id, offset=0) -> thread_of(con, doc_id, offset).

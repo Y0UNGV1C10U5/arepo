@@ -36,7 +36,9 @@ LOCKED_SAID = (f"Stopped: another program is writing to the record (it was locke
                "lost and no email was half done. Run it again when no Hillside chat is working.")
 IDS_CAP = 1000                           # document ids listed per reason
 REASONS = ("copy", "not_email_page", "document_gone", "out_of_view", "in_tray", "original_not_logged",
-           "file_missing", "file_changed", "file_refused")
+           "file_missing", "file_changed", "file_refused", "header_removed")
+# header_removed: the document's latest header line was blanked by an erase for good (it named an erased document's number as a word).
+# Never written again: a new line from the kept original would carry that number back into the record.
 KIND_WORDS = ("no_headers", "header_unreadable")        # what the reader says when it refuses (never a header's words)
 CUT_FLAGS = ("hops_cut", "thread_cut", "shrunk")
 
@@ -70,20 +72,27 @@ class _Snapshot:
 
     def __init__(self, con):
         self.latest = {}
+        self.blanked = set()                         # documents whose LATEST header line was blanked by an erase
         self.upto = 0
-        for seq, obj, sha in con.execute("SELECT seq, object_id, json_extract(detail_json, '$.sha256') FROM audit WHERE action = ? ORDER BY seq",
-                                         (ACTION,)):
+        for seq, obj, sha, gone in con.execute("SELECT seq, object_id, json_extract(detail_json, '$.sha256'), "
+                                                "detail_json LIKE '{\"taken out\":%' FROM audit WHERE action = ? ORDER BY seq", (ACTION,)):
             if sha:                                  # a blanked line (erased) has no fingerprint: nothing to compare with
                 self.latest[obj] = (seq, sha)
+                self.blanked.discard(obj)
+            elif gone:
+                self.blanked.add(obj)
         row = con.execute("SELECT max(seq) FROM audit").fetchone()
         self.upto = row[0] or 0
 
     def catch_up(self, con, doc_id):
         """Lines another program added since the snapshot, for this one document (read from the log's end, so it is cheap)."""
-        for seq, sha in con.execute("SELECT seq, json_extract(detail_json, '$.sha256') FROM audit WHERE seq > ? AND action = ? AND object_id = ? "
-                                    "ORDER BY seq", (self.upto, ACTION, doc_id)):
+        for seq, sha, gone in con.execute("SELECT seq, json_extract(detail_json, '$.sha256'), detail_json LIKE '{\"taken out\":%' FROM audit "
+                                          "WHERE seq > ? AND action = ? AND object_id = ? ORDER BY seq", (self.upto, ACTION, doc_id)):
             if sha:
                 self.latest[doc_id] = (seq, sha)
+                self.blanked.discard(doc_id)
+            elif gone:
+                self.blanked.add(doc_id)
 
 
 def _skip(seq, reason, doc_id=None):
@@ -160,6 +169,9 @@ def _plan(con, *, snap, after_seq=0, batch_size=DEFAULT_BATCH, keep_addresses=Tr
                     continue
                 if row["status"] == "received":
                     yield _skip(seq, "in_tray", doc)
+                    continue
+                if doc in snap.blanked:                  # an erase blanked its header line: it is not written again (and the file is not read)
+                    yield _skip(seq, "header_removed", doc)
                     continue
                 raw, why = _read_original(con, root, d)
                 if raw is None:
@@ -365,6 +377,8 @@ def _still_ok(con, doc_id, line, snap):
     if row["status"] == "received":
         return "in_tray"
     snap.catch_up(con, doc_id)
+    if doc_id in snap.blanked:
+        return "header_removed"
     have = snap.latest.get(doc_id)
     return "already" if have and have[1] == line["sha256"] else None
 

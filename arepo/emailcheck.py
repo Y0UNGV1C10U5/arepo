@@ -22,7 +22,7 @@ import json
 import os
 import re
 
-from .db import placeholder_of
+from .db import ArepoError, placeholder_of
 from .emailheaders import FLAGS, LINE_CAP, PARSER, _CONTROL, _WELL_FORMED_ID, build_line, HeadersNotRecorded, key_of, line_sha, line_size
 
 MAX_LISTED = 100
@@ -165,6 +165,8 @@ def _fingerprints(d):
 
 # ------------------------------------------------------------------------------------------------ the arrivals: email pages
 def _rel_of(root, path):
+    if root is None:
+        return path or ""
     try:
         return os.path.relpath(path, root).replace(os.sep, "/") if os.path.isabs(path or "") else (path or "")
     except ValueError:
@@ -210,7 +212,10 @@ def check_email_headers(con, files: bool = True) -> dict:
     def bad(doc, rule, what):
         problems.setdefault((doc, rule), []).append(what)
 
-    root = case_folder(con)
+    try:
+        root = case_folder(con)
+    except ArepoError:                  # a copy of the record opened with no folder beside it (a backup being proved): no files to find
+        root = None
     docs = {r[0]: r[1] for r in con.execute("SELECT doc_id, file_path FROM documents")}
     out_of_view = {r[0] for r in con.execute("SELECT item_id FROM taken_out_now")}
     pages = _email_pages(con, docs, root)
@@ -257,6 +262,9 @@ def check_email_headers(con, files: bool = True) -> dict:
         current[doc] = d
 
         # C5: read the kept original again (only here is a file opened; only with files=True; never one that is out of view)
+        if files and page is not None and doc in docs and root is None:
+            not_reread += 1                      # no folder, so no kept original to find
+            continue
         if files and page is not None and doc in docs:
             if doc in out_of_view:
                 not_reread += 1

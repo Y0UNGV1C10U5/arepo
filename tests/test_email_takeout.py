@@ -4,10 +4,8 @@ This file also holds the made-up world the other two P7 files share (test_email_
 and a few helpers from here, the way other test files import `planted` from test_take_out_hidden).
 
 How the world is made: real emails (bytes from tests/email_world.py) are put through the EXISTING arrival code (`arepo.arrivals.arrive`),
-so each email has its real document, page and `arrive` line. Part 2 (the intake hook that writes the header line) is not in this clone,
-so the header line is written here by hand, the way DESIGN section 4 says part 2 writes it:
-`audit(con, who, "email-headers", <the email's doc id>, build_line(raw))`, plus one made-up search row (kind `email`) standing in for the
-search entry part 3 / part 8 will write.
+so each email has its real document, page and `arrive` line. The real arrival (part 2) writes the header line and its search row. A test that needs an email with NO line arrives it with
+`no_line=True` (the reader made to fail), and one that needs a second line writes it by hand with `headers()`.
 
 Each email carries planted words (made up, none a substring of another): in its own Message-ID (`zqmid<tag>`), a hop's host name
 (`zqhost<tag>`), another hop's `from` host (`zqfrom<tag>`), a hop's address (198.51.100.<n>), Return-Path (`zqret<tag>`) and an
@@ -22,6 +20,7 @@ writes the line at intake (part 2).
 """
 import asyncio
 import json
+from unittest import mock
 import os
 import shutil
 import subprocess
@@ -29,12 +28,14 @@ import sys
 
 import pytest
 
+from arepo import arrivals
 from arepo import intake as ik
 from arepo.arrivals import arrive
 from arepo.check import run_check
 from arepo.cli import main
 from arepo.db import audit, connect, verify_audit
 from arepo.emailheaders import build_line, key_of
+from arepo.emailreads import index_line
 from arepo.movein import move_in
 from arepo.plug import build_server
 from email_world import EXAMPLE_DATE, make_email
@@ -96,31 +97,48 @@ class MailWorld:
         self.con = connect(self.db)
         return self.con
 
-    def arrive(self, tag, **kw) -> str:
-        """The real arrival of a made-up email; returns the document id of its page (the first made, the email itself)."""
+    def arrive(self, tag, no_line=False, **kw) -> str:
+        """The real arrival of a made-up email; returns the document id of its page (the first made, the email itself).
+        The real arrival writes the email's header line (and its search row) itself (part 2). `no_line=True` makes the reader fail,
+        which the arrival answers with "headers not recorded": the email comes in with NO line, as one from before the feature."""
         raw = raw_mail(tag, **kw)
         rel = f"Inbox/mail-{tag}.eml"
         os.makedirs(os.path.join(self.root, "Inbox"), exist_ok=True)
         with open(os.path.join(self.root, rel), "wb") as f:
             f.write(raw)
-        res = arrive(self.con, rel, who="Hermes", source="emailed by a made-up sender")
+        if no_line:
+            with mock.patch.object(arrivals, "_header_line", lambda raw: (None, "header_unreadable")):
+                res = arrive(self.con, rel, who="Hermes", source="emailed by a made-up sender")
+            assert res["headers"] == "not recorded", res
+        else:
+            res = arrive(self.con, rel, who="Hermes", source="emailed by a made-up sender")
+            assert res["headers"] == "recorded", res
         assert len(res["in_tray"]) == 1, res
         self.docs[tag], self.raw[tag], self.eml[tag] = res["in_tray"][0]["doc_id"], raw, rel
         return self.docs[tag]
 
+    def settle(self, *tags):
+        """Put these emails' pages in the record (as a finished intake leaves them), so the readers and the backfill take them."""
+        from arepo.prints import vouch
+        for t in tags:
+            self.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (self.docs[t],))
+            vouch(self.con, [("document", self.docs[t])], "Hermes", "test-setup")
+        self.con.commit()
+
+    def line_of(self, tag) -> int:
+        """The seq of the header line the real arrival wrote for this email (there is exactly one, and one search row)."""
+        rows = self.line_rows(self.docs[tag])
+        assert len(rows) == 1, rows
+        return rows[0][0]
+
     def headers(self, tag, raw=None, source="intake", doc=None, line=None) -> int:
-        """Write the header line for the tag's email as part 2 will (the log's own `audit`, part 1's build_line), and one search row.
-        Returns the line's seq."""
+        """Write ANOTHER header line by hand (the log's own `audit`, part 1's build_line) and one more search row: a newer line, as a
+        backfill re-run would leave, or the only line of an email that came in with `no_line=True`. Returns the line's seq."""
         doc = doc or self.docs[tag]
         line = line if line is not None else build_line(raw if raw is not None else self.raw[tag], source=source)
         audit(self.con, "Hermes", "email-headers", doc, line)
         seq = self.con.execute("SELECT max(seq) FROM audit").fetchone()[0]
-        bits = [line["message_id"] or "", line["return_path"] or ""]
-        for hop in line["hops"]:
-            bits += [hop.get("from") or "", hop.get("by") or ""] + list(hop.get("ip") or [])
-        bits += [a.get("by") or "" for a in line["auth"]]
-        self.con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('email', ?, ?, ?)",
-                         (doc, f"Email headers of {doc}", " ".join(b for b in bits if b)))
+        index_line(self.con, doc, line)                  # the one search function: it removes the document's old `email` row first
         self.con.commit()
         return seq
 
@@ -225,7 +243,7 @@ def blocking(con) -> int:
 def test_take_out_hides_the_headers_from_every_reader_and_bring_back_restores_them(mail_world, capsys):
     w = mail_world()
     a = w.arrive("alpha")
-    seq = w.headers("alpha")
+    seq = w.line_of("alpha")                                 # the arrival's own line
     words = w.all_words("alpha")
     rows_before = w.line_rows(a)
     assert len(rows_before) == 1 and rows_before[0][0] == seq
@@ -259,12 +277,9 @@ def test_take_out_hides_the_headers_from_every_reader_and_bring_back_restores_th
     assert blocking(w.con) == 0 and verify_audit(w.con)[1] is None
 
 
-@pytest.mark.skipif(not has_email_search_source(),
-                    reason="the `email` search source is part 3 / part 8's: nothing in this clone puts an email's search row back on bring-back")
 def test_bring_back_puts_the_emails_search_entry_back(mail_world, capsys):
     w = mail_world()
     a = w.arrive("alpha")
-    w.headers("alpha")
     w.con.execute("DELETE FROM search_index WHERE object_id = ?", (a,))
     w.con.commit()
     hide(w.con, a, why=WHY)
@@ -276,8 +291,6 @@ def test_bring_back_puts_the_emails_search_entry_back(mail_world, capsys):
 def test_take_out_of_one_email_leaves_the_other_emails_headers_readable(mail_world, capsys):
     w = mail_world()
     a, b = w.arrive("alpha"), w.arrive("bravo")
-    w.headers("alpha")
-    w.headers("bravo")
     rows_b = w.line_rows(b)
     hide(w.con, a, why=WHY)
     assert w.line_rows(b) == rows_b and search_hits(w.con, b) == 1
@@ -290,7 +303,6 @@ def test_taking_out_the_email_and_its_line_survives_a_search_rebuild_without_the
     from arepo import search
     w = mail_world()
     a = w.arrive("alpha")
-    w.headers("alpha")
     hide(w.con, a, why=WHY)
     search.rebuild(w.con)
     w.con.commit()
