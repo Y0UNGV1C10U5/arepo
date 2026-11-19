@@ -281,3 +281,418 @@ def test_settings_that_make_no_sense_are_refused_before_anything_is_read(world):
     for bad in ({"batch_size": 0}, {"batch_size": -3}, {"stop_after": 0}, {"stop_after": -1}, {"after_seq": -1}, {"batch_size": True}):
         with pytest.raises(ValueError):
             bf.preview(world.con, **bad)
+
+
+# ================================================================================================================== the run
+WHO = "backfill-run-test"
+
+
+def _fake_index(con, doc_id, line):
+    """Stands in for the integration part's search entry: one row in search_index, in the email's own transaction."""
+    assert con.in_transaction                                  # it is called inside the email's transaction, never outside
+    con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('email', ?, ?, ?)",
+                (doc_id, f"Email headers of {doc_id}", " ".join(h.get("by") or "" for h in line["hops"])))
+
+
+def _emails(con):
+    return con.execute("SELECT object_id FROM search_index WHERE kind = 'email' ORDER BY object_id").fetchall()
+
+
+def test_the_preview_and_the_run_use_the_same_planner(world, monkeypatch):
+    world.email()
+    seen = []
+    real = bf._plan
+
+    def spy(*a, **kw):
+        seen.append("plan")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(bf, "_plan", spy)
+    bf.preview(world.con)
+    assert seen == ["plan"]
+    bf.run(world.con, who=WHO)
+    assert seen == ["plan", "plan"]
+
+
+def test_the_runs_counts_equal_the_previews_for_every_reason(world):
+    _mixed(world)
+    pre = bf.preview(world.con)
+    out = bf.run(world.con, who=WHO)
+    assert out["mode"] == "run" and out["recorded"] == pre["would_record"] == 3
+    for key in ("skipped", "refused_by", "emails_considered", "arrivals_seen", "documents_seen", "already_have_line", "replacing",
+                "failed", "done", "next_after_seq", "stopped"):
+        assert out[key] == pre[key], key
+    ids = dict(out["ids"])
+    assert ids.pop("recorded") == pre["ids"]["would_record"]
+    assert ids == {k: v for k, v in pre["ids"].items() if k != "would_record"}
+
+
+def test_the_run_writes_one_line_per_email_with_the_actor_it_was_given(world):
+    d = _mixed(world)
+    out = bf.run(world.con, who=WHO)
+    lines = world.lines()
+    assert [l[1] for l in lines] == [d["good1"], d["good2"], d["good3"]] == out["ids"]["recorded"]
+    assert {l[2] for l in lines} == {WHO}                                       # every line carries the actor, so it can be found later
+    assert {l[3]["source"] for l in lines} == {"backfill"}
+    for _, doc, _, line in lines:
+        assert line == ew.line_of(open(world.path(doc), "rb").read(), source="backfill")
+    found = world.con.execute("SELECT object_id FROM audit WHERE actor = ? AND action = 'email-headers' ORDER BY seq", (WHO,)).fetchall()
+    assert [r[0] for r in found] == out["ids"]["recorded"]
+
+
+def test_a_run_that_did_something_leaves_one_summary_line_of_counts_only(world):
+    d = _mixed(world)
+    bf.run(world.con, who=WHO)
+    rows = world.lines("email-headers-backfill")
+    assert len(rows) == 1 and rows[0][1] is None and rows[0][2] == WHO
+    body = rows[0][3]
+    assert body["recorded"] == 3 and body["skipped"]["file_missing"] == 1 and body["failed"] == 0
+    flat = json.dumps(body)
+    assert not any(doc in flat for doc in d.values())                          # counts only: no ids, so erase has nothing to blank
+    assert all(isinstance(v, (int, str, type(None), dict)) for v in body.values())
+
+
+def test_running_it_again_adds_nothing_at_all(world):
+    _mixed(world)
+    bf.run(world.con, who=WHO, index=_fake_index)
+    log, rows = world.con.execute("SELECT seq, hash FROM audit ORDER BY seq").fetchall(), world.all_rows(skip=())
+    again = bf.run(world.con, who=WHO, index=_fake_index)
+    assert again["recorded"] == 0 and again["already_have_line"] == 3 and again["failed"] == 0 and again["done"] is True
+    assert [tuple(r) for r in world.con.execute("SELECT seq, hash FROM audit ORDER BY seq")] == [tuple(r) for r in log]   # not one log line
+    assert world.all_rows(skip=()) == rows
+    assert bf.preview(world.con)["would_record"] == 0
+
+
+def test_a_line_that_equals_the_new_one_by_fingerprint_is_not_written_again_whoever_wrote_it(world):
+    """An arrival's line (source 'intake') for the same file has the same fingerprint as the backfill's: nothing to add."""
+    d = world.email()
+    raw = open(world.path(d), "rb").read()
+    world.con.execute("BEGIN IMMEDIATE")
+    audit(world.con, "Hermes", "email-headers", d, ew.line_of(raw, source="intake"))
+    world.con.commit()
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 0 and out["already_have_line"] == 1
+    assert len(world.lines()) == 1 and world.lines()[0][3]["source"] == "intake"
+
+
+def test_a_latest_line_that_differs_is_replaced_by_a_new_one_and_the_old_one_stays(world):
+    d = world.email()
+    old = ew.line_of(ew.ordinary(99), source="intake")                          # a line for other bytes: as an older parser's would be
+    world.con.execute("BEGIN IMMEDIATE")
+    audit(world.con, "Hermes", "email-headers", d, old)
+    world.con.commit()
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 1 and out["replacing"] == 1
+    lines = world.lines()
+    assert len(lines) == 2 and lines[0][3] == old and lines[1][3]["eml_sha256"] == hashlib.sha256(open(world.path(d), "rb").read()).hexdigest()
+    assert bf.run(world.con, who=WHO)["recorded"] == 0                          # and now the latest equals what would be written
+
+
+def test_the_backfills_line_equals_what_an_arrival_would_write_for_the_same_file(world):
+    d = world.email(ew.ordinary(7, answers=3, refs=(1, 2, 3)))
+    bf.run(world.con, who=WHO)
+    raw = open(world.path(d), "rb").read()
+    mine, theirs = world.lines()[0][3], ew.line_of(raw, source="intake")
+    assert mine["sha256"] == theirs["sha256"] and mine["source"] != theirs["source"]
+    assert {k: v for k, v in mine.items() if k != "source"} == {k: v for k, v in theirs.items() if k != "source"}
+
+
+@pytest.mark.parametrize("phase", ["after_audit", "before_commit"])
+def test_one_email_is_all_or_none_and_the_ones_before_it_stay(world, monkeypatch, phase):
+    docs = [world.email() for _ in range(5)]
+    third = docs[2]
+
+    def fail_midway(name, doc_id):
+        if name == phase and doc_id == third:
+            raise RuntimeError("forced failure midway through one email")
+
+    monkeypatch.setattr(bf, "_phase", fail_midway)
+    out = bf.run(world.con, who=WHO, index=_fake_index)
+    assert out["failed"] == 1 and out["recorded"] == 4 and out["ids"]["failed"] == [third]
+    assert [l[1] for l in world.lines()] == [docs[0], docs[1], docs[3], docs[4]]            # the third got nothing ...
+    assert [r[0] for r in _emails(world.con)] == sorted([docs[0], docs[1], docs[3], docs[4]])   # ... not its search entry either
+    assert not world.con.in_transaction
+    from arepo.db import verify_audit
+    assert verify_audit(world.con)[1] is None                                         # the log's chain still proves
+    monkeypatch.setattr(bf, "_phase", lambda *a: None)
+    again = bf.run(world.con, who=WHO, index=_fake_index)                               # a re-run finishes only the one that failed
+    assert again["recorded"] == 1 and again["ids"]["recorded"] == [third] and len(world.lines()) == 5
+
+
+def test_a_failure_in_the_search_entry_leaves_no_line_either(world):
+    d = world.email()
+
+    def broken(con, doc_id, line):
+        con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('email', ?, 't', 'x')", (doc_id,))
+        raise RuntimeError("the search entry failed")
+
+    out = bf.run(world.con, who=WHO, index=broken)
+    assert out["failed"] == 1 and out["recorded"] == 0 and world.lines() == [] and _emails(world.con) == []
+
+
+def test_a_run_stopped_hard_after_7_of_20_leaves_7_whole_and_a_rerun_finishes_13(world, monkeypatch):
+    docs = [world.email() for _ in range(20)]
+    count = []
+
+    def killed(name, doc_id):
+        if name == "before_commit":
+            count.append(doc_id)
+            if len(count) == 8:                         # the 8th email is the one cut off
+                raise KeyboardInterrupt
+
+    monkeypatch.setattr(bf, "_phase", killed)
+    with pytest.raises(KeyboardInterrupt):
+        bf.run(world.con, who=WHO, index=_fake_index)
+    assert not world.con.in_transaction
+    assert [l[1] for l in world.lines()] == docs[:7] and len(_emails(world.con)) == 7
+    monkeypatch.setattr(bf, "_phase", lambda *a: None)
+    out = bf.run(world.con, who=WHO, index=_fake_index)
+    assert out["recorded"] == 13 and out["already_have_line"] == 7 and len(world.lines()) == 20
+
+
+def test_three_failures_in_a_row_stop_the_run_and_nothing_is_half_done(world, monkeypatch):
+    docs = [world.email() for _ in range(6)]
+    monkeypatch.setattr(bf, "_phase", lambda name, doc: (_ for _ in ()).throw(RuntimeError("x")) if name == "after_audit" and doc in docs[1:5] else None)
+    out = bf.run(world.con, who=WHO)
+    assert out["stopped"] == "failures" and out["done"] is False and out["failed"] == 3 and out["recorded"] == 1
+    assert [l[1] for l in world.lines()] == [docs[0]]
+    assert out["next_after_seq"] < world.con.execute("SELECT seq FROM audit WHERE object_id = ? AND action = 'arrive'", (docs[1],)).fetchone()[0] + 1
+
+
+def test_a_failure_then_a_success_does_not_count_toward_the_three_in_a_row(world, monkeypatch):
+    docs = [world.email() for _ in range(6)]
+    bad = {docs[0], docs[2], docs[4]}
+    monkeypatch.setattr(bf, "_phase", lambda name, doc: (_ for _ in ()).throw(RuntimeError("x")) if name == "after_audit" and doc in bad else None)
+    out = bf.run(world.con, who=WHO)
+    assert out["stopped"] is None and out["failed"] == 3 and out["recorded"] == 3
+
+
+def test_stop_after_n_and_the_run_is_resumable_from_where_it_stopped(world):
+    docs = [world.email() for _ in range(7)]
+    first = bf.run(world.con, who=WHO, stop_after=3, batch_size=2)
+    assert first["recorded"] == 3 and first["stopped"] == "limit" and first["done"] is False
+    assert [l[1] for l in world.lines()] == docs[:3]
+    second = bf.run(world.con, who=WHO, stop_after=3, after_seq=first["next_after_seq"], batch_size=2)
+    assert second["recorded"] == 3 and second["ids"]["recorded"] == docs[3:6] and second["already_have_line"] == 0
+    third = bf.run(world.con, who=WHO, after_seq=second["next_after_seq"])
+    assert third["recorded"] == 1 and third["done"] is True
+    plain = bf.run(world.con, who=WHO)                                                 # and without the cursor too: still nothing to add
+    assert plain["recorded"] == 0 and plain["already_have_line"] == 7
+
+
+@pytest.mark.parametrize("batch", [1, 3, 1000])
+def test_the_batch_size_changes_what_is_written_not_at_all(tmp_path, batch):
+    w = World(tmp_path / str(batch))
+    _mixed(w)
+    out = bf.run(w.con, who=WHO, batch_size=batch)
+    assert out["recorded"] == 3 and out["skipped"]["file_missing"] == 1 and len(w.lines()) == 3
+
+
+def test_the_actor_name_is_a_setting_and_a_bad_one_is_refused_before_anything_is_written(world):
+    world.email()
+    for bad in ("", "   ", None, 5, "x" * 200, "tab\there", "line\nbreak"):
+        with pytest.raises(ValueError):
+            bf.run(world.con, who=bad)
+    assert world.lines() == [] and world.lines("email-headers-backfill") == []
+    bf.run(world.con, who="  Night job  ")
+    assert world.lines()[0][2] == "Night job"
+    assert bf.DEFAULT_WHO == "email-headers-backfill"
+
+
+def test_it_never_changes_any_other_row(world):
+    _mixed(world)
+    log_before = [tuple(r) for r in world.con.execute("SELECT * FROM audit ORDER BY seq")]
+    rows_before = world.all_rows(skip=("audit", "search_index"))
+    bf.run(world.con, who=WHO, index=_fake_index)
+    log_after = [tuple(r) for r in world.con.execute("SELECT * FROM audit ORDER BY seq")]
+    assert log_after[:len(log_before)] == log_before                             # every old log line is exactly as it was
+    new = log_after[len(log_before):]
+    assert sorted({r[3] for r in new}) == ["email-headers", "email-headers-backfill"]      # and the only additions are the new lines
+    assert world.all_rows(skip=("audit", "search_index")) == rows_before         # every other table: the same rows
+    assert {r["kind"] for r in world.con.execute("SELECT kind FROM search_index")} == {"email"}
+
+
+def test_a_document_taken_out_of_view_between_the_plan_and_the_write_is_not_written(world, monkeypatch):
+    from erase_helpers import hide
+    a, b = world.email(), world.email()
+    real = bf._plan
+
+    def hides(con, **kw):
+        for item in real(con, **kw):
+            if item["doc_id"] == b:
+                hide(con, b)
+            yield item
+
+    monkeypatch.setattr(bf, "_plan", hides)
+    out = bf.run(world.con, who=WHO)
+    assert [l[1] for l in world.lines()] == [a] and out["recorded"] == 1 and out["skipped"]["out_of_view"] == 1
+
+
+def test_a_document_brought_back_or_a_file_that_returns_is_picked_up_by_the_next_run(world):
+    from erase_helpers import hide
+    a, b = world.email(), world.email()
+    hide(world.con, a)
+    keep = open(world.path(b), "rb").read()
+    os.rename(world.path(b), world.path(b) + ".away")
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 0 and out["skipped"]["out_of_view"] == 1 and out["skipped"]["file_missing"] == 1 and world.lines() == []
+    from arepo.hidden import bring_back
+    bring_back(world.con, a, who="Andy", why="Andy put it back for the test.")
+    os.rename(world.path(b) + ".away", world.path(b))
+    assert open(world.path(b), "rb").read() == keep
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 2 and sorted(l[1] for l in world.lines()) == [a, b]
+
+
+def test_a_locked_record_gives_the_plain_busy_message_and_no_half_email(world, monkeypatch):
+    world.email()
+    tries = []
+
+    def locked(con):
+        tries.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    import sqlite3
+    monkeypatch.setattr(bf, "begin_write", locked)
+    monkeypatch.setattr(bf, "LOCK_WAIT", 0)
+    out = bf.run(world.con, who=WHO)
+    assert out["stopped"] == "busy" and out["recorded"] == 0 and out["failed"] == 0 and len(tries) == bf.LOCK_RETRIES + 1
+    assert out["message"] == bf.LOCKED_SAID.format(n=bf.LOCK_RETRIES) and "locked" in out["message"]
+    assert world.lines() == [] and world.lines("email-headers-backfill") == [] and not world.con.in_transaction
+
+
+def test_a_record_locked_once_is_waited_for(world, monkeypatch):
+    world.email()
+    import sqlite3
+    real, tries = bf.begin_write, []
+
+    def once(con):
+        tries.append(1)
+        if len(tries) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(con)
+
+    monkeypatch.setattr(bf, "begin_write", once)
+    monkeypatch.setattr(bf, "LOCK_WAIT", 0)
+    assert bf.run(world.con, who=WHO)["recorded"] == 1
+
+
+def test_the_search_entry_is_made_in_the_emails_own_transaction_and_only_for_what_is_written(world):
+    d = _mixed(world)
+    calls = []
+
+    def hook(con, doc_id, line):
+        calls.append(doc_id)
+        _fake_index(con, doc_id, line)
+
+    bf.run(world.con, who=WHO, index=hook)
+    assert calls == [d["good1"], d["good2"], d["good3"]]
+    calls.clear()
+    bf.run(world.con, who=WHO, index=hook)
+    assert calls == []
+
+
+def test_the_record_check_is_clean_before_and_after(world):
+    from arepo.check import run_check
+    from arepo.db import verify_audit
+    _mixed(world)
+    text, _, summary = run_check(world.con, files=False)
+    assert summary["blocking"] == 0 and "| CLEAN |" in text
+    assert bf.run(world.con, who=WHO, index=_fake_index)["recorded"] == 3                 # it did write, and the check still passes
+    text, _, summary = run_check(world.con, files=False)
+    assert summary["blocking"] == 0 and "| CLEAN |" in text
+    assert verify_audit(world.con)[1] is None
+
+
+# ------------------------------------------------------------------------------------------------------------------ privacy
+MARK = "zqplantedwordzq"
+
+
+def _marked(w):
+    """Emails whose headers carry the made-up marker in every place a header's words are kept, and ones that are skipped or refused."""
+    ok = w.email(ew.make_email([("Received", ew.received(frm=f"{MARK}.example.org", by="mx.example.net")), ("Return-Path", f"<{MARK}@example.org>"),
+                                ("Message-ID", f"<{MARK}.1@example.org>"), ("In-Reply-To", f"<{MARK}.0@example.org>"),
+                                ("Authentication-Results", f"mx.example.net; dkim=pass header.d={MARK}.org"), ("Date", ew.EXAMPLE_DATE),
+                                ("From", "a@example.org")]))
+    bad = w.email(f"{MARK} binary \x00\x01".encode() + b"\xff\xfe")
+    gone = w.email(ew.make_email([("Message-ID", f"<{MARK}.2@example.org>"), ("Date", ew.EXAMPLE_DATE)]))
+    os.remove(w.path(gone))
+    changed = w.email(ew.make_email([("Message-ID", f"<{MARK}.3@example.org>"), ("Date", ew.EXAMPLE_DATE)]))
+    with open(w.path(changed), "ab") as f:
+        f.write(f"X-More: {MARK}\r\n".encode())
+    broken = w.email(ew.make_email([("Message-ID", f"<{MARK}.4@example.org>"), ("Date", ew.EXAMPLE_DATE)]))
+    return ok, bad, gone, changed, broken
+
+
+def test_a_headers_words_are_in_no_output_and_no_log_text_but_the_header_line(world, capsys, caplog, monkeypatch):
+    import logging
+    ok, bad, gone, changed, broken = _marked(world)
+    caplog.set_level(logging.DEBUG)
+
+    def blow_up(name, doc_id):
+        if name == "after_audit" and doc_id == broken:
+            raise RuntimeError(f"the failure text names {MARK} on purpose")
+
+    monkeypatch.setattr(bf, "_phase", blow_up)
+
+    def hook(con, doc_id, line):
+        _fake_index(con, doc_id, line)
+        if doc_id == broken:
+            raise RuntimeError(f"search failure naming {MARK}")
+
+    seen = [bf.preview(world.con), bf.run(world.con, who=WHO, index=hook), bf.run(world.con, who=WHO, index=hook)]
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err == ""
+    assert MARK not in json.dumps(seen) and MARK not in caplog.text
+    assert seen[1]["failed"] == 1 and seen[1]["recorded"] == 1 and seen[1]["refused_by"] == {"no_headers": 1}
+    # the word is in the log only inside the one header line it was planted in
+    for r in world.con.execute("SELECT seq, action, object_id, actor, detail_json FROM audit ORDER BY seq"):
+        has = MARK in " ".join(str(x) for x in tuple(r))
+        assert has == (r["action"] == "email-headers" and r["object_id"] == ok), (r["seq"], r["action"])
+    # ... and nowhere in the other tables (the search entry is the one other place a header's words go)
+    for t, rows in world.all_rows(skip=("audit", "search_index")).items():
+        assert MARK not in repr(rows), t
+
+
+def test_the_reasons_a_file_is_refused_are_words_of_the_reader_never_the_files(world):
+    world.email(b"\x00\x01 binary \xff")
+    world.email(b"")
+    out = bf.preview(world.con)
+    assert out["skipped"]["file_refused"] == 2 and set(out["refused_by"]) <= {"no_headers", "header_unreadable"}
+
+
+def test_the_headers_are_read_by_the_one_reader_part_one_built(world, monkeypatch):
+    d = world.email()
+    from arepo import emailheaders
+    calls = []
+    real = emailheaders.build_line
+    monkeypatch.setattr(emailheaders, "build_line", lambda raw, **kw: calls.append(kw) or real(raw, **kw))
+    bf.run(world.con, who=WHO, keep_addresses=False)
+    assert calls == [{"source": "backfill", "keep_addresses": False}]
+    assert "ip" not in world.lines()[0][3]["hops"][0]
+
+
+# ------------------------------------------------------------------------------------------- the real arrival, and a bigger one
+MAKERS = ("soffice", "libreoffice", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "wkhtmltopdf")
+
+
+@pytest.mark.skipif(not any(__import__("shutil").which(m) for m in MAKERS), reason="needs a program that makes PDFs")
+def test_an_email_the_real_arrival_took_in_gets_the_line_an_arrival_would_write(world):
+    from arepo.arrivals import arrive
+    raw = ew.ordinary(5, answers=2, refs=(1, 2))
+    src = world.root + "/Inbox/real.eml"
+    with open(src, "wb") as f:
+        f.write(raw)
+    res = arrive(world.con, "Inbox/real.eml", who="Hermes", source="made up")
+    page = res["in_tray"][0]["doc_id"]
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 0 and out["skipped"]["in_tray"] == 1                  # still in the tray: left alone
+    world.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (page,))
+    from arepo.prints import vouch
+    vouch(world.con, [("document", page)], "Hermes", "test-setup")
+    world.con.commit()
+    out = bf.run(world.con, who=WHO)
+    assert out["recorded"] == 1
+    line = world.lines()[0]
+    assert line[1] == page and line[3]["sha256"] == ew.line_of(raw, source="intake")["sha256"]
+    assert line[3]["eml_sha256"] == hashlib.sha256(raw).hexdigest()

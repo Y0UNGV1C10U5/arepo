@@ -259,6 +259,11 @@ def _walk(con, mode, *, batch_size, stop_after, after_seq, keep_addresses, write
             if stop_after is not None and out[done_key] >= stop_after:
                 stopped = "limit"
                 break
+        elif isinstance(outcome, tuple):        # the email changed state between the plan and the write (taken out of view, say)
+            out["skipped"][outcome[1]] += 1
+            t.ids(outcome[1], item["doc_id"])
+            in_a_row = 0
+            out["next_after_seq"] = item["seq"]
         elif outcome == "already":              # another program wrote the same line since the plan was made
             out["already_have_line"] += 1
             t.ids("already_have_line", item["doc_id"])
@@ -273,6 +278,11 @@ def _walk(con, mode, *, batch_size, stop_after, after_seq, keep_addresses, write
                 break
     out["stopped"] = stopped
     out["done"] = stopped is None
+    if stopped == "busy":
+        out["message"] = LOCKED_SAID.format(n=LOCK_RETRIES)
+    elif stopped == "failures":
+        out["message"] = (f"Stopped: {MAX_FAILURES} emails in a row could not be written. Each was left exactly as it was. "
+                          "Nothing was half done; running it again carries on.")
     return out
 
 
@@ -324,5 +334,99 @@ def preview(con, *, batch_size=DEFAULT_BATCH, stop_after=None, after_seq=0, keep
         con.execute(f"PRAGMA query_only = {int(was)}")
 
 
-def run(con, **kw):
-    return {"mode": "run", "recorded": 0}
+# ---------------------------------------------------------------------------------------------------------------- the run
+def _who(who):
+    if not (isinstance(who, str) and who.strip()) or len(who.strip()) > 80 or re.search(r"[\x00-\x1f\x7f]", who):
+        raise ValueError("who must be a short name (1 to 80 characters, no control characters)")
+    return who.strip()
+
+
+def _begin(con):
+    """Take the write lock, waiting out a record another program is writing to, a few times; then stop plainly."""
+    for attempt in range(LOCK_RETRIES + 1):
+        try:
+            begin_write(con)
+            return
+        except sqlite3.OperationalError as e:
+            if "lock" not in str(e).lower() and "busy" not in str(e).lower():
+                raise
+            if attempt == LOCK_RETRIES:
+                raise _Busy() from None
+            time.sleep(LOCK_WAIT)
+
+
+def _still_ok(con, doc_id, line, snap):
+    """Inside the email's own transaction: look again. None if the line should be written, else the reason it should not."""
+    row = con.execute("SELECT status FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if row is None:
+        return "document_gone"
+    if con.execute("SELECT 1 FROM hidden_now WHERE item_id = ?", (doc_id,)).fetchone():
+        return "out_of_view"
+    if row["status"] == "received":
+        return "in_tray"
+    snap.catch_up(con, doc_id)
+    have = snap.latest.get(doc_id)
+    return "already" if have and have[1] == line["sha256"] else None
+
+
+def _write_one(con, who, item, snap, index):
+    """One email, one transaction: the line (and its search entry) go in together or not at all."""
+    doc_id, line = item["doc_id"], item["line"]
+    _begin(con)
+    try:
+        why = _still_ok(con, doc_id, line, snap)
+        if why is not None:
+            con.rollback()
+            return "already" if why == "already" else ("skip", why)
+        audit(con, who, ACTION, doc_id, line)
+        _phase("after_audit", doc_id)
+        if index is not None:
+            index(con, doc_id, line)
+        _phase("before_commit", doc_id)
+        seq = con.execute("SELECT max(seq) FROM audit").fetchone()[0]
+        con.commit()
+    except Exception:                             # noqa: BLE001  (counted, never printed: its text could quote a header)
+        con.rollback()
+        return "failed"
+    except BaseException:                         # a stop in the middle (Ctrl-C, a killed run): this one email is undone, the stop goes on
+        con.rollback()
+        raise
+    snap.latest[doc_id] = (seq, line["sha256"])
+    snap.upto = seq
+    return "written"
+
+
+def _summary(con, who, out, batch_size, stop_after):
+    """One log line of counts only (no ids, no words), so erase has nothing in it to blank."""
+    body = {k: out[k] for k in ("recorded", "replacing", "already_have_line", "failed", "stopped")}
+    body.update(skipped=out["skipped"], batch_size=batch_size, stop_after=stop_after, emails_considered=out["emails_considered"])
+    try:
+        _begin(con)
+        audit(con, who, SUMMARY_ACTION, None, body)
+        con.commit()
+    except Exception:                             # noqa: BLE001  (the emails are already whole; the summary is only a note)
+        if con.in_transaction:
+            con.rollback()
+
+
+def run(con, *, who=DEFAULT_WHO, batch_size=DEFAULT_BATCH, stop_after=None, after_seq=0, keep_addresses=True, index=None):
+    """Write the header line for every email in the record that has none (or whose latest line differs from what would be written
+    now), reading each from the original email kept beside it. One transaction per email; a failure undoes that one email and the run
+    goes on (three in a row stop it); running it again carries on and adds nothing for an email already done.
+
+    who: the actor name every line (and the summary) is written under, so the run's work can be found later.
+    batch_size: arrival lines read and planned at a time. stop_after: stop after this many emails written; after_seq: start after
+    this arrival's log number (the `next_after_seq` of an earlier run) - never needed for correctness, a re-run skips what is done.
+    index: optional function(con, doc_id, line), called inside the email's own transaction, that makes its search entry.
+    Returns counts and document ids only."""
+    who = _who(who)
+    _settings(batch_size, stop_after, after_seq)
+
+    def write(item, snap):
+        return _write_one(con, who, item, snap, index)
+
+    out = _walk(con, "run", batch_size=batch_size, stop_after=stop_after, after_seq=after_seq, keep_addresses=keep_addresses,
+                write=write, who=who)
+    if out["recorded"] or out["failed"]:
+        _summary(con, who, out, batch_size, stop_after)
+    return out
