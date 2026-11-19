@@ -378,6 +378,8 @@ def open_draft(con: sqlite3.Connection, draft_id: str, history: bool = False) ->
     out["files"] = [{**dict(r), "on_disk": on_disk(con, r["file_path"])} for r in con.execute(
         "SELECT file_no, label, file_path, sha256, bytes, added_at, added_by, note FROM draft_files WHERE draft_id = ? ORDER BY file_no", (draft_id,))]
     out["versions"] = lanes.versions(con, DRAFT, draft_id, history)
+    from .tables.authorities import draft_page      # the authorities it relies on, and a WARNING for any nobody has checked (never a refusal)
+    out.update(draft_page(con, draft_id))
     if d["status"] == "not sorted" or d["kind"] == "not sorted":
         out["note"] = "Not sorted yet: say what kind of paper it is and what happened to it (draft, sent, served or filed)."
     return out

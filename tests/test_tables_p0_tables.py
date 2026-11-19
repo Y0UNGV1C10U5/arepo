@@ -279,7 +279,8 @@ def test_erasing_a_row_takes_its_versions_links_and_search_entries_and_never_giv
     lanes.update(con, LANE[name](), rid, {"came_from": "Zqwords for good"}, who="Hermes", why="more")
     link_row(con, name, rid, ["FR1"])
     if name == "authority":
-        con.execute("INSERT INTO authority_uses(authority_id, used_in, where_text, added_at, added_by) VALUES (?, 'FR1', 'argument', 't', 'Hermes')", (rid,))
+        from arepo.tables.authorities import use_authority      # through the module, so the use is in the log too (part PC's both-ways check)
+        use_authority(con, rid, "FR1", "argument", who="Hermes")
     con.commit()
     erase_now(con, [rid])
     assert con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0 and con.execute(f"SELECT count(*) FROM {versions}").fetchone()[0] == 0
@@ -487,7 +488,8 @@ def test_an_erased_draft_is_cleared_from_a_discovery_row_that_names_it_and_its_u
     d = dr.add_draft(con, title="Zqdraft set", kind="discovery set", who="Hermes", file_path="zqd.txt", front_id="FR1")["draft_id"]
     dv = add_row(con, "discovery", draft_id=d)
     au = add_row(con, "authority")
-    con.execute("INSERT INTO authority_uses(authority_id, used_in, where_text, added_at, added_by) VALUES (?, ?, 'motion', 't', 'Hermes')", (au, d))
+    from arepo.tables.authorities import use_authority          # through the module, so the use is in the log too (part PC's both-ways check)
+    use_authority(con, au, d, "motion", who="Hermes")
     con.commit()
     erase_now(con, [d])
     assert con.execute("SELECT draft_id FROM discovery WHERE discovery_id = ?", (dv,)).fetchone()[0] is None
