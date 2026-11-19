@@ -533,10 +533,11 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         return made_at
 
     sha = sha256_file(real)
-    root, msg, atts, mid, content, same_id = case_folder(con), None, [], None, None, None
+    root, msg, atts, mid, content, same_id, raw = case_folder(con), None, [], None, None, None, None
     if ext in MAIL_EXT:                 # read the email first: whether it is a copy of one already here decides if anything is made
         with open(real, "rb") as f:
-            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
+            raw = f.read()                  # kept: part 1's header reader takes these bytes (R119)
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
         atts = _attachments(msg)
         mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
     was = _copy_of(con, root, ext, sha)           # the same file again would become a second copy of the same documents
@@ -571,7 +572,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         made.append({"file": out, "sha256": sha256_file(out), "from": what, "made_by": maker, "from_file": src, "from_sha256": src_sha})
         return out
 
-    pending, kept_beside, kept_groups = [], [], []
+    pending, kept_beside, kept_groups, email_pdf = [], [], [], None
 
     def keep(saved: str, a: dict, why: str, group: str):
         """An attachment saved beside the email that doesn't go in the tray: listed with its reason, and its fingerprint is logged."""
@@ -597,7 +598,7 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         tray(pdf, (src + "; " if src else "") + f"transcript of the recording {name} (sha256 {sha[:16]}…), made by {by}")
     elif ext in MAIL_EXT:
         subject = msg.get("Subject") or "email"
-        pdf = save_pdf(mail_page(msg, name, sha, atts), _made_name(name, " email", ".pdf"), f"the email {name}", original, sha)
+        pdf = email_pdf = save_pdf(mail_page(msg, name, sha, atts), _made_name(name, " email", ".pdf"), f"the email {name}", original, sha)
         said = (src + "; " if src else "") + f"email '{subject}' from {msg.get('From') or 'unknown sender'}, {msg.get('Date') or 'undated'}"
         tray(pdf, said)
         for a in atts:
@@ -630,12 +631,21 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         tray(pdf, (src + "; " if src else "") + f"made from {name} (sha256 {sha[:16]}…)")
     # Every document the arrival makes goes into the tray with the arrival's own log entry, in one go: if anything fails,
     # none of it is in the record (the files made on disk stay, new and unread).
+    head_line, head_why, head_search = None, None, None
+    if ext in MAIL_EXT:
+        head_line, head_why = _header_line(raw)
+        if head_line is not None:
+            head_search, head_why = _header_search(head_line)
+            head_line = head_line if head_search is not None else None
     begin_write(con)
     try:
+        email_doc = None
         for file_path, said in pending:
             try:
                 res = add_document(con, file_path, who=who, source=said, commit=False)
                 in_tray.append({"doc_id": res["doc_id"], "file": res["file"]})
+                if ext in MAIL_EXT and email_doc is None and file_path == email_pdf:
+                    email_doc = res["doc_id"]          # the email's own page, not an attachment
             except ArepoError as e:
                 if not con.in_transaction:          # it failed part way through writing: the whole arrival stops
                     raise
@@ -654,6 +664,13 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
         if ext in SOUND_EXT and os.path.realpath(transcript).startswith(case_folder(con) + os.sep):
             logged["transcript"] = {"file": rel(transcript), "sha256": sha256_file(transcript)}   # kept with the recording (R109)
         audit(con, who, "arrive", in_tray[0]["doc_id"] if in_tray else None, logged)
+        if ext in MAIL_EXT:                       # R119: the email's delivery headers, in this same transaction, after the arrival's line
+            if email_doc is None:
+                head_line, head_why = None, "no_page"
+            if head_line is not None:
+                audit(con, who, "email-headers", email_doc, head_line)
+                con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('email', ?, ?, ?)",
+                            (email_doc, f"Email headers of {email_doc}", head_search))
         con.commit()
     except Exception:
         con.rollback()
@@ -662,12 +679,16 @@ def _arrive(con, path, who, source, transcript, transcribed_by, allow_outside, t
            + (f": {', '.join(d['doc_id'] for d in in_tray)}" if in_tray else "") + ".")
     if same_id:
         msg += f" It has the same Message-ID as {same_id} but different content, so it went in as new: flagged."
+    said_headers = {}
+    if ext in MAIL_EXT:
+        said_headers = {"headers": "not recorded" if head_line is None else "recorded", **({"headers_why": head_why} if head_line is None else {})}
+        msg += f" Headers not recorded ({head_why})." if head_line is None else " Headers recorded."
     if not_taken:
         msg += f" {len(not_taken)} couldn't go in: " + "; ".join(f"{n['file']}: {n['why']}" for n in not_taken)
     return {"original": os.path.relpath(original, case_folder(con)).replace(os.sep, "/"), "original_sha256": sha,
             "made": [{**m, "file": os.path.relpath(m["file"], case_folder(con)).replace(os.sep, "/"),
                       "from_file": os.path.relpath(m["from_file"], case_folder(con)).replace(os.sep, "/")} for m in made],
-            "in_tray": in_tray, "not_taken": not_taken, "kept_beside": kept_groups, "message": msg, **({"same_message_id_as": same_id} if same_id else {})}
+            "in_tray": in_tray, "not_taken": not_taken, "kept_beside": kept_groups, "message": msg, **said_headers, **({"same_message_id_as": same_id} if same_id else {})}
 
 
 def _kind(a: dict) -> str:
@@ -808,6 +829,40 @@ def _read_hold(path: str) -> dict:
         raise ArepoError(f"The hold list {path} can't be read ({type(e).__name__}: {e}). Nothing was done.") from None
 
 
+def _header_line(raw: bytes):
+    """R119: the email's header line from its raw bytes, by part 1's reader. Returns (line, None), or (None, kind word). The kind
+    is `no_headers` or `header_unreadable` and nothing else: no failure ever carries a word of the email, and no failure fails
+    the arrival (the headers are secondary; a later backfill fills them in)."""
+    from . import emailheaders
+    try:
+        return emailheaders.build_line(raw, source="intake"), None
+    except emailheaders.HeadersNotRecorded as e:
+        return None, (e.kind if e.kind in ("no_headers", "header_unreadable") else "header_unreadable")
+    except Exception:
+        return None, "header_unreadable"
+
+
+def _search_text(line: dict) -> str:
+    """What a search for the email's delivery details can find: its own id, Return-Path, each hop's server names and addresses,
+    the signing domains and the sender-check words. Not the stamps, not the long header texts. (DESIGN 7.3)"""
+    words = [line["message_id"], line["return_path"]]
+    for h in line["hops"]:
+        words += [h.get("from"), h.get("by"), *(h.get("ip") or [])]
+    words += [f"{k}={a[k]}" for a in line["auth"] for k in ("dkim", "spf", "dmarc") if a.get(k)]
+    words += [x["d"] for x in line["dkim_signed_by"]]
+    return " ".join(str(w) for w in words if w)
+
+
+def _header_search(line):
+    """(search text, None) for a line, or (None, kind word) when it cannot be made (or there is no line)."""
+    if line is None:
+        return None, "header_unreadable"
+    try:
+        return _search_text(line), None
+    except Exception:
+        return None, "header_unreadable"
+
+
 def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
     """What a real run would do with one file, worked out by reading it and asking the same questions the real arrival asks
     (_attachments, _content_sha, _copy_of, _same_message, _kind and the name helpers), with no PDF made and nothing written.
@@ -819,11 +874,12 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
     msg, atts, mid, content = None, [], None, None
     if ext in MAIL_EXT:
         with open(path, "rb") as f:
-            msg = email.message_from_bytes(f.read(), policy=email.policy.default)
+            raw = f.read()
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
         atts = _attachments(msg)
         mid, content = (str(msg.get("Message-ID") or "").strip() or None), _content_sha(msg, atts)
     out = {"mail": ext in MAIL_EXT, "no_id": ext in MAIL_EXT and not mid, "kept": {}, "attachments": {}, "small": 0, "longest": 0,
-           "documents": 0}
+           "documents": 0, "headers": False}
     was = _copy_of(con, root, ext, sha) or (_erased_copy(con, content) if content else None)
     earlier = was[0] if was else None
     if was is None:                     # or the very same file earlier in this run
@@ -874,6 +930,8 @@ def _predict(con, root: str, rel: str, ext: str, seen: dict) -> dict:
         longest.append(_made_name(name, "", ".pdf"))
     seen["docs" if ext in AS_IS else "arrived"][sha] = rel
     out["longest"] = max((len(n.encode("utf-8")) for n in longest), default=0)
+    if ext in MAIL_EXT:                 # the same two questions the real arrival asks (R119); only whether it would work is kept
+        out["headers"] = _header_search(_header_line(raw)[0])[0] is not None
     return {**out, "what": "flagged" if flagged else "take", "earlier": flagged}
 
 
@@ -928,7 +986,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         in_folders = set()
         seen = {"docs": {}, "arrived": {}, "mid": {}}           # for a dry run: what the files before this one would have put in the record
         if dry_run:
-            counts.update({"would_try": 0, "emails": 0, "other_files": 0, "copies_by_fingerprint": 0, "copies_by_message_id": 0,
+            counts.update({"would_try": 0, "would_record_headers": 0, "emails": 0, "other_files": 0, "copies_by_fingerprint": 0, "copies_by_message_id": 0,
                            "no_message_id": 0, "small_pictures": 0, "longest_name_bytes": 0,
                            "attachments": {"document": 0, "picture": 0, "made_into_pdf": 0, "office_file": 0, "forwarded_email": 0, "other_kind": 0}})
         else:
@@ -972,6 +1030,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 counts["copies_by_fingerprint" if p["how"] == "by fingerprint" else "copies_by_message_id"] += 1
                 return row(rel, "would be a copy", reason=f"a copy, {p['how']}, of {p['earlier']}")
             counts["taken"] += 1
+            counts["would_record_headers"] += p["headers"]
             counts["documents"] += p["documents"]
             counts["small_pictures"] += p["small"]
             counts["longest_name_bytes"] = max(counts["longest_name_bytes"], p["longest"])
