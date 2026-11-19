@@ -94,6 +94,9 @@ def planted(lanes_db, monkeypatch):
     plant("contradiction", con.execute("SELECT d_id FROM contradictions WHERE title LIKE 'Zqcontra%'").fetchone()[0], "zqcontra")
     plant("docket entry", dk.add_entry(con, entry_text="Zqdkt order setting the berth hearing.", filed_on="2025-02-04", who="Hermes", roa_no="14",
                                        doc_id="DOC0001", party="Zqdkt Pier Co"), "zqdkt")
+    from arepo.tables import costs as ct
+    plant("cost", ct.add_cost(con, direction="paid by us", category="Zqcost filing fee", description="Zqcost fee for the berth hearing", amount="123.45",
+                              incurred_on="2025-02-05", proof_doc="DOC0001", payee="Zqcost Clerk", who="Hermes"), "zqcost")
     src = wb.add_note(con, kind="memory", title="A memory of the pier", body="I remember the pier.", who="Hermes")
     plant("settled statement", None, "zqstmt")
     sid = wb.settle(con, src, who="Andy", given_by="Zqwitness", text="I saw the zqstmt boat leave the pier at nine.")
@@ -149,7 +152,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
 
     for tool in ("case_info", "check", "timeline", "brief", "open_register", "fronts_now", "list_fronts", "intake_tray", "inbox_left",
                  "clocks", "contradictions", "correspondence", "list_dependencies", "list_notes", "list_evidence_wanted", "list_drafts",
-                 "waiting_on_you", "list_rulings", "list_decisions", "list_docket", "list_authorities", "list_discovery"):
+                 "waiting_on_you", "list_rulings", "list_decisions", "list_docket", "list_authorities", "list_discovery", "list_costs"):
         for a in _paged(server, tool):
             add(tool, a)
     for status in ("pending", "accepted", "rejected"):
@@ -174,7 +177,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
                           ("open_draft", "draft_id"), ("open_statement", "statement_id"), ("open_fact", "fact_id"), ("open_page", "page"),
                           ("open_bank", "bank_id"), ("intake_status", "doc_id"), ("open_docket_entry", "docket_id"),
                           ("open_authority", "authority_id"),
-                          ("open_discovery", "discovery_id")):
+                          ("open_discovery", "discovery_id"), ("open_cost", "cost_id")):
             add(f"{tool} {i}", _call(server, tool, **{key: i}))
         add(f"open_by_number history {i}", _call(server, "open_by_number", item_id=i, history=True))
     add("open_many", _call(server, "open_many", item_ids=list(ids)[:20]))
@@ -185,7 +188,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
 
 def _cli_sweep(db, capsys, words, ids) -> list:
     said = []
-    for argv in [["items", "--status", "all"], ["check"], ["notes"], ["review"], ["fronts"], ["evidence"], ["drafts"], ["docket"], ["authorities"], ["discovery", "--status", "all"], ["tray"], ["register"],
+    for argv in [["items", "--status", "all"], ["check"], ["notes"], ["review"], ["fronts"], ["evidence"], ["drafts"], ["docket"], ["authorities"], ["discovery", "--status", "all"], ["costs"], ["tray"], ["register"],
                  ["clocks"], ["proposals", "--status", "pending"], ["proposals", "--status", "accepted"], ["waiting"], ["inbox-left"]] \
             + [["search", w] for w in words] + [["open", i] for i in ids]:
         capsys.readouterr()
