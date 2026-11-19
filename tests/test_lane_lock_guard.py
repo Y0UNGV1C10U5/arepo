@@ -47,6 +47,10 @@ OWNER_WORKBENCH_TOOLS = ["add_note", "update_note", "merge_notes", "add_front", 
 TABLE_READ_TOOLS = {"docket": {"list_docket", "open_docket_entry"}, "discovery": {"list_discovery", "open_discovery"},
                     "authorities": {"list_authorities", "open_authority"}, "costs": {"list_costs", "open_cost"}}
 TABLE_READ_VERBS = {"docket": {"docket"}, "discovery": {"discovery"}, "authorities": {"authorities"}, "costs": {"costs"}}
+# The email-header feature (R119, DESIGN.md sections 5 and 13): its names are fixed ahead of the code, and a feature is all there or not
+# there at all (the same rule as a table's). Its plug tools both read; the one verb that writes is `email-headers-backfill`.
+EMAIL_TOOLS = {"email_headers", "email_thread"}
+EMAIL_VERBS = {"email-headers-backfill", "email-headers-preview", "email-headers", "email-thread"}
 
 
 def action(answer):
@@ -178,6 +182,9 @@ def test_each_thing_is_in_exactly_one_class_and_nothing_stale():
         assert names <= tools or not (names & tools), (table, sorted(names - tools))      # all there, or none (a stub)
         if not names & tools:
             stale -= names
+    assert EMAIL_TOOLS <= tools or not (EMAIL_TOOLS & tools), sorted(EMAIL_TOOLS - tools)      # the email feature: all there, or none
+    if not EMAIL_TOOLS & tools:
+        stale -= EMAIL_TOOLS
     assert stale == set(), stale
     verbs = set(_cli_verbs())
     vclasses = [core.CLI_RECORD, core.CLI_WORKBENCH, core.CLI_READS, table_verbs()]
@@ -189,6 +196,9 @@ def test_each_thing_is_in_exactly_one_class_and_nothing_stale():
         assert not (names & verbs) or names <= verbs, (table, sorted(names - verbs))     # all there, or none (a stub)
         if not names & verbs:
             missing -= names
+    assert not (EMAIL_VERBS & verbs) or EMAIL_VERBS <= verbs, sorted(EMAIL_VERBS - verbs)      # the email feature: all there, or none
+    if not EMAIL_VERBS & verbs:
+        missing -= EMAIL_VERBS
     assert missing == set(), missing
     assert core.AREPO_READS <= core.CLI_READS                                # what the guard already calls a read stays one
 
