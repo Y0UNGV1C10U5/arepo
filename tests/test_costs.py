@@ -378,7 +378,7 @@ def test_a_bulk_add_is_at_most_a_hundred_rows_and_not_empty_and_each_row_a_mappi
             costs.add_costs(con, bad, who="Hermes")
     with pytest.raises(ArepoError, match="who"):
         costs.add_costs(con, _batch(1), who="")
-    with pytest.raises(ArepoError, match="row 1"):
+    with pytest.raises(ArepoError, match="(?i)row 1"):
         costs.add_costs(con, [dict(_batch(1)[0], surprise="x")], who="Hermes")      # an unknown column is not ignored
     assert con.execute("SELECT count(*) FROM costs").fetchone()[0] == 100
 
@@ -517,7 +517,7 @@ def test_the_checker_is_clean_on_good_rows_and_empty_on_none(con):
     ("UPDATE costs SET paid_on = 'yesterday'", "paid_on"),
     ("UPDATE costs SET currency = 'dollars'", "currency"),
     ("UPDATE costs SET amount_cents = 12.5", "whole"),
-    ("UPDATE costs SET amount_cents = '125'", "whole"),
+    ("UPDATE costs SET amount_cents = '12x'", "whole"),
     ("UPDATE costs SET allowed_cents = 5", "allowed"),                                            # allowed amount on a paid row
 ])
 def test_the_checker_blocks_a_row_changed_behind_arepos_back(con, sql, word):

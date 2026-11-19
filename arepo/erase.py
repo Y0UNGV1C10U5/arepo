@@ -813,7 +813,9 @@ ID_COLUMNS = ("note_id", "target_id", "front_id", "item_id", "ruling_id", "decis
 # an earlier version of a draft says which front it was on: that is the draft's history, and an id only. The same for the columns the
 # erase CLEARS by a new version (an authority's copy, a response's request, a discovery item's draft): the old versions keep the ids.
 HISTORY = {("draft_versions", "front_id"), ("authority_versions", "copy_doc"), ("authority_versions", "copy_stamp"),
-           ("discovery_versions", "in_reply_to"), ("discovery_versions", "draft_id")}
+           ("discovery_versions", "in_reply_to"), ("discovery_versions", "draft_id"),
+           # a cost corrected to another proof or ruling page: its earlier version keeps the old id (an id only, no words); the cost no longer rests on it
+           ("cost_versions", "proof_doc"), ("cost_versions", "proof_stamp"), ("cost_versions", "ruling_stamp")}
 
 
 def problems(con: sqlite3.Connection, files: bool = True) -> list:

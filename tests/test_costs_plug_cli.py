@@ -115,7 +115,7 @@ def test_a_long_list_comes_in_pages_and_the_totals_cover_every_row(db, monkeypat
     monkeypatch.setattr(plug, "ANSWER_CHARS", 6_000)
     srv = plug.build_server(db)
     first = call(srv, "list_costs")
-    assert "result" in first and 0 < len(first["result"]["rows"]) < 30 and first["result"].get("next_offset") or first.get("next_offset")
+    assert "result" in first and 0 < len(first["result"]["rows"]) < 30 and first["page"]["next_offset"]
     assert first["result"]["totals"]["paid_by_us"][0]["net"] == "3750.00"          # 30 × 125.00, over all rows, not just this page
 
 

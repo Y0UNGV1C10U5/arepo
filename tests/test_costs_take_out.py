@@ -62,7 +62,7 @@ def test_taking_the_proof_document_out_takes_the_rows_resting_on_it_with_it_tota
     t = costs.totals(con)
     assert sum(r["count"] for r in t["by_status"]) == 2 and t["paid_by_us"][0]["net_cents"] == 500 and t["claimed_from_other_side"][0]["claimed_cents"] == 700
     assert costs.counts(con) == {"rows": 2, "paid": 1, "claimed_open": 1}
-    assert search.search(con, WORDS) == [] and [h["id"] for h in search.search(con, "Zqcost elsewhere")] == [ids["other"]]
+    assert search.search(con, WORDS) == [] and [h["id"] for h in search.search(con, '"Zqcost elsewhere"')] == [ids["other"]]
     for hid in went:
         with pytest.raises(ArepoError, match="taken out"):
             costs.open_cost(con, hid)
