@@ -74,6 +74,15 @@ def _paper(con, doc_id: str):
 def _resolve(con, v: dict, *, own_id=None, requested=None, previous=None, allow_aside=False) -> dict:
     """The row's final words for the versioned fields, or a plain refusal. v holds the fields as they would stand; requested is the
     state the person asked for (None: work it out); previous is the state it has now (None for a new entry)."""
+    for k in FIELDS:        # words are text: not a list, a number or a dict (Python's text of it would be stored as the court's words), and no lone surrogate
+        x = v.get(k)
+        if x is not None and not isinstance(x, str):
+            raise ArepoError(f"{k} must be text (the register's own words), not {type(x).__name__}.")
+        if isinstance(x, str):
+            try:
+                x.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ArepoError(f"{k} holds a character that can't be written down (a broken half of a pair). Take it out or re-copy the words.") from None
     f = {k: _s(v.get(k)) for k in FIELDS}
     f["entry_kind"] = f["entry_kind"] or "not sorted"
     if v.get("entry_text") is not None:

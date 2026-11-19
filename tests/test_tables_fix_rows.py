@@ -262,3 +262,26 @@ def test_a_change_to_an_old_window_clock_is_not_refused_for_a_day_it_already_hol
     assert p["proposal_id"]
     with pytest.raises(ArepoError):
         pr.propose_change(con, row_id="K9", changes={"ends_on": "9999-01-01"}, why="moved", sources=[PROOF], proposed_by="H")
+
+
+# ---- breaks 18 and 19: a bulk row that is malformed is refused naming the row, and words that are not text are not stored as Python's text
+@pytest.mark.parametrize("bad", [dict(entry_text=["a"]), dict(entry_text={"k": 1}), dict(entry_text=5), dict(entry_text="Zq\ud800x"), dict(party=["x"]), dict(doc_id=7), dict(filed_on=20250101)])
+def test_a_docket_row_with_words_that_are_not_text_is_refused_naming_the_entry_and_the_field(lanes_db, bad):
+    from arepo.tables import docket as dk
+    con = open_case(lanes_db)
+    good = dict(entry_text="Zq fine", filed_on="2025-03-01", doc_id="DOC0002")
+    with pytest.raises(ArepoError, match=r"Entry 2: .*(must be text|can't be written)"):
+        dk.add_entries(con, [dict(good, roa_no="1"), dict(good, roa_no="2", **bad), dict(good, roa_no="3")], who="H")
+    with pytest.raises(ArepoError):
+        dk.add_entry(con, who="H", **{**good, **bad})
+    assert con.execute("SELECT count(*) FROM docket").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("bad", [dict(description=["a"]), dict(proof_doc={"a": 1}), dict(description="Zq\ud800x"), dict(links="DK1"), dict(category=5), dict(payee=["x"])])
+def test_a_cost_row_with_words_that_are_not_text_is_refused_naming_the_row(lanes_db, bad):
+    from arepo.tables import costs as ct
+    con = open_case(lanes_db)
+    good = dict(direction="paid by us", category="filing fee", description="Zq fee", amount="1.00", incurred_on="2025-03-02", proof_doc="DOC0002")
+    with pytest.raises(ArepoError, match="Row 2"):
+        ct.add_costs(con, [dict(good), dict(good, **bad), dict(good)], who="H")
+    assert con.execute("SELECT count(*) FROM costs").fetchone()[0] == 0

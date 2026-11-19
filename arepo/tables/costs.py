@@ -197,6 +197,20 @@ def _insert(con, given: dict, who: str) -> str:
     unknown = sorted(set(given) - set(FIELDS) - {"links"})
     if unknown:
         raise ArepoError(f"Unknown {'column' if len(unknown) == 1 else 'columns'}: {', '.join(unknown)}. A cost has: {', '.join(FIELDS)}, links.")
+    for k, x in given.items():       # words are text (an amount may also be a number); not a list or a dict, and no lone surrogate
+        if k == "links":
+            if x is not None and not (isinstance(x, (list, tuple)) and all(isinstance(i, str) for i in x)):
+                raise ArepoError("links must be a list of numbers like DK3 or F0040.")
+            x = list(x or [])
+        elif k in ("amount", "allowed") and isinstance(x, (int, float, Decimal)) and not isinstance(x, bool):
+            continue
+        elif x is not None and not isinstance(x, str):
+            raise ArepoError(f"{k} must be text, not {type(x).__name__}.")
+        for t in ([x] if isinstance(x, str) else x if isinstance(x, list) else []):
+            try:
+                t.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ArepoError(f"{k} holds a character that can't be written down (a broken half of a pair). Take it out or re-copy the words.") from None
     v = {k: clean(given.get(k)) if isinstance(given.get(k), str) or given.get(k) is None else given.get(k) for k in FIELDS}
     v["currency"] = (v["currency"] or "USD").upper() if isinstance(v["currency"], (str, type(None))) else v["currency"]
     v["direction"] = v["direction"] or ""
