@@ -392,8 +392,8 @@ def _read(raw, keep_addresses):
 # --- the log line --------------------------------------------------------------------------------------------------------
 
 LINE_CAP = 16 * 1024              # bytes of canonical JSON, the whole line
-# The frozen shape of the line: these keys, in this order. A later field goes at the END (before nothing: sha256 stays last only for
-# version 1; a version 2 line may add keys after it) and is present only when set.
+# The frozen shape of the line (version 1): these keys, in this order. A later field is added AFTER sha256 and is present only when
+# set, so a version 1 line never changes.
 LINE_KEYS = ("v", "source", "parser", "eml_sha256", "head_sha256", "message_id", "message_id_key", "message_id_n",
              "message_id_other", "answers", "answers_n", "thread", "thread_n", "return_path", "date", "date_utc", "hops",
              "hops_n", "hops_kept", "auth", "auth_n", "auth_top_trusted", "dkim_signed_by", "flags", "sha256")
