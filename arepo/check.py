@@ -586,8 +586,6 @@ def run_check(con: sqlite3.Connection, files: bool = True):
         reported["tables"] = table_counts
         for name, c in table_counts.items():          # each table's counts in plain words: counts only, never an amount
             say("  • " + tables.plain_counts(name, c))
-            if name == "costs":                       # the costs part's own promise pins its count line in these exact words as well
-                say(f"  • {name}: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
     if tables.authorities_line(con):
         say("  • " + tables.authorities_line(con))
     reported["table_rows"] = tables.row_counts(con)

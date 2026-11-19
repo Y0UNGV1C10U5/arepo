@@ -285,3 +285,20 @@ def test_a_cost_row_with_words_that_are_not_text_is_refused_naming_the_row(lanes
     with pytest.raises(ArepoError, match="Row 2"):
         ct.add_costs(con, [dict(good), dict(good, **bad), dict(good)], who="H")
     assert con.execute("SELECT count(*) FROM costs").fetchone()[0] == 0
+
+
+# ---- the check says each table's counts once, in plain words: no code-style key (claimed_open) anywhere in it
+def test_no_table_count_line_in_the_check_shows_a_code_style_key(lanes_db):
+    import re
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    ids = seed(con)
+    r = serve(con, ids["discovery"])
+    from arepo.tables import costs as ct
+    ct.add_cost(con, direction="claimed from other side", category="c", description="Zq", amount="2.00", incurred_on="2025-03-04", proof_doc="DOC0002", who="H")
+    con.commit()
+    text, _, _ = run_check(con, files=False)
+    lines = [ln for ln in text.splitlines() if re.match(r"\s*•\s*(docket|discovery|authorities|costs):", ln)]
+    assert len(lines) == 4 and [ln.split(":")[0].split()[-1] for ln in lines].count("costs") == 1, lines
+    assert not re.search(r"\b[a-z]+_[a-z_]+\b", "\n".join(lines)), lines
+    assert not re.search(r"\b(claimed_open|served_no_clock|clocks_waiting_for_tick|awaiting_response|not_checked)\b", text)
