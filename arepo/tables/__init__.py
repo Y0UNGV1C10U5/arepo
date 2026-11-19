@@ -128,31 +128,6 @@ def session(con) -> dict:
             "note": "Counts only. A working record, kept and checked: not a fact. Read a table with its own list tool."}
 
 
-def check_lines(con) -> list:
-    """One plain line per table that has rows, for the checker's things to know. Never an amount."""
-    n = row_counts(con)
-    out = []
-    if n["docket"]:
-        c = docket.counts(con)
-        bits = [f"{c[k]} {k}" for k in ("paper not held", "set aside", "hearing set with no clock linked") if c.get(k)]
-        out.append(f"Docket: {_plural(n['docket'], 'entry', 'entries')}" + (", " + ", ".join(bits) if bits else "") + ".")
-    if n["discovery"]:
-        c = discovery.counts(con)
-        bits = [f"{c['live']} in play", f"{c['awaiting_response']} awaiting a response", f"{c['overdue']} overdue",
-                _plural(c["clocks_waiting_for_tick"], "clock", "clocks") + " waiting for your tick"]
-        bits += [f"{c[k]} {label}" for k, label in (("served_no_clock", "served, no clock"), ("clock_proposals_rejected", "clock proposal(s) turned down"),
-                                                     ("responses_without_request", "response(s) with no request")) if c.get(k)]
-        out.append(f"Discovery: {', '.join(bits)}.")
-    if n["authorities"]:
-        a = _authority_numbers(con)
-        bits = [f"{a['checked']} checked", f"{a['not_checked']} not checked"]
-        out.append(f"Authorities: {a['rows']} listed, {', '.join(bits)}.")
-    if n["costs"]:
-        c = costs.counts(con)
-        out.append(f"Costs: {_plural(n['costs'], 'row', 'rows')} ({c.get('paid', 0)} paid by us, {c.get('claimed_open', 0)} claimed and still open).")
-    return out
-
-
 def footer_fields(con) -> list:
     """Parts of the open register's footer: discovery served with no clock, authorities not checked in a filed paper. Empty when none."""
     out = []

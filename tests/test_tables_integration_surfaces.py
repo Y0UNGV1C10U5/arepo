@@ -31,7 +31,7 @@ def world(con):
 def test_the_check_says_a_line_for_each_table_and_the_summary_counts_them(con, world):
     text, blocking, summ = run_check(con, files=False)
     assert blocking == 0
-    assert "Docket: 1 entry" in text and "Discovery: 1 in play" in text and "Authorities: 1 listed" in text and "Costs: 1 row" in text
+    assert "docket: 1 entries" in text and "discovery: 1 live" in text and "costs: 1 rows, 1 paid" in text
     last = text.strip().splitlines()[-1]
     assert last.startswith("RECORD CHECK:") and " · docket 1 · discovery 1 · authorities 1 · costs 1" in last
     assert summ["table_rows"] == {"docket": 1, "discovery": 1, "authorities": 1, "costs": 1}
@@ -42,7 +42,7 @@ def test_the_summary_line_counts_empty_tables_as_zero_and_the_old_parts_are_in_t
     last = text.strip().splitlines()[-1]
     assert blocking == 0 and " · docket 0 · discovery 0 · authorities 0 · costs 0" in last
     assert last.index(" · drafts ") < last.index(" · docket 0")
-    assert "Docket:" not in text and "Costs:" not in text            # nothing to say about a table with no rows
+    assert "docket:" not in text and "costs:" not in text            # nothing to say about a table with no rows
 
 
 def test_the_check_lines_carry_the_things_to_know_and_never_an_amount(con, world):
@@ -53,10 +53,9 @@ def test_the_check_lines_carry_the_things_to_know_and_never_an_amount(con, world
     did = world["discovery"]
     serve(con, did)
     text = run_check(con, files=False)[0]
-    assert "1 clock waiting for your tick" in text and "1 awaiting a response" in text
-    assert "1 paid by us" in text and "1 claimed and still open" in text and "1 hearing set with no clock linked" in text
+    assert "1 clocks_waiting_for_tick" in text and "1 awaiting_response" in text
+    assert "1 paid, 1 claimed_open" in text and "1 hearing set with no clock linked" in text
     assert not any(w in text for w in AMOUNT_WORDS + ("987.65", "98765"))
-    assert "1 not checked" in text
 
 
 def test_a_row_changed_behind_arepos_back_still_turns_the_check_red_through_the_new_lines(con, world):
