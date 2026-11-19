@@ -64,3 +64,18 @@ def test_the_erase_of_a_served_row_leaves_the_chain_proving_and_the_check_clean(
     assert places(lanes_db, "zqdisc") == 0
     assert verify_audit(con)[1] is None and run_check(con, files=False)[1] == 0 and erase.problems(con, files=False) == []
     assert clk.shown_label(con, con.execute("SELECT label FROM clocks WHERE from_proposal IS NOT NULL").fetchone()[0]).count("zq") == 0
+
+
+# ---- break 17: a CSV line with more or fewer cells than the header is refused, naming the line, all or none
+@pytest.mark.parametrize("bad", ["DOC0002,2025-03-01,Order, setting the hearing,Zqparty", "DOC0002,2025-03-01,Order setting the hearing", "DOC0002,2025-03-01,Order,Zqparty,extra,more"])
+def test_a_csv_line_with_the_wrong_number_of_cells_is_refused_naming_the_line_and_nothing_is_loaded(lanes_db, tmp_path, bad):
+    from arepo.tables import docket as dk
+    con = open_case(lanes_db)
+    p = tmp_path / "r.csv"
+    p.write_text(f"doc_id,filed_on,entry_text,party\nDOC0002,2025-03-01,Fine entry,Zqp\n{bad}\nDOC0002,2025-03-02,Another,Zqp\n", encoding="utf-8")
+    for dry in (True, False):
+        with pytest.raises(ArepoError, match="Line 3"):
+            dk.load_csv(con, str(p), who="H", dry_run=dry)
+        assert con.execute("SELECT count(*) FROM docket").fetchone()[0] == 0 and con.execute("SELECT count(*) FROM docket_versions").fetchone()[0] == 0
+    p.write_text('doc_id,filed_on,entry_text,party\nDOC0002,2025-03-01,"Order, setting the hearing",Zqp\n', encoding="utf-8")
+    assert dk.load_csv(con, str(p), who="H")["entries"] == 1
