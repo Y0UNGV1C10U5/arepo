@@ -161,3 +161,46 @@ def test_a_check_without_a_copy_is_made_only_on_words_that_say_it_was_read(lanes
         au.check_authority(con, aid, says="Zq", how_checked="did not read it; no copy kept", who="H")
     au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who="H")
     assert run_check(con, files=False)[1] == 0
+
+
+# ---- breaks 9, 10, 12: one row per authority however the citation is dressed; the owner's name however it is dressed
+@pytest.mark.parametrize("variant", ["Zqdup v.\u200b Made, 1 Test 1\u20135 (2000)", "ZQDUP v. Made, 1 Test 1\u20145 (2000)", "Zqdup v. Made, 1 Test 1\u22125 (2000)", "Zqdup\u00ad v. Made, 1 Test 1-5 (2000)",
+                                     "Zqdup v. Made, 1 Test 1\u20105 (2000)", "Z\u0301qdup v. Made, 1 Test 1-5 (2000)"])
+def test_the_same_citation_in_other_dress_is_one_authority(lanes_db, variant):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    au.add_authority(con, kind="case", citation="Zqdup v. Made, 1 Test 1-5 (2000)", who="H")
+    with pytest.raises(ArepoError, match="already holds"):
+        au.add_authority(con, kind="case", citation=variant, who="H")
+
+
+def test_two_different_citations_stay_two_authorities(lanes_db):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    au.add_authority(con, kind="case", citation="Zqdup v. Made, 1 Test 1-5 (2000)", who="H")
+    au.add_authority(con, kind="case", citation="Zqdup v. Made, 1 Test 1-6 (2000)", who="H")
+    au.add_authority(con, kind="case", citation="Zqdup v. Made, 2 Test 1-5 (2000)", who="H")
+
+
+def test_a_dropped_authority_comes_back_only_if_no_live_row_holds_its_citation(lanes_db):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    first = au.add_authority(con, kind="case", citation="Zqbk v. Made, 1 Test 1 (2000)", who="H")["authority_id"]
+    au.update_authority(con, first, who="H", why="drop", status="dropped", ticked=True)
+    second = au.add_authority(con, kind="case", citation="zqbk v. made, 1 test 1 (2000)", who="H")["authority_id"]
+    with pytest.raises(ArepoError, match=second):
+        au.update_authority(con, first, who="H", why="back", status="not checked")
+    au.update_authority(con, second, who="H", why="drop", status="dropped", ticked=True)
+    au.update_authority(con, first, who="H", why="back", status="not checked")
+    assert run_check(con, files=False)[1] == 0
+
+
+@pytest.mark.parametrize("who", ["\uff21\uff4e\uff44\uff59", "An\u200bdy", "And\u2060y", "\ufeffAndy", "Hermes for \uff21ndy", "A\u00adndy"])
+def test_a_name_that_only_looks_like_the_owners_is_the_owners(lanes_db, who):
+    from arepo.tables import authorities as au
+    con = open_case(lanes_db)
+    aid = au.add_authority(con, kind="case", citation="Zqwho v. Made, 1 Test 1 (2000)", who="H")["authority_id"]
+    with pytest.raises(ArepoError):
+        au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who=who)
+    assert con.execute("SELECT checked_by FROM authorities WHERE authority_id = ?", (aid,)).fetchone()[0] is None
+    au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who="Hermes (not Anders)")

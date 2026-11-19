@@ -63,7 +63,16 @@ K_QUOTE = "quote not found in the banked text of its copy (machine-read text can
 # ------------------------------------------------------------------------------------------------------------ small words
 def _fold(citation: str) -> str:
     """A citation with case and spacing folded, for 'one row per authority'."""
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", citation or "")).casefold()
+    return re.sub(r"\s+", "", _plain(citation)).casefold()
+
+
+def _plain(s: str) -> str:
+    """Words as they READ: compatibility forms folded (full-width letters), invisible characters (zero-width, joiners, marks that
+    format or combine, soft hyphen, byte-order mark, direction marks) taken out, and every kind of dash or minus made one hyphen."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join("-" if unicodedata.category(c) == "Pd" or c in "\u2212\ufe63\uff0d" else c
+                for c in s if unicodedata.category(c) not in ("Cf", "Mn", "Me"))
+    return unicodedata.normalize("NFKC", s)
 
 
 def _text(s: str) -> str:
@@ -84,8 +93,8 @@ def _val(v):
 def _is_owner(con, who: str) -> bool:
     """Is this name the owner's: his own name, or any name that carries it ('Andy S', 'Hermes for Andy')."""
     from ..hidden import owner
-    o = " ".join(owner(con).casefold().split())
-    w = " ".join((who or "").casefold().split())
+    o = " ".join(_plain(owner(con)).casefold().split())
+    w = " ".join(_plain(who).casefold().split())
     return bool(o) and (w == o or re.search(r"(?<!\w)" + re.escape(o) + r"(?!\w)", w) is not None)
 
 
@@ -274,6 +283,7 @@ def update_authority(con: sqlite3.Connection, authority_id: str, *, who: str, wh
             if status not in ("needs re-check", "not checked"):
                 raise ArepoError(f"{authority_id} is dropped. Bring it back first (status 'needs re-check'); nothing else can change while it is "
                                  "dropped. Nothing was changed.")
+            _duplicate(con, cit or a["citation"], authority_id)      # one live row per authority: not back on top of a duplicate added since
             changes["status"] = "needs re-check" if a["checked_by"] else "not checked"
         elif status == "not checked" and old != "not checked":
             if a["checked_by"]:
