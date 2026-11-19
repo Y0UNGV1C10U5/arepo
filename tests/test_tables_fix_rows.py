@@ -302,3 +302,29 @@ def test_no_table_count_line_in_the_check_shows_a_code_style_key(lanes_db):
     assert len(lines) == 4 and [ln.split(":")[0].split()[-1] for ln in lines].count("costs") == 1, lines
     assert not re.search(r"\b[a-z]+_[a-z_]+\b", "\n".join(lines)), lines
     assert not re.search(r"\b(claimed_open|served_no_clock|clocks_waiting_for_tick|awaiting_response|not_checked)\b", text)
+
+
+# ---- every reader of a clock's label gives the discovery title while the row is in view, and not while it is out
+def test_the_brief_and_progress_and_the_other_readers_show_the_title_only_while_the_row_is_in_view(lanes_db):
+    from arepo import fronts as fr, joins, lanes, progress, record
+    con = open_case(lanes_db)
+    ids = seed(con)
+    r = serve(con, ids["discovery"])
+    tick(con, r["proposal_id"])
+    k = con.execute("SELECT clock_id FROM clocks WHERE from_proposal = ?", (r["proposal_id"],)).fetchone()[0]
+    f = fr.add_front(con, title="Zq front", position="p", who="Hermes")
+    lanes.link(con, f, [k], "Hermes")
+    con.commit()
+
+    def seen():
+        return {"brief": json.dumps(joins.brief(con), default=str), "progress": json.dumps(progress.progress(con, who="Andy", mark=False), default=str),
+                "rendered": progress.render_progress(progress.progress(con, who="Andy", mark=False)), "clocks": json.dumps(record.clocks(con), default=str)}
+    for name, text in seen().items():
+        assert "zqdisc" in text.lower(), name
+    out(con, ids["discovery"])
+    for name, text in seen().items():
+        assert "zqdisc" not in text.lower(), name
+    hidden.bring_back(con, ids["discovery"], who="Andy", why="back")
+    con.commit()
+    for name, text in seen().items():
+        assert "zqdisc" in text.lower(), name

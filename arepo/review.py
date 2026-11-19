@@ -15,6 +15,7 @@ from collections import Counter
 
 from .db import ArepoError
 from .hidden import is_hidden, not_hidden, refuse_if_hidden
+from .clocks import shown_label
 from .notes import LIVE, NEEDS_NEXT_MOVE
 
 STALLED_DAYS = 21
@@ -90,14 +91,15 @@ def _since_items(con, since: str) -> list:
         for r in con.execute(sql, (since,)):
             anchors = {r["id"]} | {t[0] for t in con.execute("SELECT target_id FROM row_sources WHERE row_id = ?", (r["id"],))}
             anchors |= {t[0] for t in con.execute("SELECT p.doc_id FROM pages p JOIN row_sources s ON s.target_id = p.stamp WHERE s.row_id = ?", (r["id"],))}
-            out.append({"id": r["id"], "what": what, "at": r["added_at"], "title": r["title"], "text": f"{r['title']} {r['text']}", "anchors": anchors})
+            title = shown_label(con, r["title"]) if what == "clock" else r["title"]
+            out.append({"id": r["id"], "what": what, "at": r["added_at"], "title": title, "text": f"{title} {r['text']}", "anchors": anchors})
     # A ticked change to a clock, letter or contradiction is news too: a hearing vacated, a date moved, a divergence resolved.
     import json as _json
     for v in con.execute("SELECT row_id, version, fields_json, why, sources_json, made_at FROM row_versions WHERE version > 1 AND made_at > ?",
                          (since,)):
         f = _json.loads(v["fields_json"])
         what = {"K": "clock", "C": "letter", "D": "contradiction"}.get(v["row_id"][:1], "row")
-        title = f.get("label") or f.get("title") or f.get("parties") or v["row_id"]
+        title = shown_label(con, f.get("label")) if f.get("label") else (f.get("title") or f.get("parties") or v["row_id"])
         src = set(_json.loads(v["sources_json"] or "[]"))
         anchors = {v["row_id"]} | src
         anchors |= {t[0] for t in con.execute(f"SELECT doc_id FROM pages WHERE stamp IN ({','.join('?' * len(src)) or 'NULL'})", tuple(src))}

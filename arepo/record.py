@@ -255,7 +255,8 @@ def timeline(con: sqlite3.Connection, date_from=None, date_to=None, category=Non
 
 
 def clocks(con: sqlite3.Connection) -> list:
-    return [_row(r) for r in con.execute(f"SELECT * FROM clocks WHERE {not_hidden('clock_id')} ORDER BY CAST(substr(clock_id, 2) AS INTEGER)")]
+    from .clocks import shown_label
+    return [{**_row(r), "label": shown_label(con, r["label"])} for r in con.execute(f"SELECT * FROM clocks WHERE {not_hidden('clock_id')} ORDER BY CAST(substr(clock_id, 2) AS INTEGER)")]
 
 
 def contradictions(con: sqlite3.Connection, status=None) -> list:

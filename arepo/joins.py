@@ -12,6 +12,7 @@ import sqlite3
 from . import lanes, sight
 from .db import ArepoError, audit, begin_write, next_id, now
 from .hidden import not_hidden
+from .clocks import shown_label
 
 RULING_STATUSES = ("in force", "superseded", "waiting on Andy")
 DECISION_STATUSES = ("open", "answered", "dropped")
@@ -473,7 +474,7 @@ def brief(con: sqlite3.Connection, as_of=None) -> dict:
             c = con.execute(f"SELECT * FROM clocks WHERE clock_id = ? AND {LIVE}", (cid,)).fetchone()
             if not c:
                 continue
-            item = {"clock_id": cid, "label": c["label"], "kind": c["kind"] or "date", "whose_move": c["owner"] or "not written"}
+            item = {"clock_id": cid, "label": shown_label(con, c["label"]), "kind": c["kind"] or "date", "whose_move": c["owner"] or "not written"}
             if c["kind"] == "window" and c["starts_on"]:
                 item["when"] = f"from {c['starts_on']} to {c['ends_on']}"
             elif c["due_date"]:
