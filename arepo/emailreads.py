@@ -44,19 +44,21 @@ def _rows(con: sqlite3.Connection) -> list:
 
 
 def _latest(rows) -> dict:
-    """{document id: line} using, per document, the highest seq (whatever order the rows came in)."""
-    best = {}
+    """{document id: line} using, per document, the highest seq (whatever order the rows came in). A line that is not a JSON
+    object (damaged) is passed over for the next one down."""
+    per = {}
     for seq, doc, text in rows:
-        if doc not in best or seq > best[doc][0]:
-            best[doc] = (seq, text)
+        per.setdefault(doc, []).append((seq, text))
     out = {}
-    for doc, (_, text) in best.items():
-        try:
-            line = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(line, dict) and "taken out" not in line:
-            out[doc] = line
+    for doc, got in per.items():
+        for _, text in sorted(got, reverse=True):
+            try:
+                line = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(line, dict) and "taken out" not in line:
+                out[doc] = line
+                break
     return out
 
 
