@@ -169,12 +169,13 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "add_arrival", "mark_candidates", "compare_marks", "session_start", "fronts_now", "open_by_number", "open_many", "brief",
                      "list_rulings", "add_ruling", "update_ruling", "list_decisions", "add_decision", "update_decision",
                      "add_dependency", "end_dependency", "list_dependencies", "record_channel_read",
-                     "waiting_on_you", "report_to_file", "propose_changes", "add_rulings", "add_dependencies", "file_away", "inbox_left"}
+                     "waiting_on_you", "report_to_file", "propose_changes", "add_rulings", "add_dependencies", "file_away", "inbox_left",
+                     "list_docket", "open_docket_entry", "add_docket_entry", "add_docket_entries", "update_docket_entry"}
     # It can propose facts, clocks, letters and contradictions (and changes to them), keep the workbench and its lanes, and take in new documents
     # page by page (looks and machine-read text, never facts). Nothing it offers ticks, settles, deletes or edits the record.
     assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {
         "propose_fact", "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "add_note", "update_note",
         "merge_notes", "add_front", "update_front", "hang_on_front", "add_evidence", "update_evidence", "add_draft", "update_draft", "add_document",
         "add_arrival", "add_ruling", "update_ruling", "add_decision", "update_decision", "add_dependency",
-        "propose_changes", "add_rulings", "add_dependencies"}
+        "propose_changes", "add_rulings", "add_dependencies", "add_docket_entry", "add_docket_entries", "update_docket_entry"}
     assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick", "remove")) for n in names)
