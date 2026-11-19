@@ -75,6 +75,9 @@ def planted(lanes_db, monkeypatch):
     aid = au.add_authority(con, kind="case", citation="Zqauth v. Pier Co, 1 Test 1 (2000)", who="Hermes", says="The zqauth case on piers.")["authority_id"]
     au.use_authority(con, aid, ids["draft"], "motion, zqauth argument II", who="Hermes")
     plant("authority", aid, "zqauth")
+    from arepo.tables import discovery as dv
+    plant("discovery item", dv.add_discovery(con, role="request", kind="interrogatories", direction="ours to them", title="Zqdisc set one",
+                                             body="The zqdisc questions about the harbour.", who="Hermes", links=["FR1"])["discovery_id"], "zqdisc")
     plant("open item", record.raise_item(con, "Chase the zqitem berth fee.", who="Hermes"), "zqitem")
     plant("suggestion", record.propose_fact(con, date_text="2025-02-01", title="Zqsugg berth was empty", body="The zqsugg berth stood empty.", sources=["C1"], proposed_by="Hermes")["proposal_id"], "zqsugg")
     fp = record.propose_fact(con, date_text="2025-02-02", title="Zqfact berth fee paid", body="The zqfact fee was paid.", sources=["C1"], proposed_by="Hermes")["proposal_id"]
@@ -118,6 +121,8 @@ WRITES = {"propose_fact", "propose_clock", "propose_letter", "propose_contradict
           "add_cost", "add_costs", "update_cost"}
 READS |= {"list_authorities", "open_authority"}                      # part PC: the authorities tools (a read each; the rest write)
 WRITES |= {"add_authority", "update_authority", "check_authority", "use_authority"}
+READS |= {"list_discovery", "open_discovery"}                      # part PB: the discovery tools
+WRITES |= {"add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock"}
 
 
 def _paged(server, tool, **args):
@@ -144,7 +149,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
 
     for tool in ("case_info", "check", "timeline", "brief", "open_register", "fronts_now", "list_fronts", "intake_tray", "inbox_left",
                  "clocks", "contradictions", "correspondence", "list_dependencies", "list_notes", "list_evidence_wanted", "list_drafts",
-                 "waiting_on_you", "list_rulings", "list_decisions", "list_docket", "list_authorities"):
+                 "waiting_on_you", "list_rulings", "list_decisions", "list_docket", "list_authorities", "list_discovery"):
         for a in _paged(server, tool):
             add(tool, a)
     for status in ("pending", "accepted", "rejected"):
@@ -168,7 +173,8 @@ def _sweep(db, ids, words, who="Andy") -> list:
         for tool, key in (("open_by_number", "item_id"), ("open_note", "note_id"), ("open_front", "front_id"), ("open_evidence", "item_id"),
                           ("open_draft", "draft_id"), ("open_statement", "statement_id"), ("open_fact", "fact_id"), ("open_page", "page"),
                           ("open_bank", "bank_id"), ("intake_status", "doc_id"), ("open_docket_entry", "docket_id"),
-                          ("open_authority", "authority_id")):
+                          ("open_authority", "authority_id"),
+                          ("open_discovery", "discovery_id")):
             add(f"{tool} {i}", _call(server, tool, **{key: i}))
         add(f"open_by_number history {i}", _call(server, "open_by_number", item_id=i, history=True))
     add("open_many", _call(server, "open_many", item_ids=list(ids)[:20]))
@@ -179,7 +185,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
 
 def _cli_sweep(db, capsys, words, ids) -> list:
     said = []
-    for argv in [["items", "--status", "all"], ["check"], ["notes"], ["review"], ["fronts"], ["evidence"], ["drafts"], ["docket"], ["authorities"], ["tray"], ["register"],
+    for argv in [["items", "--status", "all"], ["check"], ["notes"], ["review"], ["fronts"], ["evidence"], ["drafts"], ["docket"], ["authorities"], ["discovery", "--status", "all"], ["tray"], ["register"],
                  ["clocks"], ["proposals", "--status", "pending"], ["proposals", "--status", "accepted"], ["waiting"], ["inbox-left"]] \
             + [["search", w] for w in words] + [["open", i] for i in ids]:
         capsys.readouterr()

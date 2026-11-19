@@ -103,8 +103,9 @@ def insert(con: sqlite3.Connection, lane: Lane, row_id: str, values: dict, *, wh
     return row_id
 
 
-def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, who: str, why: str):
+def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, who: str, why: str, detail: dict = None):
     """Add a version with the changes (only the keys given; None means 'leave as it is', CLEAR means 'empty it').
+    detail: more words for the log line (the discovery table names the proposal it made in the same step).
     Returns the new version number, or None when nothing would change."""
     from .hidden import refuse_if_hidden
     refuse_if_hidden(con, row_id)
@@ -124,7 +125,8 @@ def update(con: sqlite3.Connection, lane: Lane, row_id: str, changes: dict, *, w
     con.execute(f"UPDATE {lane.table} SET {sets}, version = ?, changed_at = ?, changed_by = ?, why = ? WHERE {lane.id_col} = ?",
                 [new[f] for f in lane.fields] + [version, now(), who, why, row_id])
     row = get(con, lane, row_id)
-    audit(con, who, f"{lane.name}-edit", row_id, {"version": version, "why": why, "sha256": version_sha(lane, row), "stamp": row_stamp(row)})
+    audit(con, who, f"{lane.name}-edit", row_id, {"version": version, "why": why, "sha256": version_sha(lane, row), "stamp": row_stamp(row),
+                                                  **(detail or {})})
     return version
 
 

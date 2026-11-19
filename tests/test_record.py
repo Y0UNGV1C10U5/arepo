@@ -163,6 +163,7 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "list_fronts", "open_front", "add_front", "update_front", "hang_on_front",
                      "list_evidence_wanted", "open_evidence", "add_evidence", "update_evidence",
                      "list_drafts", "open_draft", "add_draft", "update_draft",
+                     "list_discovery", "open_discovery", "add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock",
                      "intake_tray", "add_document", "intake_start", "render_page", "record_look", "read_mark", "resolve_mark",
                      "extract_page", "page_done", "intake_status", "intake_done",
                      "propose_clock", "propose_letter", "propose_contradiction", "propose_change", "progress", "open_register",
@@ -180,5 +181,6 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
         "merge_notes", "add_front", "update_front", "hang_on_front", "add_evidence", "update_evidence", "add_draft", "update_draft", "add_document",
         "add_arrival", "add_ruling", "update_ruling", "add_decision", "update_decision", "add_dependency",
         "propose_changes", "add_rulings", "add_dependencies", "add_docket_entry", "add_docket_entries", "update_docket_entry",
-        "add_cost", "add_costs", "update_cost", "add_authority", "update_authority"}
+        "add_cost", "add_costs", "update_cost", "add_authority", "update_authority",
+        "add_discovery", "update_discovery", "propose_discovery_clock"}
     assert not any(n.startswith(("delete", "edit", "write", "accept", "reject", "settle", "tick", "remove")) for n in names)
