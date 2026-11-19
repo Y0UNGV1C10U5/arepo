@@ -301,8 +301,9 @@ def test_erasing_the_front_a_use_names_removes_the_use_and_its_words_too(con):
 
 
 def test_erasing_a_document_that_is_a_checked_authoritys_copy_clears_the_copy_and_needs_re_check(con):
-    aid = checked(con)                                                      # copy: DOC0001 page SMP000001
-    erase_now(con, ["DOC0001"])
+    aid = mk(con, copy_doc="DOC0003", copy_stamp="SMP000004")                # a document nothing else in the record rests on
+    au.check_authority(con, aid, says=SAYS, how_checked="read the copy at SMP000004", who="Hermes")
+    erase_now(con, ["DOC0003"])
     a = row(con, aid)
     assert (a["copy_doc"], a["copy_stamp"], a["status"]) == (None, None, "needs re-check")
     assert a["checked_by"] == "Hermes" and a["changed_by"] == "Andy"          # the check itself is still the AI's, the clearing is his

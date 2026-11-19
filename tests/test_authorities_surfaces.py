@@ -154,7 +154,8 @@ def test_the_cli_edit_drops_and_the_edit_cannot_set_checked(con, capsys):
     assert cli(con, "authority-edit", aid, "--why", "Andy dropped it", "--status", "dropped", "--who", "Andy") == 0
     assert row(con, aid)["status"] == "dropped"
     capsys.readouterr()
-    assert cli(con, "authority-edit", aid, "--why", "x", "--status", "checked", "--who", "Andy") != 0 or row(con, aid)["status"] == "dropped"
+    with pytest.raises(SystemExit):
+        cli(con, "authority-edit", aid, "--why", "x", "--status", "checked", "--who", "Andy")
     assert row(con, aid)["status"] == "dropped"
 
 
@@ -191,23 +192,23 @@ def test_what_moved_since_last_time_names_the_authorities_that_changed(con):
     wb = au.workbench(con, {"authorities": moved["authorities"]}, lambda items: {"count": len(items), "items": items},
                       lambda t, c, cols, ids: [dict(r) for i in ids for r in con.execute(f"SELECT {c}, {cols} FROM {t} WHERE {c} = ?", (i,))])
     assert wb["authorities_changed"]["count"] == 1 and wb["authorities_changed"]["items"][0]["authority_id"] == aid
-    assert au.workbench(con, {}, lambda i: i, lambda *a: []) == {}
+    assert set(au.workbench(con, {}, lambda i: i, lambda *a: [])) == {"authorities_unchecked_in_use"}      # nothing moved: only the standing warning
 
 
 def test_the_progress_part_lists_authorities_that_moved(con):
     from arepo.progress import progress
     aid = mk(con)
-    p = progress(con, mark=False)
+    p = progress(con, who="Hermes", mark=False)
     assert aid in json.dumps(p["workbench"].get("authorities_changed"))
 
 
 def test_the_check_reports_what_there_is_to_know_about_authorities_in_things_to_know(con):
-    text = run_check(con, files=False)[0]
-    assert "authorities" not in text.split("Things to know")[1].lower() or "0" in text
-    mk(con)
-    text = run_check(con, files=False)[0]
-    assert "authorities: 1 not checked" in text
-    assert au.counts(con)["not checked"] == 1
+    assert "authorities:" not in run_check(con, files=False)[0]
+    aid, did = mk(con), mkdraft(con, "filed")
+    assert au.counts(con) == {}
+    au.use_authority(con, aid, did, "x", who="Hermes")
+    text, blocking, _ = run_check(con, files=False)
+    assert blocking == 0 and "authorities: 1 used in a filed or served draft but NOT CHECKED" in text
 
 
 def test_module_never_writes_a_clock_or_a_record_table():
