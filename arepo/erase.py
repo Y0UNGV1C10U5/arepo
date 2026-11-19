@@ -415,6 +415,7 @@ def preview(con: sqlite3.Connection, ids, _ignore=()) -> dict:
         items.append({"id": s["id"], "kind": s["kind"], "rows": {t: len(r) for t, r in rows.items()},
                       "searchable_rows": sum(con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (x,)).fetchone()[0] for x in s["search_ids"]),
                       "rests_on_it": hidden._rests_on(con, s["kind"], s["id"], idset), "files": s["files"], "originals": s["originals"],
+                      **({"named_it_once": hidden.named_once(con, s["kind"], s["id"])} if hidden.named_once(con, s["kind"], s["id"]) else {}),
                       "log_lines": sum(con.execute("SELECT count(*) FROM audit WHERE object_id = ? AND action NOT IN ('take-out', 'bring-back')", (x,)).fetchone()[0] for x in s["ids"]),
                       "first_log_line_at": first})
     first_at = min([i["first_log_line_at"] for i in items if i["first_log_line_at"]] or [""])

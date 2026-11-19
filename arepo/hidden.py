@@ -191,10 +191,8 @@ def why_repeats_it(con: sqlite3.Connection, kind: str, item_id: str, why: str) -
 
 
 # ------------------------------------------------------------------------------------------------------------ the preview
-def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> list:
-    """Other things that point at this one (ids and kinds only, never their words), split into the record and the workbench.
-    Taking it out of view leaves them all as they are; the preview says what they are so Andy can see what would lose its
-    source in view."""
+def _own_ids(con: sqlite3.Connection, kind: str, item_id: str) -> set:
+    """The ids that are this thing: itself and, for a document, its pages' stamps and ids and its banked words."""
     own = {item_id}
     if kind == "document":
         for sql in ("SELECT stamp FROM pages WHERE doc_id = ?", "SELECT page_id FROM pages WHERE doc_id = ?",
@@ -204,6 +202,36 @@ def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> lis
                     "SELECT b.bank_id FROM bank b WHERE b.parent_id IN (SELECT bank_id FROM pages WHERE doc_id = ? AND bank_id IS NOT NULL "
                     "UNION SELECT bank_file FROM intakes WHERE doc_id = ? AND bank_file IS NOT NULL)"):
             own |= {r[0] for r in con.execute(sql, (item_id,) * sql.count("?"))}
+    return own
+
+
+NAMED_ONCE = "named it once, in an older version; it rests on other paper now"
+VERSIONS = {"docket": "docket_versions", "discovery": "discovery_versions", "authorities": "authority_versions", "costs": "cost_versions"}
+
+
+def named_once(con: sqlite3.Connection, kind: str, item_id: str) -> list:
+    """Rows of the four tables that named this document (or a page of it) only in an OLDER version, and rest on other paper now
+    (Claude's P4). Ids and kinds only. Their old versions keep the id (erase.HISTORY); the rows stay as they are."""
+    if kind != "document":
+        return []
+    own = _own_ids(con, kind, item_id)
+    marks = ",".join("?" * len(own))
+    args = tuple(sorted(own))
+    now_resting = {o["id"] for o in _rests_on(con, kind, item_id, set()) if o["side"] in ("table", "workbench")}
+    out = {}
+    for table, idc, cols, _ in PAPER_COLUMNS + CLEARED_COLUMNS[:1]:
+        where = " OR ".join(f"{c} IN ({marks})" for c in cols)
+        for (other,) in con.execute(f"SELECT DISTINCT {idc} FROM {VERSIONS[table]} WHERE {where}", args * len(cols)):
+            if other not in now_resting and other not in own:
+                out[other] = {"id": other, "kind": kind_of(con, other) or "something", "how": NAMED_ONCE}
+    return [out[k] for k in sorted(out)]
+
+
+def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> list:
+    """Other things that point at this one (ids and kinds only, never their words), split into the record and the workbench.
+    Taking it out of view leaves them all as they are; the preview says what they are so Andy can see what would lose its
+    source in view."""
+    own = _own_ids(con, kind, item_id)
     out = []
     marks = ",".join("?" * len(own))
     args = tuple(sorted(own))
@@ -231,6 +259,14 @@ def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> lis
     for (other,) in con.execute(f"SELECT discovery_id FROM discovery WHERE clock_proposal IN ({marks})", args):
         if other not in ids and other not in own:
             out.append({"id": other, "kind": "discovery item", "side": "table", "how": "a discovery item rests on this clock proposal"})
+    if kind == "discovery item":                 # DESIGN 3.2: a request with a ticked clock: the clock is record and is not touched
+        row = con.execute("SELECT clock_proposal FROM discovery WHERE discovery_id = ?", (item_id,)).fetchone()
+        if row and row[0]:
+            for (k, st) in con.execute("SELECT clock_id, status FROM clocks WHERE from_proposal = ?", (row[0],)).fetchall():
+                n = con.execute("SELECT count(*) FROM discovery WHERE in_reply_to = ?", (item_id,)).fetchone()[0]
+                out.append({"id": k, "kind": "clock", "side": "warning",
+                            "how": "a clock was ticked from this request and stays as it is (a clock is record)"
+                                   + (f"; {n} response{'s' if n != 1 else ''} answer{'s' if n == 1 else ''} this request" if n else "")})
     for r in con.execute("SELECT proposal_id, payload_json FROM proposals WHERE status = 'pending'"):
         if r[0] not in ids and any(f'"{o}"' in r[1] for o in own):
             out.append({"id": r[0], "kind": "suggestion", "side": "workbench", "how": "a suggestion cites it"})
@@ -295,9 +331,11 @@ def cascade(con: sqlite3.Connection, ids) -> dict:
 
 def _item(con, i: str, kind: str, idset: set) -> dict:
     rows = _rows(con, kind, i)
+    once = named_once(con, kind, i)
     return {"id": i, "kind": kind, "rows": {t: len(r) for t, r in rows.items()},
             "searchable_rows": con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (i,)).fetchone()[0],
-            "rests_on_it": _rests_on(con, kind, i, idset), "files": _files(con, kind, i), "words_sha256": words_sha(con, kind, i)}
+            "rests_on_it": _rests_on(con, kind, i, idset), "files": _files(con, kind, i), "words_sha256": words_sha(con, kind, i),
+            **({"named_it_once": once} if once else {})}
 
 
 def preview(con: sqlite3.Connection, ids) -> dict:
