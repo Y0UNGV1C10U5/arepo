@@ -13,7 +13,7 @@ def test_the_rules_say_things_can_come_out_and_never_by_the_ai():
     for words in ("take-out-preview", "out of view", "bring-back", "never tell the person that something can't come out"):
         assert words in last[0], words
     numbers = [int(l.split(".")[0]) for l in rules.split("\n") if l[:1].isdigit() and ". " in l[:4]]
-    assert sorted(numbers) == list(range(1, 36)), numbers              # every rule once, nothing renumbered (19 to 23 sit under Intake)
+    assert sorted(numbers) == list(range(1, 40)), numbers              # every rule once, nothing renumbered (19 to 23 sit under Intake; 36 to 39 are the four tables)
 
 
 def test_the_plug_still_has_no_tool_that_takes_out_or_brings_back():
