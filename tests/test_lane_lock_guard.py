@@ -43,6 +43,12 @@ OWNER_WORKBENCH_TOOLS = ["add_note", "update_note", "merge_notes", "add_front", 
                          "add_dependency", "add_dependencies", "end_dependency", "add_draft", "update_draft"]
 
 
+# The read names of each table, which the guard's read classes must hold (DESIGN.md 2.3).
+TABLE_READ_TOOLS = {"docket": {"list_docket", "open_docket_entry"}, "discovery": {"list_discovery", "open_discovery"},
+                    "authorities": {"list_authorities", "open_authority"}, "costs": {"list_costs", "open_cost"}}
+TABLE_READ_VERBS = {"docket": {"docket"}, "discovery": {"discovery"}, "authorities": {"authorities"}, "costs": {"costs"}}
+
+
 def action(answer):
     return answer["action"] if answer else "go"
 
@@ -121,13 +127,21 @@ def _cli_verbs():
     return m.group(1).split(",")
 
 
+def table_tools():
+    return set().union(*core.PLUG_TABLES.values())
+
+
+def table_verbs():
+    return set().union(*core.CLI_TABLES.values())
+
+
 def unclassed_tools(source):
-    known = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS
+    known = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS | table_tools()
     return [t for t in _plug_tools(source) if t not in known]
 
 
 def unclassed_verbs(verbs):
-    known = core.CLI_RECORD | core.CLI_WORKBENCH | core.CLI_READS
+    known = core.CLI_RECORD | core.CLI_WORKBENCH | core.CLI_READS | table_verbs()
     return [v for v in verbs if v not in known]
 
 
@@ -152,14 +166,38 @@ def test_every_arepo_verb_is_in_a_class():
 
 def test_each_thing_is_in_exactly_one_class_and_nothing_stale():
     tools = set(_plug_tools((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8")))
-    classes = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS]
+    classes = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS, table_tools()]
     assert sum(len(c) for c in classes) == len(set().union(*classes))        # no tool in two classes
-    assert set().union(*classes) == tools                                    # and none named that isn't there
+    assert sum(len(v) for v in core.PLUG_TABLES.values()) == len(table_tools())   # nor in two tables
+    # Nothing is stale: every tool the plug has is classed, and every classed name is a tool of the plug, except the names of a table
+    # whose module is still a stub (DESIGN.md 2.3 fixes them ahead of the module). A table is all there or not there at all.
+    stale = set().union(*classes) - tools
+    assert set().union(*classes) >= tools
+    for table in core.PLUG_TABLES:
+        names = set(core.PLUG_TABLES[table]) | TABLE_READ_TOOLS[table]
+        assert names <= tools or not (names & tools), (table, sorted(names - tools))      # all there, or none (a stub)
+        if not names & tools:
+            stale -= names
+    assert stale == set(), stale
     verbs = set(_cli_verbs())
-    vclasses = [core.CLI_RECORD, core.CLI_WORKBENCH, core.CLI_READS]
+    vclasses = [core.CLI_RECORD, core.CLI_WORKBENCH, core.CLI_READS, table_verbs()]
     assert sum(len(c) for c in vclasses) == len(set().union(*vclasses))
-    assert set().union(*vclasses) <= verbs
+    assert sum(len(v) for v in core.CLI_TABLES.values()) == len(table_verbs())
+    missing = set().union(*vclasses) - verbs
+    for table in core.CLI_TABLES:
+        names = set(core.CLI_TABLES[table]) | TABLE_READ_VERBS[table]
+        assert not (names & verbs) or names <= verbs, (table, sorted(names - verbs))     # all there, or none (a stub)
+        if not names & verbs:
+            missing -= names
+    assert missing == set(), missing
     assert core.AREPO_READS <= core.CLI_READS                                # what the guard already calls a read stays one
+
+
+def test_a_new_table_tool_or_verb_in_no_class_is_caught():
+    fake = (ROOT / "arepo" / "plug.py").read_text(encoding="utf-8") + (
+        "\n\n    @tool(description='made up')\n    def add_docket_widget() -> dict:\n        return {}\n")
+    assert unclassed_tools(fake) == ["add_docket_widget"]
+    assert unclassed_verbs(["docket-add", "docket-widget"]) == ["docket-widget"]
 
 
 def test_the_owners_own_words_are_classed_as_he_said():
