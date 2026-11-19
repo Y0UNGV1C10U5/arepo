@@ -19,7 +19,7 @@ import sqlite3
 import time
 
 from . import emailheaders, erase
-from .db import ArepoError, audit, begin_write, placeholder_of
+from .db import audit, begin_write, placeholder_of
 from .drafts import case_folder
 from .hidden import hidden_ids
 from .machine_intake import _mail_file
@@ -40,10 +40,10 @@ REASONS = ("copy", "not_email_page", "document_gone", "out_of_view", "in_tray", 
 KIND_WORDS = ("no_headers", "header_unreadable")        # what the reader says when it refuses (never a header's words)
 CUT_FLAGS = ("hops_cut", "thread_cut", "shrunk")
 
-# What the preview's time estimate is made of (measured on made-up emails; see the report). Seconds.
-PER_FILE_SECONDS = 0.0004
+# What the preview's time estimate is made of (measured on 1,000 made-up emails: runs/009-timing-1000.txt). Seconds.
+PER_FILE_SECONDS = 0.0003
 BYTES_PER_SECOND = 400e6
-PER_WRITE_SECONDS = 0.0035
+PER_WRITE_SECONDS = 0.005                 # one commit per email: this is the disk's sync time, so it varies most between machines
 
 
 def _phase(name: str, doc_id: str) -> None:
