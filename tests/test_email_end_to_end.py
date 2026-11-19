@@ -223,7 +223,7 @@ def test_end_to_end_the_backfill_on_a_record_whose_emails_came_in_before_the_fea
     w.arrive("hotel", answers="golf")                                                   # today's code: its line is written by its arrival
     w.settle("echo", "foxtrot", "golf", "hotel")
     clean(w)
-    assert emailreads.headers_of(w.con, w.docs["echo"])["reason"] == "headers not recorded yet (run the backfill)"
+    assert emailreads.headers_of(w.con, w.docs["echo"])["reason"] == "delivery details are not recorded for this email"
 
     # the dry run first: counts and ids only
     log_before = w.con.execute("SELECT count(*) FROM audit").fetchone()[0]

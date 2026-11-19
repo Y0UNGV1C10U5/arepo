@@ -141,13 +141,21 @@ def test_D_a_line_written_after_the_blanked_one_is_the_latest_and_is_not_skipped
     assert bf.preview(w.con)["skipped"]["header_removed"] == 0
 
 
-def test_D_the_readers_say_the_details_were_removed_with_an_erase_not_run_the_backfill(mail_world):
+def test_D_the_readers_say_the_same_of_a_line_an_erase_blanked_as_of_an_email_never_read(mail_world):
+    """The reviewer's ruling after part 8: an email whose header line an erase blanked must read EXACTLY like an email whose details
+    were never recorded, so no reader of the record can tell from it that something was erased. (The owner's own backfill output
+    still counts it apart, as `header_removed`.)"""
     w, x, c, d = _blanked_world(mail_world)
     erase_now(w.con, [x])
     w.reopen()
+    plain = w.arrive("golf", no_line=True)                            # an email whose details were simply never recorded
+    w.settle("golf")
     for read in (emailreads.headers_of, emailreads.thread_of):
-        ans = read(w.con, c)
-        assert ans["ok"] is False and "removed with an erase" in ans["reason"] and "run the backfill" not in ans["reason"]
+        ans, same = read(w.con, c), read(w.con, plain)
+        assert ans.pop("doc_id") == c and same.pop("doc_id") == plain
+        assert ans["ok"] is False and ans == same, (ans, same)          # but for the document number, word for word the same
+        assert ans["reason"] == "delivery details are not recorded for this email"
+        assert "erase" not in json.dumps(ans).lower() and "removed" not in json.dumps(ans).lower() and "backfill" not in json.dumps(ans).lower()
         assert x not in json.dumps(ans) and "zqret" not in json.dumps(ans)
     # a reply to the ERASED email reads exactly as a reply to one never taken in
     never = w.arrive("delta", answers="echo")                         # echo was never taken in
@@ -159,7 +167,7 @@ def test_D_the_readers_say_the_details_were_removed_with_an_erase_not_run_the_ba
     # the document that was ITSELF erased answers as it did (it is not there)
     with pytest.raises(ArepoError) as e:
         emailreads.headers_of(w.con, x)
-    assert "removed with an erase" not in str(e.value)
+    assert "removed" not in str(e.value) or str(e.value) == str(_err(emailreads.thread_of, w.con, x))
     assert str(e.value) == str(_err(emailreads.thread_of, w.con, x))
 
 

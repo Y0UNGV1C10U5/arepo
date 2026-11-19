@@ -116,7 +116,7 @@ def test_a_page_that_is_not_an_email_says_so(w):
     assert ans["ok"] is False and "not an email page" in ans["reason"]
 
 
-def test_an_email_page_made_by_a_real_arrival_with_no_line_says_run_the_backfill(w):
+def test_an_email_page_made_by_a_real_arrival_with_no_line_says_its_details_are_not_recorded(w):
     from unittest import mock
     from arepo import arrivals
     from arepo.arrivals import arrive
@@ -129,7 +129,7 @@ def test_an_email_page_made_by_a_real_arrival_with_no_line_says_run_the_backfill
     w.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (did,))
     w.con.commit()
     ans = headers_of(w.con, did)
-    assert ans["ok"] is False and "backfill" in ans["reason"]
+    assert ans["ok"] is False and ans["reason"] == "delivery details are not recorded for this email"
     # and once its line is there (a backfill's), the same document reads
     w.put(did, ew.line_of(ordinary(1)))
     assert headers_of(w.con, did)["message_id"] == mid(1)

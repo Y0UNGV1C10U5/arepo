@@ -154,8 +154,11 @@ def _gate(con, doc_id) -> str:
     return doc
 
 
-REMOVED = ("its header details were removed with an erase for good, and are not recorded again (running the backfill does not bring "
-           "them back)")
+# One wording for every email page in view that has no header line to read, whatever the cause: never read (it came in before the
+# feature, or its file could not be read), or its line was blanked when an erase for good removed a document that line named. A reader
+# of the record must not be able to tell the second from the first (the owner's ruling on erased emails, 19 November 2026). The
+# owner's own backfill output still counts the second apart, as `header_removed`.
+NOT_RECORDED = "delivery details are not recorded for this email"
 
 
 def _original_of(con, doc):
@@ -180,12 +183,9 @@ def _original_of(con, doc):
 
 
 def _why_no_line(con, doc) -> str:
-    """Why a document in view has no header line: its header details were removed with an erase, it is not an email's page at all,
-    or its email has not been read yet. (A document that was ITSELF erased is not here: the gate says there is no such document.)"""
-    if con.execute("SELECT 1 FROM audit WHERE action = ? AND object_id = ? AND detail_json LIKE '{\"taken out\":%' LIMIT 1",
-                   (ACTION, doc)).fetchone():
-        return REMOVED
-    return "headers not recorded yet (run the backfill)" if _original_of(con, doc) else "not an email page"
+    """Why a document in view has no header line: it is not an email's page at all, or its details are not recorded (NOT_RECORDED:
+    one wording, whatever the cause). (A document that was ITSELF erased is not here: the gate says there is no such document.)"""
+    return NOT_RECORDED if _original_of(con, doc) else "not an email page"
 
 
 ORIGINAL_SAYS = {"matches": "the kept original file still has the fingerprint this line was read from",
