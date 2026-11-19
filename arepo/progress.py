@@ -96,6 +96,8 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
                       + (f" / {c['in_second_zone']}" if c.get("in_second_zone") else "") + f" ({_n(c['days_to_go'], 'day')})")
     if with_you:
         fields.append(f"{with_you} with you")
+    from . import tables
+    fields += tables.footer_fields(con)          # discovery served with no clock; authorities not checked in a filed paper
     def cut(xs, how):
         """Every list says how much of it is shown, and how to get the rest: a list cut short is never read as whole."""
         return {"count": len(xs), "shown": min(len(xs), limit), "items": xs[:limit],
@@ -113,6 +115,7 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
                                              "from": "open contradictions inside the other side's evidence: assets, not defects"},
         "contradictions_in_the_courts_papers": {**cut(courts, "contradictions(status='open') lists them all"),
                                                 "from": "open contradictions inside the court's own papers: points to raise with the court"},
+        "tables": tables.session(con),
         "last_read": channels_last_read(con),
         "next_clock": nxt[0] if nxt else None,
         f"clocks_inside_{clock_days}_days": {"count": len(soon["clocks"]), "items": soon["clocks"], "from": "the clocks, nearest first"},
@@ -316,6 +319,8 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "marks_waiting_for_your_reading": listing(_marks_waiting(con)),
     }
 
+    from . import tables
+    pending.update(tables.pending(con))            # discovery clocks the lane proposed that wait for the person's tick
     notes_new = pick("notes", "note_id", "kind, title", m["notes_new"])
     notes_changed = pick("notes", "note_id", "kind, status, title, why", m["notes_changed"])
     memories_new = sum(1 for n in notes_new if n["kind"] == "memory")
@@ -415,6 +420,14 @@ def render_progress(p: dict) -> str:
     L.append(f"Workbench: {w['new_notes']['count']} new notes, {w['changed_notes']['count']} changed, {w['stalled']['count']} stalled"
              + (f"; {w['evidence_wanted_changed']['count']} evidence items changed" if w["evidence_wanted_changed"]["count"] else "")
              + (f"; {w['drafts_changed']['count']} drafts changed" if w["drafts_changed"]["count"] else "") + ".")
+    for key, one, many, idcol in (("docket_changed", "docket entry", "docket entries", "docket_id"), ("discovery_changed", "discovery item", "discovery items", "discovery_id"),
+                                  ("authorities_changed", "authority", "authorities", "authority_id")):
+        if w.get(key, {}).get("count"):
+            L.append(f"  {_n(w[key]['count'], one, many)} changed: " + ", ".join(x[idcol] for x in w[key]["items"][:8]))
+    if w.get("costs_changed", {}).get("count"):
+        L.append(f"  {_n(w['costs_changed']['count'], 'cost', 'costs')} changed")
+    if pe.get("discovery_clocks_proposed"):
+        L.append(f"  {_n(pe['discovery_clocks_proposed'], 'discovery clock')} proposed, waiting for your tick")
     for x in w["new_notes"]["items"]:
         L.append(f"  new {x['note_id']} [{x['kind']}] {x['title'][:80]}")
     for x in w["stalled"]["items"]:

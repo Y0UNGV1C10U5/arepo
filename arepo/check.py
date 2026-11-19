@@ -77,6 +77,8 @@ def _logged(con: sqlite3.Connection) -> dict:
             out["note_links"].add((t, front))
         elif t in items or re.match(r"^L", t):
             out["lane_links"].add((t, front))
+        elif re.match(r"^(DK|DV|AU|CT)\d+$", t):          # a row of the four tables hangs from the front's side
+            out["lane_links"].add((front, t))
     return out
 
 
@@ -582,8 +584,9 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     table_counts = tables.counts(con)
     if table_counts:
         reported["tables"] = table_counts
-        for name, c in table_counts.items():
-            say(f"  • {name}: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
+    for line in tables.check_lines(con):          # one plain line per table that has rows (counts only, never a cost amount)
+        say(f"  • {line}")
+    reported["table_rows"] = tables.row_counts(con)
 
     no_ref = q("SELECT count(*) FROM facts f WHERE f.status = 'imported' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
     reported["facts_without_any_reference"] = no_ref
@@ -701,6 +704,7 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                f"no-reference facts {no_ref} · outside-OCR pages {len(outside)} · docs with unread pages {gaps} · imported not re-ticked {imported}"
                f" · received not looked at {received} · open items {n_items} · working notes {n_notes}"
                f" · fronts {n_fronts} · evidence still to come {reported['evidence_still_to_come']} · drafts {reported['drafts']}"
+               + tables.summary_bit(con)
                + (f" · files checked {len(held)}" if files else " · files not checked")
                + (f" · taken out: {kept['out_of_view']} out of view, {kept['erased']} erased" if kept["erased"] else ""))
     last = con.execute("SELECT seq, at, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()

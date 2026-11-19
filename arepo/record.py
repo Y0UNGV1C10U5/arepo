@@ -22,6 +22,7 @@ def _row(r):
 
 
 def case_info(con: sqlite3.Connection) -> dict:
+    from . import tables
     c = con.execute("SELECT * FROM cases LIMIT 1").fetchone()
     q = lambda sql: con.execute(sql).fetchone()[0]
     out_of_view = q("SELECT count(*) FROM taken_out_now")
@@ -51,6 +52,7 @@ def case_info(con: sqlite3.Connection) -> dict:
             "fronts_active": q(f"SELECT count(*) FROM fronts WHERE kind = 'front' AND state = 'active' AND {not_hidden('front_id')}"),
             "evidence_wanted_still_to_come": q(f"SELECT count(*) FROM evidence_wanted WHERE kind = 'item' AND state IN ('not held','asked for','not sorted') AND {not_hidden('item_id')}"),
             "drafts_and_filings": q(f"SELECT count(*) FROM drafts WHERE {not_hidden('draft_id')}"),
+            **tables.case_counts(con),
         },
         **({"out_of_view": f"{out_of_view} thing{'s' if out_of_view != 1 else ''} out of view on Andy's word: not counted, listed or searched here"}
            if out_of_view else {}),

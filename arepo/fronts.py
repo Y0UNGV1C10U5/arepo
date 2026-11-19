@@ -24,6 +24,9 @@ STATES = ("active", "paused", "won", "lost", "dropped")
 KINDS = ("front", "top of lane")
 NOT_A_FACT = "A front: strategy on the workbench. Thinking, not a fact and not evidence. Never cite it as a source."
 LOOKS_LIKE = "Fronts look like FR2; 'arepo fronts' lists them."
+# The four tables of format 12: a row is hung on a front from the FRONT's side (the link runs from the front to the row, DESIGN 8 point 12),
+# so a lane that hangs a docket row never writes a link the docket's own check counts as a docket link.
+TABLE_KINDS = ("docket entry", "discovery item", "authority", "cost")
 RESTS_ON = ("fact", "page", "banked entry", "letter", "contradiction", "clock", "document", "statement", "open item")
 
 
@@ -122,7 +125,7 @@ def update_front(con: sqlite3.Connection, front_id: str, *, who: str, why: str, 
 
 
 def _hang(con, front_id: str, ids, who: str, ticked: bool = False) -> dict:
-    """Hang notes, evidence-wanted items, drafts, rulings and decisions owed on a front; anything from the record (a clock, a
+    """Hang notes, evidence-wanted items, drafts, rulings, decisions owed and rows of the docket, discovery, authorities and costs on a front; anything from the record (a clock, a
     letter, a contradiction, a fact, a page) becomes something the front rests on, and the brief shows it on that front.
     A draft has one front, so hanging it on another would take it off the one it's on: that needs Andy's yes (ticked)."""
     from .notes import _add_links, what_is
@@ -146,6 +149,8 @@ def _hang(con, front_id: str, ids, who: str, ticked: bool = False) -> dict:
                     sight.refuse(f"Moving it to {front_id}", t, f"arepo draft-edit {t} --front {front_id} --who \"Andy\" --why {sight.quoted(why)}",
                                  f"takes {t} off {d['front_id']}")
                 lanes.update(con, lanes.DRAFT, t, {"front_id": front_id}, who=who, why=why)
+        elif kind in TABLE_KINDS:
+            new = lanes.link(con, front_id, [t], who)
         elif kind in RESTS_ON:
             if lanes.link(con, front_id, [t], who):
                 rests.append(t)

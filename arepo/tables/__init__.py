@@ -81,3 +81,98 @@ def open_by_id(con, ident: str, history: bool = False):
         if pat.match(ident):
             return mod.open_one(con, ident, history)
     return None
+
+
+# ---------------------------------------------------------------------------------------------------- the shared surfaces (integration)
+# What the checker, session start, progress, the open register and case_info say about the four tables. Counts only: no cost amount is
+# ever shown here (owner decision 2). A row out of view is not counted anywhere.
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def row_counts(con) -> dict:
+    """{docket, discovery, authorities, costs}: how many rows each has in view."""
+    from ..hidden import not_hidden
+    return {name: con.execute(f"SELECT count(*) FROM {table} WHERE " + not_hidden(col)).fetchone()[0]
+            for name, table, col in (("docket", "docket", "docket_id"), ("discovery", "discovery", "discovery_id"),
+                                     ("authorities", "authorities", "authority_id"), ("costs", "costs", "cost_id"))}
+
+
+def summary_bit(con) -> str:
+    """The checker's one-line summary part: ' · docket 3 · discovery 2 · authorities 1 · costs 4' (zero when empty)."""
+    return "".join(f" · {k} {v}" for k, v in row_counts(con).items())
+
+
+def _authority_numbers(con) -> dict:
+    from ..hidden import not_hidden
+    rows = con.execute("SELECT count(*) FROM authorities WHERE " + not_hidden("authority_id")).fetchone()[0]
+    checked = con.execute("SELECT count(*) FROM authorities WHERE status = 'checked' AND " + not_hidden("authority_id")).fetchone()[0]
+    pairs = authorities.unchecked_in_use(con)
+    return {"rows": rows, "checked": checked, "not_checked": con.execute(
+                "SELECT count(*) FROM authorities WHERE status IN ('not checked', 'needs re-check') AND " + not_hidden("authority_id")).fetchone()[0],
+            "unchecked_in_use": len({x["authority_id"] for x in pairs}),
+            "unchecked_in_filed_paper": len({x["authority_id"] for x in pairs if x["draft_status"] in authorities.RELIED_ON})}
+
+
+def session(con) -> dict:
+    """Session start's `tables` part: counts per table, no words and no money."""
+    d = docket.summary(con)
+    dc = discovery.counts(con)
+    a = _authority_numbers(con)
+    c = costs.counts(con)
+    return {"docket": d,
+            "discovery": {"live": dc.get("live", 0), "awaiting_response": dc.get("awaiting_response", 0), "overdue": dc.get("overdue", 0),
+                          "clocks_waiting_for_tick": dc.get("clocks_waiting_for_tick", 0), "served_no_clock": dc.get("served_no_clock", 0)},
+            "authorities": {"rows": a["rows"], "checked": a["checked"], "unchecked_in_use": a["unchecked_in_use"]},
+            "costs": {"rows": c.get("rows", 0), "paid": c.get("paid", 0), "claimed_open": c.get("claimed_open", 0)},
+            "note": "Counts only. A working record, kept and checked: not a fact. Read a table with its own list tool."}
+
+
+def check_lines(con) -> list:
+    """One plain line per table that has rows, for the checker's things to know. Never an amount."""
+    n = row_counts(con)
+    out = []
+    if n["docket"]:
+        c = docket.counts(con)
+        bits = [f"{c[k]} {k}" for k in ("paper not held", "set aside", "hearing set with no clock linked") if c.get(k)]
+        out.append(f"Docket: {_plural(n['docket'], 'entry', 'entries')}" + (", " + ", ".join(bits) if bits else "") + ".")
+    if n["discovery"]:
+        c = discovery.counts(con)
+        bits = [f"{c['live']} in play", f"{c['awaiting_response']} awaiting a response", f"{c['overdue']} overdue",
+                _plural(c["clocks_waiting_for_tick"], "clock", "clocks") + " waiting for your tick"]
+        bits += [f"{c[k]} {label}" for k, label in (("served_no_clock", "served, no clock"), ("clock_proposals_rejected", "clock proposal(s) turned down"),
+                                                     ("responses_without_request", "response(s) with no request")) if c.get(k)]
+        out.append(f"Discovery: {', '.join(bits)}.")
+    if n["authorities"]:
+        a = _authority_numbers(con)
+        bits = [f"{a['checked']} checked", f"{a['not_checked']} not checked"]
+        if a["unchecked_in_filed_paper"]:
+            bits.append(f"{a['unchecked_in_filed_paper']} not checked in a filed or served paper")
+        out.append(f"Authorities: {a['rows']} listed, {', '.join(bits)}.")
+    if n["costs"]:
+        c = costs.counts(con)
+        out.append(f"Costs: {_plural(n['costs'], 'row', 'rows')} ({c.get('paid', 0)} paid by us, {c.get('claimed_open', 0)} claimed and still open).")
+    return out
+
+
+def footer_fields(con) -> list:
+    """Parts of the open register's footer: discovery served with no clock, authorities not checked in a filed paper. Empty when none."""
+    out = []
+    n = discovery.counts(con).get("served_no_clock", 0) if row_counts(con)["discovery"] else 0
+    if n:
+        out.append(f"{n} served, no clock")
+    a = _authority_numbers(con)["unchecked_in_filed_paper"]
+    if a:
+        out.append(f"{_plural(a, 'authority', 'authorities')} not checked in a filed paper")
+    return out
+
+
+def pending(con) -> dict:
+    """Progress's pending part: clocks the discovery lane has proposed that wait for Andy's tick."""
+    return {"discovery_clocks_proposed": discovery.counts(con).get("clocks_waiting_for_tick", 0)}
+
+
+def case_counts(con) -> dict:
+    """case_info's counts for the four tables."""
+    n = row_counts(con)
+    return {"docket_entries": n["docket"], "discovery_items": n["discovery"], "authorities": n["authorities"], "costs": n["costs"]}
