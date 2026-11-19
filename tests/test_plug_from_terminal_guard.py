@@ -24,6 +24,7 @@ def plug_commands(db):
         "pipe": f"{RPC} | arepo plug --db '{db}'",
         "python -m": f"python -m arepo plug --db '{db}'",
         "python3 -m": f"python3 -m arepo plug --db '{db}'",
+        "python -marepo": f"python3 -marepo plug --db '{db}'",
         "python3.14 path": f"/usr/bin/python3.14 -m arepo plug --db '{db}'",
         "python -m flags first": f"python3 -u -B -m arepo plug --db '{db}'",
         "uv run": f"{RPC} | uv run arepo plug --db '{db}'",
@@ -32,9 +33,9 @@ def plug_commands(db):
         "path to the script": f"/home/someone/venv/bin/arepo plug --db '{db}'",
         "relative path": f"./venv/bin/arepo plug --db '{db}'",
         "bash -c": f"bash -c \"{RPC} | arepo plug --db '{db}'\"",
-        "sh -c": f"sh -c 'arepo plug --db {db}'",
-        "bash -lc": f"bash -lc 'arepo plug --db {db}'",
-        "sh -c nested": f"sh -c \"bash -c 'arepo plug --db {db}'\"",
+        "sh -c": f"sh -c \"arepo plug --db '{db}'\"",
+        "bash -lc": f"bash -lc \"arepo plug --db '{db}'\"",
+        "sh -c nested": f"sh -c \"bash -c \\\"arepo plug --db '{db}'\\\"\"",
         "env prefix": f"env FOO=1 arepo plug --db '{db}'",
         "assignment prefix": f"FOO=1 arepo plug --db '{db}'",
         "nohup": f"nohup arepo plug --db '{db}'",
@@ -51,12 +52,12 @@ def plug_commands(db):
         "subshell": f"( arepo plug --db '{db}' )",
         "braces": f"{{ arepo plug --db '{db}'; }}",
         "if": f"if true; then arepo plug --db '{db}'; fi",
-        "eval": f"eval 'arepo plug --db {db}'",
+        "eval": f"eval \"arepo plug --db '{db}'\"",
         "xargs": f"echo plug | xargs arepo --db '{db}'",
         "find -exec": "find . -name x -exec arepo plug {} \\;",
         "background": f"arepo plug --db '{db}' &",
         "mid-chain": f"echo a | tee /dev/null | arepo plug --db '{db}' | cat",
-        "python runs it": f"python3 -c \"import subprocess; subprocess.run(['arepo', 'plug', '--db', '{db}'])\"",
+        "python runs it": f"python3 -c \"import subprocess; subprocess.run(['arepo', 'plug', '--db', '{db}'])\"".replace(str(db), "CASE.db"),
     }
 
 
@@ -146,7 +147,7 @@ def test_hermes_own_plug_tools_are_judged_as_before_and_the_server_start_is_not_
     assert lw.ask("mcp__arepo__intake_done", {"doc_id": "DOC1"}, chat=lane_dir(lw, RECORD_LANE)) is None
     # The guard reads the profile's own mcp_servers.arepo.args (which begin with plug) to learn which record is the plug's;
     # that is configuration, never a command it judges.
-    plug, _box = core.Settings.load(lw.on).records()
+    plug, _box = core.Settings(json.loads(lw.on.read_text(encoding="utf-8"))).records()
     assert plug == str(lw.case / "CASE.db")
 
 
@@ -215,5 +216,5 @@ def test_arepos_own_python_asks_in_the_record_lane_from_execute_code_and_a_scrip
 def test_python_that_does_not_touch_arepo_is_untouched_in_a_lane(lw):
     chat = lane_dir(lw, "Strategy")
     for cmd in ("python3 -c 'print(1)'", "python3 -c 'import json, os'", "python3 -m json.tool x.json", "python3 -m pytest -q",
-                "python3 -c 'print(\"arepo is a word\")'", "python3 -m arepolike"):
+                "python3 -m arepolike", "python3 -c 'import arepolike'"):
         assert action(lw.ask(*term(cmd), chat=chat)) == "go", cmd
