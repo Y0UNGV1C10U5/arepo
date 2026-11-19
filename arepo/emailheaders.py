@@ -8,6 +8,7 @@ a failure is a fixed kind word (`header_unreadable`, `no_headers`).
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import unicodedata
 from email import policy as _policy
@@ -85,6 +86,14 @@ ANSWERS_SCAN = 64 * 1024          # characters of In-Reply-To text scanned (firs
 THREAD_MAX = 50                   # References ids kept: the first 1 and the last 49 of them
 THREAD_SCAN = 256 * 1024          # characters of References text scanned (first half and last half if more)
 
+HOPS_MAX = 40                     # Received headers kept: the first 20 (the newest) and the last 20
+HOP_TEXT_CAP = 400
+HOP_SCAN = 4096                   # characters of one Received read for its parts
+HOST_CAP = 255
+IPS_PER_HOP = 3
+AUTH_MAX = 10                     # Authentication-Results headers kept
+AUTH_TEXT_CAP = 400
+DKIM_MAX = 5
 RETURN_PATH_CAP = 256
 DATE_CAP = 100
 
@@ -135,19 +144,16 @@ def _scan_ids(parts, scan_cap, ctx, cut_flag):
         ctx.flags.add(cut_flag)
     text = ctx.text(text, len(text))
     found = _ID.findall(text)
-    seen, keys = set(), []
+    seen, have, keys = set(), set(), []
     for raw_id in found:
         if raw_id in seen:
             continue
         seen.add(raw_id)
         k = key_of(raw_id)
-        if k is not None and k not in keys_set(keys):
+        if k is not None and k not in have:
+            have.add(k)
             keys.append(k)
     return keys, (bool(text) and not found)
-
-
-def keys_set(keys):
-    return set(keys)
 
 
 def _head_of(raw: bytes):
@@ -173,6 +179,98 @@ def _utc_of(date_text):
         return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
         return None
+
+
+# --- the delivery chain and the sender checks -----------------------------------------------------------------------------
+
+_V4 = r"\b(?:\d{1,3}\.){3}\d{1,3}\b"
+_V6_FULL = r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])"
+_V6_SHORT = r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4}::(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])"
+_BRACKET_ADDR = re.compile(r"\[(?:IPv6:)?[0-9A-Fa-f:.]+\]", re.I)
+_ADDR = re.compile("|".join((_V4, _V6_FULL, _V6_SHORT)))
+_BRACKET_IP = re.compile(r"\[(?:IPv6:)?([0-9A-Fa-f:.]+)\]", re.I)
+_FROM = re.compile(r"^from\s+(\S+)", re.I)
+_BY = re.compile(r"\bby\s+(\S+)", re.I)
+_WITH = re.compile(r"\bwith\s+(\S+)", re.I)
+_RESULT = re.compile(r"(?:^|[;\s(])(dkim|spf|dmarc)\s*=\s*([A-Za-z]+)", re.I)
+_OTHER_RESULT = re.compile(r"(?:^|[;\s(])(arc|iprev|auth|compauth)\s*=\s*([A-Za-z]+)", re.I)
+_RESULT_WORDS = frozenset(("pass", "fail", "none", "softfail", "neutral", "temperror", "permerror", "policy"))
+_TAG_D = re.compile(r"(?:^|;)\s*d\s*=\s*([^;\s]+)", re.I)
+_TAG_S = re.compile(r"(?:^|;)\s*s\s*=\s*([^;\s]+)", re.I)
+
+
+def _scrub(text):
+    """The same text with every numeric address replaced by nothing: bracketed literals first, then bare ones."""
+    return _ADDR.sub("", _BRACKET_ADDR.sub("[]", text))
+
+
+def _is_address(token):
+    try:
+        ipaddress.ip_address(token.strip("[]").removeprefix("IPv6:").removeprefix("ipv6:"))
+        return True
+    except ValueError:
+        return False
+
+
+def _host(token, ctx, keep_addresses):
+    token = token.rstrip(";,")
+    if not keep_addresses and (_is_address(token) or _ADDR.fullmatch(token)):
+        return None
+    return token[:HOST_CAP] or None
+
+
+def _hop(i, value, ctx, keep_addresses):
+    full = ctx.text(value, HOP_SCAN)
+    m_from, m_by = _FROM.match(full), _BY.search(full)
+    frm = _host(m_from.group(1), ctx, keep_addresses) if m_from else None
+    by = _host(m_by.group(1), ctx, keep_addresses) if m_by else None
+    m = _WITH.search(full)
+    proto = m.group(1).rstrip(";,")[:40] if m else None
+    ips = []
+    for found in _BRACKET_IP.findall(full):
+        try:
+            ipaddress.ip_address(found)
+        except ValueError:
+            continue
+        if found not in ips:
+            ips.append(found)
+    at = _utc_of(full.rsplit(";", 1)[1].strip()) if ";" in full else None
+    text = full if keep_addresses else _scrub(full)
+    hop = {"i": i, "from": frm, "by": by}
+    if keep_addresses:
+        hop["ip"] = ips[:IPS_PER_HOP]
+    hop.update({"with": proto, "at_utc": at, "text": text[:HOP_TEXT_CAP]})
+    return hop, (m_from is None and m_by is None)
+
+
+def _auth(i, value, ctx, keep_addresses):
+    full = ctx.text(value, AUTH_TEXT_CAP * 4)
+    if not keep_addresses:
+        full = _scrub(full)
+    by = full.split(";", 1)[0].strip()[:HOST_CAP]
+    got = {}
+    for name, word in _RESULT.findall(full):
+        name, word = name.lower(), word.lower()
+        got.setdefault(name, word if word in _RESULT_WORDS else "other")
+    other = {}
+    for name, word in _OTHER_RESULT.findall(full):
+        name, word = name.lower(), word.lower()
+        if name not in other and len(other) < 5:
+            other[name] = word[:20]
+    return {"i": i, "by": by, "dkim": got.get("dkim"), "spf": got.get("spf"), "dmarc": got.get("dmarc"), "other": other,
+            "text": full[:AUTH_TEXT_CAP]}
+
+
+def _signers(values, ctx):
+    out = []
+    for v in values[:DKIM_MAX * 4]:
+        text = ctx.text(v[:4096], 4096)
+        d, s = _TAG_D.search(text), _TAG_S.search(text)
+        if d:
+            out.append({"d": d.group(1)[:HOST_CAP], "s": s.group(1)[:64] if s else None})
+        if len(out) == DKIM_MAX:
+            break
+    return out
 
 
 def read_headers(raw, *, keep_addresses=True):
@@ -226,7 +324,9 @@ def _read(raw, keep_addresses):
 
     # the Return-Path and the Date, as written
     rp = by_name.get("return-path", [])
-    out["return_path"] = ctx.text(rp[0][:2048], RETURN_PATH_CAP) or None if rp else None
+    out["return_path"] = (ctx.text(rp[0][:2048], RETURN_PATH_CAP) or None) if rp else None
+    if out["return_path"] and not keep_addresses:
+        out["return_path"] = _scrub(out["return_path"]) or None
     if len(rp) > 1:
         ctx.flags.add("return_path_twice")
     dt = by_name.get("date", [])
@@ -252,6 +352,31 @@ def _read(raw, keep_addresses):
     if odd:
         ctx.flags.add("thread_odd")
 
+    # the delivery chain: every Received in file order (0 is the newest); only the kept ones are read
+    recv = by_name.get("received", [])
+    kept = list(range(len(recv))) if len(recv) <= HOPS_MAX else list(range(HOPS_MAX // 2)) + list(range(len(recv) - HOPS_MAX // 2, len(recv)))
+    hops = []
+    for i in kept:
+        hop, unparsed = _hop(i, recv[i], ctx, keep_addresses)
+        hops.append(hop)
+        if unparsed:
+            ctx.flags.add("hop_unparsed")
+    out["hops"], out["hops_n"], out["hops_kept"] = hops, len(recv), len(hops)
+    if len(recv) > HOPS_MAX:
+        ctx.flags.add("hops_cut")
+
+    # the sender checks
+    ar = by_name.get("authentication-results", [])
+    out["auth"] = [_auth(i, ar[i], ctx, keep_addresses) for i in range(min(len(ar), AUTH_MAX))]
+    out["auth_n"] = len(ar)
+    if len(ar) > AUTH_MAX:
+        ctx.flags.add("auth_cut")
+    top = None
+    if out["auth"] and hops:
+        a_by, h_by = out["auth"][0]["by"].split(" ", 1)[0].lower().rstrip("."), (hops[0]["by"] or "").lower().rstrip(".")
+        top = bool(a_by) and a_by == h_by
+    out["auth_top_trusted"] = bool(top)
+    out["dkim_signed_by"] = _signers(by_name.get("dkim-signature", []), ctx)
     out["flags"] = [w for w in FLAGS if w in ctx.flags]
     return out
 
