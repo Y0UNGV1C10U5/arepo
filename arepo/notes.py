@@ -61,7 +61,8 @@ def statement_stamp(s) -> str:
 KIND_NAMES = {"note": "a working note", "statement": "a settled statement", "fact": "a fact", "page": "a page",
               "banked entry": "a banked entry", "letter": "a letter", "contradiction": "a contradiction", "clock": "a clock",
               "document": "a document", "open item": "an open item", "proposal": "a proposal", "front": "a front",
-              "evidence wanted": "an evidence-wanted item", "draft": "a draft", "ruling": "a ruling", "decision owed": "a decision owed"}
+              "evidence wanted": "an evidence-wanted item", "draft": "a draft", "ruling": "a ruling", "decision owed": "a decision owed",
+              "docket entry": "a docket entry", "discovery item": "a discovery item", "authority": "an authority", "cost": "a cost"}
 
 
 def described(kind: str) -> str:
@@ -88,7 +89,11 @@ def what_is(con: sqlite3.Connection, ident: str):
                       ("evidence wanted", "SELECT 1 FROM evidence_wanted WHERE item_id = ?"),
                       ("draft", "SELECT 1 FROM drafts WHERE draft_id = ?"),
                       ("ruling", "SELECT 1 FROM rulings WHERE ruling_id = ?"),
-                      ("decision owed", "SELECT 1 FROM decisions WHERE decision_id = ?")):
+                      ("decision owed", "SELECT 1 FROM decisions WHERE decision_id = ?"),
+                      ("docket entry", "SELECT 1 FROM docket WHERE docket_id = ?"),
+                      ("discovery item", "SELECT 1 FROM discovery WHERE discovery_id = ?"),
+                      ("authority", "SELECT 1 FROM authorities WHERE authority_id = ?"),
+                      ("cost", "SELECT 1 FROM costs WHERE cost_id = ?")):
         if con.execute(sql, (i,)).fetchone():
             return name
     return None

@@ -34,7 +34,26 @@ KINDS = {
     "fact": ("facts", "fact_id", "", [("fact_sources", "fact_id")]),
     "settled statement": ("statements", "statement_id", "", []),
     "document": ("documents", "doc_id", "", [("pages", "doc_id")]),
+    # the four tables of format 12 (workbench-class: every version kept)
+    "docket entry": ("docket", "docket_id", "", [("docket_versions", "docket_id")]),
+    "discovery item": ("discovery", "discovery_id", "", [("discovery_versions", "discovery_id")]),
+    "authority": ("authorities", "authority_id", "", [("authority_versions", "authority_id"), ("authority_uses", "authority_id")]),
+    "cost": ("costs", "cost_id", "", [("cost_versions", "cost_id")]),
 }
+# Rows of these kinds REST on a document or a page of it (a paper column names it): they go out of view with it, and come back with it.
+# What each id-holding column of the four tables does when what it names goes (decided column by column):
+#   goes out of view with it, and blocks an erase until named: docket doc_id, first_stamp, last_stamp, register_stamp;
+#       discovery paper_doc, transcript_doc, proof_stamp, and clock_proposal (a proposal); costs proof_doc, proof_stamp, ruling_stamp
+#   cleared by a new version when it is erased (its old versions are in erase.HISTORY): authorities copy_doc, copy_stamp (and the
+#       authority drops to needs re-check); discovery in_reply_to, draft_id
+#   deleted with it: authority_uses.used_in (arepo.erase.LINKS)
+GOES_WITH_DOCUMENT = ("docket entry", "discovery item", "cost")
+PAPER_COLUMNS = (("docket", "docket_id", ("doc_id", "first_stamp", "last_stamp", "register_stamp"), "a docket entry rests on it"),
+                 ("discovery", "discovery_id", ("paper_doc", "transcript_doc", "proof_stamp"), "a discovery item rests on it"),
+                 ("costs", "cost_id", ("proof_doc", "proof_stamp", "ruling_stamp"), "a cost rests on it"))
+CLEARED_COLUMNS = (("authorities", "authority_id", ("copy_doc", "copy_stamp"), "an authority's copy is it (the link is cleared and the authority needs re-checking if it goes)"),
+                   ("discovery", "discovery_id", ("in_reply_to",), "a response names it as its request (cleared if it goes)"),
+                   ("discovery", "discovery_id", ("draft_id",), "a discovery item names it as its draft (cleared if it goes)"))
 # What a thing takes out of view with it: a document's pages (by stamp and page id), the banked words of those pages and the
 # machine-read file entry. They are in the view hidden_now, so every reader that filters by it hides them too.
 HIDDEN_WITH_DOCUMENT = "page"
@@ -200,6 +219,18 @@ def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> lis
         for (other,) in con.execute(sql, args):
             if other not in ids and other not in own:
                 out.append({"id": other, "kind": kind_of(con, other) or "something", "side": side, "how": how})
+    for side, groups in (("table", PAPER_COLUMNS), ("workbench", CLEARED_COLUMNS)):
+        for table, idc, cols, how in groups:
+            where = " OR ".join(f"{c} IN ({marks})" for c in cols)
+            for (other,) in con.execute(f"SELECT {idc} FROM {table} WHERE {where}", args * len(cols)):
+                if other not in ids and other not in own:
+                    out.append({"id": other, "kind": kind_of(con, other) or "something", "side": side, "how": how})
+    for (other,) in con.execute(f"SELECT authority_id FROM authority_uses WHERE used_in IN ({marks})", args):
+        if other not in ids and other not in own:
+            out.append({"id": other, "kind": "authority", "side": "workbench", "how": "an authority is used in it (the use goes with it)"})
+    for (other,) in con.execute(f"SELECT discovery_id FROM discovery WHERE clock_proposal IN ({marks})", args):
+        if other not in ids and other not in own:
+            out.append({"id": other, "kind": "discovery item", "side": "table", "how": "a discovery item rests on this clock proposal"})
     for r in con.execute("SELECT proposal_id, payload_json FROM proposals WHERE status = 'pending'"):
         if r[0] not in ids and any(f'"{o}"' in r[1] for o in own):
             out.append({"id": r[0], "kind": "suggestion", "side": "workbench", "how": "a suggestion cites it"})
@@ -248,18 +279,43 @@ def _ids(ids) -> list:
     return sorted(out)
 
 
+def cascade(con: sqlite3.Connection, ids) -> dict:
+    """{row id: the document it rests on}: the docket, discovery and cost rows that go out of view with a document being taken out, as
+    each says NOW (a paper column naming the document or one of its pages). Rows already out of view, or in the same command, are left."""
+    ids = list(ids)
+    out = {}
+    for i in ids:
+        if kind_of(con, i) != "document":
+            continue
+        for r in _rests_on(con, "document", i, set(ids)):
+            if r["side"] == "table" and r["kind"] in GOES_WITH_DOCUMENT and r["id"] not in out and not is_hidden(con, r["id"]):
+                out[r["id"]] = i
+    return out
+
+
+def _item(con, i: str, kind: str, idset: set) -> dict:
+    rows = _rows(con, kind, i)
+    return {"id": i, "kind": kind, "rows": {t: len(r) for t, r in rows.items()},
+            "searchable_rows": con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (i,)).fetchone()[0],
+            "rests_on_it": _rests_on(con, kind, i, idset), "files": _files(con, kind, i), "words_sha256": words_sha(con, kind, i)}
+
+
 def preview(con: sqlite3.Connection, ids) -> dict:
     """What taking these out of view would touch, and a fingerprint of all of it and the log's last line. A plain read: nothing
     is written, so the database file is the same afterwards. take_out refuses a fingerprint that doesn't match the record now."""
     ids = _ids(ids)
     items = []
+    goes = cascade(con, ids)                    # rows that go out of view with a document: listed, counted in the fingerprint
+    idset = set(ids) | set(goes)
     for i in ids:
         kind = _check_can(con, i)
-        rows = _rows(con, kind, i)
-        items.append({"id": i, "kind": kind, "rows": {t: len(r) for t, r in rows.items()},
-                      "searchable_rows": con.execute("SELECT count(*) FROM search_index WHERE object_id = ?", (i,)).fetchone()[0],
-                      "rests_on_it": _rests_on(con, kind, i, set(ids)), "files": _files(con, kind, i),
-                      "words_sha256": words_sha(con, kind, i)})
+        item = _item(con, i, kind, idset)
+        mine = [{"id": r, "kind": kind_of(con, r)} for r, d in sorted(goes.items()) if d == i]
+        if mine:
+            item["with_it"] = mine
+        items.append(item)
+    for r, d in sorted(goes.items()):
+        items.append({**_item(con, r, kind_of(con, r), idset), "with": d})
     last = con.execute("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
     body = {"items": items, "log_last": [last["seq"], last["hash"]] if last else None}
     fp = hashlib.sha256(canonical(["take-out preview", body]).encode("utf-8")).hexdigest()
@@ -312,8 +368,9 @@ def take_out(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256
         who = _who(con, who)
         if not preview_sha256:
             raise ArepoError("Run `arepo take-out-preview` for exactly these first and give its fingerprint as --preview. Nothing was changed.")
-        for i in ids:
-            kind = _check_can(con, i)
+        goes = cascade(con, ids)
+        for i in list(ids) + sorted(goes):
+            kind = _check_can(con, i) if i in ids else kind_of(con, i)
             if why_repeats_it(con, kind, i, why):
                 raise ArepoError(f"The why repeats {i}'s own words. The log keeps a why for good, so say it in your own words, "
                                  "without quoting what is being taken out. Nothing was changed.")
@@ -321,14 +378,24 @@ def take_out(con: sqlite3.Connection, ids, *, who: str, why: str, preview_sha256
             raise ArepoError("That preview is out of date: the record has changed since it was made, or it was made for other things. "
                              "Run `arepo take-out-preview` again and show Andy what it says now. Nothing was changed.")
         done = []
+        fp = preview_sha256.strip().lower()
         for i in ids:
             kind = kind_of(con, i)
-            row = _write(con, i, kind, "out of view", who, why, {"preview_sha256": preview_sha256.strip().lower()})
+            with_it = sorted(r for r, d in goes.items() if d == i)
+            row = _write(con, i, kind, "out of view", who, why, {"preview_sha256": fp, **({"with_it": with_it} if with_it else {})})
             _withdraw(con, i)
             done.append({"id": i, "kind": kind, "seq": row["seq"]})
+        for r, d in sorted(goes.items()):          # each row that went with a document is its own take-out row and its own log line
+            kind = kind_of(con, r)
+            row = _write(con, r, kind, "out of view", who, why, {"preview_sha256": fp, "with": d})
+            _withdraw(con, r)
+            done.append({"id": r, "kind": kind, "seq": row["seq"], "with": d})
         if commit:
             con.commit()
-        return {"taken_out": done, "message": f"Taken out of view: {', '.join(ids)}. Each is kept whole and can be brought back "
+        also = [d["id"] for d in done if d.get("with")]
+        return {"taken_out": done, "message": f"Taken out of view: {', '.join(ids)}"
+                                             + (f", and with them the rows resting on them: {', '.join(also)}" if also else "")
+                                             + ". Each is kept whole and can be brought back "
                                              "(`arepo bring-back`); no file was moved and nothing was deleted."}
     except Exception:
         if commit:
@@ -354,9 +421,21 @@ def bring_back(con: sqlite3.Connection, item_id: str, *, who: str, why: str, com
         row = _write(con, item_id, r["kind"], "brought back", who, why, {})
         from .search import reindex
         reindex(con, item_id)
+        # the rows that went out of view WITH this thing (named in its take-out line) come back with it, each as its own change;
+        # one that was brought back and taken out again since, or taken out on its own, has another latest change and stays out
+        mine = json.loads(r["detail_json"] or "{}")
+        back = []
+        for rid in mine.get("with_it") or []:
+            last = last_change(con, rid)
+            d = json.loads(last["detail_json"] or "{}") if last else {}
+            if last and last["change"] == "out of view" and d.get("with") == item_id and d.get("preview_sha256") == mine.get("preview_sha256"):
+                _write(con, rid, last["kind"], "brought back", who, why, {})
+                reindex(con, rid)
+                back.append(rid)
         if commit:
             con.commit()
-        return {"brought_back": item_id, "seq": row["seq"], "message": f"{item_id} is back in view, as it was."}
+        return {"brought_back": item_id, "seq": row["seq"], **({"brought_back_with": back} if back else {}),
+                "message": f"{item_id} is back in view, as it was" + (f", and with it {', '.join(back)}" if back else "") + "."}
     except Exception:
         if commit:
             con.rollback()

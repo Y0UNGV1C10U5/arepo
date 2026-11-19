@@ -8,9 +8,9 @@ import os
 import sqlite3
 from importlib import resources
 
-SCHEMA_VERSION = "11"
+SCHEMA_VERSION = "12"
 PROOF_WAIT = 5      # seconds a proof waits for the live record when another program is using it
-MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9", "10")   # versions 'arepo migrate' brings up to date in place
+MIGRATES_FROM = ("2", "3", "4", "5", "6", "7", "8", "9", "10", "11")   # versions 'arepo migrate' brings up to date in place
 GENESIS = "0" * 64
 BUSY_SECONDS = 15   # a second program writing at the same time is waited for, up to this long, rather than refused
 
@@ -265,7 +265,10 @@ def migrate(path: str, who: str = "arepo") -> str:
     10 to 11 adds what erasing for good needs (R101, the second strength): the empty table `erasing`, and a way past every 'never
     delete' trigger (and a narrow one past the log's 'never changed' trigger) that only arepo.erase can use, because it is filled and
     emptied inside the one transaction that erases. Those triggers are made again; nothing else is touched, so with nothing erased
-    every existing row is byte for byte what it was (the only new row is this migration's own log line)."""
+    every existing row is byte for byte what it was (the only new row is this migration's own log line).
+    11 to 12 adds four tables, docket, discovery, authorities (with authority_uses) and costs, each kept like evidence wanted: every
+    version kept, none deleted but by an erase for good. Nothing existing is touched, so with nothing in them every existing row is byte
+    for byte what it was (the only new row is this migration's own log line)."""
     con = connect(path, check_version=False)
     try:
         done = migrate_open(con, path, who)

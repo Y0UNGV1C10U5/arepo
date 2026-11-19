@@ -11,9 +11,13 @@ LABELS = {"note": "a working note: thinking, not a fact — open it to read it",
           "evidence": "evidence wanted: a list item, not evidence — open it to read it",
           "draft": "a draft or filing: work product, not a fact — open it to see its files",
           "ruling": "a ruling: one of Andy's standing decisions, on the workbench — open it to read it",
-          "decision": "a decision owed: a question waiting on Andy — open it to read it"}
+          "decision": "a decision owed: a question waiting on Andy — open it to read it",
+          "docket": "a docket entry: a working record: kept and checked, not a fact — open it to read it",
+          "discovery": "a discovery item: a working record: kept and checked, not a fact — open it to read it",
+          "authority": "an authority: a working record: kept and checked, not a fact — open it to read it",
+          "cost": "a cost: a working record: kept and checked, not a fact — open it to read it"}
 KINDS = ("fact", "bank", "ocr", "correspondence", "contradiction", "legacy", "note", "statement", "front", "evidence", "draft",
-         "ruling", "decision")
+         "ruling", "decision", "docket", "discovery", "authority", "cost")
 
 
 # What goes in search, by kind: the SELECT that fills it and the column that holds each thing's id. Out-of-view things are left
@@ -34,6 +38,11 @@ _SOURCES = (
      "f.file_path, ' ') FROM draft_files f WHERE f.draft_id = d.draft_id), '') FROM drafts d WHERE 1=1", "d.draft_id"),
     ("SELECT 'ruling', ruling_id, title, words FROM rulings WHERE 1=1", "ruling_id"),
     ("SELECT 'decision', decision_id, substr(question, 1, 120), question || coalesce(char(10) || blocks, '') FROM decisions WHERE 1=1", "decision_id"),
+    # the four tables of format 12 (a working record, never a fact); no money goes in search
+    ("SELECT 'docket', docket_id, 'Docket ' || coalesce(roa_no || ' ', '') || filed_on, entry_text || coalesce(char(10) || party, '') FROM docket WHERE 1=1", "docket_id"),
+    ("SELECT 'discovery', discovery_id, title, kind || ' ' || coalesce(set_no || ' ', '') || coalesce(party || ' ', '') || coalesce(body, '') FROM discovery WHERE 1=1", "discovery_id"),
+    ("SELECT 'authority', authority_id, citation, coalesce(name || ' ', '') || coalesce(pinpoint || ' ', '') || coalesce(says || ' ', '') || coalesce(quote, '') FROM authorities WHERE 1=1", "authority_id"),
+    ("SELECT 'cost', cost_id, description, category || coalesce(' ' || payee, '') FROM costs WHERE 1=1", "cost_id"),
 )
 
 

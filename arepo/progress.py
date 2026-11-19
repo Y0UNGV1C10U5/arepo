@@ -246,6 +246,12 @@ def _what_moved(con, seq: int) -> dict:
             m["raised"].append(obj)
         elif a == "close-item":
             m["closed"].append(obj)
+    from . import tables
+    rows = [(e["action"], e["object_id"], json.loads(e["detail_json"] or "{}")) for e in
+            con.execute("SELECT action, object_id, detail_json FROM audit WHERE seq > ? ORDER BY seq", (seq,))]
+    by_table = tables.moved(con, rows)       # what the four tables say moved (empty until their parts land)
+    if by_table:
+        m["tables"] = {k: list(dict.fromkeys(x for x in v if x)) for k, v in by_table.items()}
     for k, v in m.items():
         if isinstance(v, list) and k != "changes":       # each ticked change is its own entry, never folded together
             m[k] = list(dict.fromkeys(x for x in v if x))
@@ -343,6 +349,8 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
         "evidence_wanted_changed": listing(evidence),
         "drafts_changed": listing([{k: v for k, v in d.items() if k != "front_id"} for d in drafts]),
     }
+    from . import tables
+    workbench.update(tables.workbench(con, m.get("tables", {}), listing, pick))
     if not include_memories:
         workbench["memories"] = (f"{_n(memories_new, 'new memory', 'new memories')} since last time; not listed. Ask to see them."
                                  if memories_new else "Not listed: memories come back when something read touches them.")

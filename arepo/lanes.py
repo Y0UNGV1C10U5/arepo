@@ -31,8 +31,23 @@ RULING = Lane("ruling", "rulings", "ruling_versions", "ruling_id",
               ("title", "words", "ruled_on", "source", "status", "superseded_by", "came_from"), "ruling")
 DECISION = Lane("decision", "decisions", "decision_versions", "decision_id",
                 ("question", "blocks", "status", "answer", "asked_on", "came_from"), "decision owed")
-LANES = (FRONT, EVIDENCE, DRAFT, RULING, DECISION)
-BULK_ACTIONS = {"fronts-from-legacy": FRONT, "evidence-from-legacy": EVIDENCE, "drafts-seed": DRAFT}
+# The four tables of format 12. The order of each one's fields is part of the record format: it is frozen once shipped (a column added
+# later goes at the end and counts only when set).
+DOCKET = Lane("docket", "docket", "docket_versions", "docket_id",
+              ("roa_no", "filed_on", "entry_text", "entry_kind", "party", "doc_id", "first_stamp", "last_stamp", "register_stamp", "state",
+               "came_from"), "docket entry")
+DISCOVERY = Lane("discovery", "discovery", "discovery_versions", "discovery_id",
+                 ("role", "direction", "kind", "set_no", "title", "party", "in_reply_to", "draft_id", "paper_doc", "transcript_doc",
+                  "proof_stamp", "served_on", "served_how", "due_on", "rule_text", "event_on", "clock_proposal", "status", "body",
+                  "came_from"), "discovery item")
+AUTHORITY = Lane("authority", "authorities", "authority_versions", "authority_id",
+                 ("kind", "citation", "name", "pinpoint", "says", "quote", "copy_doc", "copy_stamp", "status", "good_law", "checked_by",
+                  "checked_at", "how_checked", "good_law_note", "came_from"), "authority")
+COST = Lane("cost", "costs", "cost_versions", "cost_id",
+            ("direction", "category", "description", "amount_cents", "currency", "incurred_on", "payee", "proof_doc", "proof_stamp", "status",
+             "allowed_cents", "ruling_stamp", "paid_on", "came_from"), "cost")
+LANES = (FRONT, EVIDENCE, DRAFT, RULING, DECISION, DOCKET, DISCOVERY, AUTHORITY, COST)
+BULK_ACTIONS = {"fronts-from-legacy": FRONT, "evidence-from-legacy": EVIDENCE, "drafts-seed": DRAFT, "docket-load": DOCKET}
 CLEAR = object()     # in update(): empty this field
 
 

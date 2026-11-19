@@ -654,6 +654,9 @@ def build_server(db_path: str) -> MCPServer:
     def hang_on_front(front_id: str, ids: list[str], filed_by: str) -> dict:
         return run(lambda con: fr.hang_on_front(con, front_id, ids, who=filed_by))
 
+    from . import tables      # docket, discovery, authorities and costs: each registers its own tools (none until its part lands)
+    tables.register_all(server, tool, run, log)
+
     # -------------------------------------------------------------------------------------------- evidence wanted
     @tool(description="The evidence-wanted list: what's still to come into the record. state: all (the default: nothing is left out), live (not held, asked for, or not sorted), held, not held, asked for or not sorted. Each item shows its label (the old record's own words, for anything moved in; show that, not the state), where it's coming from, what settles it, and the fronts it's on." + PAGED)
     def list_evidence_wanted(state: str = "all", offset: int = 0) -> dict:

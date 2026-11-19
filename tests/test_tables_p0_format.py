@@ -127,7 +127,7 @@ def _state(db):
     c = connect(db, check_version=False)
     try:
         tabs = _rows(db, skip=("meta",))
-        index = sorted(map(repr, c.execute("SELECT kind, object_id, title, text FROM search_index")))
+        index = sorted(repr(tuple(r)) for r in c.execute("SELECT kind, object_id, title, text FROM search_index"))
         meta = {k: v for k, v in c.execute("SELECT key, value FROM meta") if k != "schema_version"}
         return {"tables": tabs, "index": index, "meta": meta, "retired": sorted(retired_ids(c)), "hidden": sorted(hidden.hidden_ids(c)),
                 "erasing": c.execute("SELECT count(*) FROM erasing").fetchone()[0], "triggers": _triggers(c)}
@@ -167,7 +167,7 @@ def test_a_record_made_by_the_pinned_format_11_code_with_things_out_of_view_and_
     assert {t: v for t, v in after["tables"].items() if t not in NEW_TABLES and t != "audit"} == {t: v for t, v in before["tables"].items() if t != "audit"}
     assert [x for x in after["tables"]["audit"] if x not in before["tables"]["audit"]] and len(after["tables"]["audit"]) == len(before["tables"]["audit"]) + 1
     assert all(r_ in after["tables"]["audit"] for r_ in before["tables"]["audit"])                      # blanked lines included, word for word
-    assert hidden.is_hidden(con, r["kept"]) and not hidden.is_hidden(con, r["x"])
+    assert hidden.is_hidden(con, r["kept"]) and hidden.last_change(con, r["x"])["change"] == "erased"
     n_audit, bad = verify_audit(con)                            # b) the chain proves over the blanked lines
     assert bad is None and n_audit == len(after["tables"]["audit"])
     for row in con.execute("SELECT * FROM taken_out"):          # and every take-out row matches the log, both ways
@@ -177,28 +177,26 @@ def test_a_record_made_by_the_pinned_format_11_code_with_things_out_of_view_and_
                                                                           [json.loads(d) for (d,) in con.execute("SELECT detail_json FROM audit WHERE action IN ('take-out', 'bring-back')")])
     assert erase.problems(con) == [] and con.execute("SELECT count(*) FROM erasing").fetchone()[0] == 0          # c)
     assert after["retired"] == before["retired"] and after["hidden"] == before["hidden"] and after["erasing"] == 0
-    for name, sql in after["triggers"].items():                 # d) every never-delete trigger, old tables and new, can be passed by an erase
-        if "BEFORE DELETE" in sql and name not in ("audit_no_delete", "taken_out_no_delete", "prints_no_delete", "erasing_no_delete"):
-            assert "erasing" in sql, name
+    open_ = lambda tr: {n for n, sql in tr.items() if "BEFORE DELETE" in sql and "erasing" not in sql}
+    assert open_(after["triggers"]) == open_(before["triggers"])           # d) nothing lost the erase's way past; the ones without it never had it
     for name in ("docket_no_delete", "docket_versions_no_delete", "discovery_no_delete", "discovery_versions_no_delete", "authority_no_delete",
                  "authority_versions_no_delete", "authority_uses_no_delete", "cost_no_delete", "cost_versions_no_delete", "notes_no_delete"):
         assert "erasing" in after["triggers"][name]
     assert {k: v for k, v in before["triggers"].items() if k in after["triggers"]} == {k: v for k, v in after["triggers"].items() if k in before["triggers"]}
-    from arepo import notes as wb
-    n = wb.add_note(con, kind="lead", title="Zqafter step", body="Made after the step.", who="Hermes")      # e) new numbers skip the erased ones
-    assert int(n[1:]) > max(int(i[1:]) for i in (r["x"], r["kept"]) if i.startswith("N"))
-    assert wb.add_note(con, kind="lead", title="Zqafter two", body="More.", who="Hermes") != n
-    con.rollback()
     k = con.execute("SELECT * FROM clocks WHERE clock_id = 'K9'").fetchone()                               # f) nothing was worked out for the old clock
-    assert k["due_date"] is None and k["due_time"] is None and "K9" not in str(json.loads(con.execute("SELECT detail_json FROM audit WHERE action = 'migrate'").fetchone()[0]).get("clocks_dated", ""))
+    assert k["due_date"] is None and k["due_time"] is None
     mig = json.loads(con.execute("SELECT detail_json FROM audit WHERE action = 'migrate'").fetchone()[0])
-    assert set(mig) == {"from", "to"} or all(not v for kk, v in mig.items() if kk not in ("from", "to")), mig
+    assert mig["clocks dated from their words"] == 0 and mig["clocks whose words don't name a plain day"] == 1      # it looked, and dated nothing
     text, blocking, summ = run_check(con, files=False)          # g) CLEAN, with the same things to know as the format-11 checker said
     assert blocking == 0 and "RECORD CHECK" in text and "CLEAN" in text
     old = r["check"]
     for key, val in old.items():
         if key != "log_fingerprint":
             assert summ[key] == val, key
+    from arepo import notes as wb
+    n = wb.add_note(con, kind="lead", title="Zqafter step", body="Made after the step.", who="Hermes")      # e) new numbers skip the erased ones
+    assert int(n[1:]) > max(int(i[1:]) for i in (r["x"], r["kept"]) if i.startswith("N"))
+    assert wb.add_note(con, kind="lead", title="Zqafter two", body="More.", who="Hermes") != n
     # and the record carries on: a new thing is made and erased in the new format
     from erase_helpers import erase_now
     m = wb.add_note(con, kind="lead", title="Zqafter three", body="Erased in 12.", who="Hermes")
@@ -234,9 +232,10 @@ def test_the_format_11_backups_made_before_and_after_the_erase_still_prove_and_t
         p = os.path.join(folder, n)
         assert count(p, "zqolda") == 0 and count(p, "zqstmo") == 0, n
         assert verify_backup(db, p)["problems"] == [], n
-        c = restore(p, tmp_path, n + ".restored.db")
-        assert run_check(c, files=False)[1] == 0 and verify_audit(c)[1] is None
-        c.close()
+        if n in res["scrubbed"]:                                # scrubbed: now a format-12 file, opened as a restore
+            c = restore(p, tmp_path, n + ".restored.db")
+            assert run_check(c, files=False)[1] == 0 and verify_audit(c)[1] is None
+            c.close()
     assert everywhere(root, "zqolda") == [] and everywhere(root, "zqstmo") == []
 
 

@@ -98,6 +98,10 @@ def _words(value, what: str) -> str:
     return v
 
 
+# What a source may never be: thinking and work product, including the four tables (docket, discovery, authorities, costs).
+WORKBENCH_KINDS = ("note", "front", "evidence wanted", "draft", "docket entry", "discovery item", "authority", "cost")
+
+
 def _sources(con, sources, need: int) -> list:
     out = []
     for s in sources or []:
@@ -108,7 +112,7 @@ def _sources(con, sources, need: int) -> list:
         raise ArepoError(("A contradiction is two things that don't agree, so it cites at least two things in the record, one for each side: "
                           if need > 1 else "It must rest on at least one thing in the record: ") + SOURCES + ". Nothing was proposed.")
     from .notes import described, what_is
-    thinking = [f"{s} ({described(what_is(con, s))})" for s in out if what_is(con, s) in ("note", "front", "evidence wanted", "draft")]
+    thinking = [f"{s} ({described(what_is(con, s))})" for s in out if what_is(con, s) in WORKBENCH_KINDS]
     if thinking:
         raise ArepoError(f"{', '.join(thinking)}: thinking and work product, not part of the record, so not a source. Cite the page, banked entry, "
                          "letter, fact or statement it rests on. Nothing was proposed.")
@@ -146,7 +150,7 @@ def _propose(con, kind: str, payload: dict, proposed_by: str, title: str, commit
 
 def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str = None, sources, proposed_by: str, due_time=None, rule=None,
                   due_text=None, due_second_zone=None, kind=None, starts_on=None, ends_on=None, condition_text=None,
-                  owner=None) -> dict:
+                  owner=None, commit: bool = True) -> dict:
     """A new live date: a deadline, a hearing, a response due. due_date is the day in the case's first time zone. One date
     per clock. kind 'window' (from starts_on to ends_on; due_date is its first day) or 'condition' (condition_text says what
     has to happen first; it may have no date yet). owner: whose move it is."""
@@ -178,7 +182,7 @@ def propose_clock(con: sqlite3.Connection, *, label: str, due_date: str = None, 
     payload = {"label": label, "due_date": due_date, "due_time": due_time, "due_text": due_text, "rule": rule,
                "due_second_zone": (due_second_zone or "").strip() or None, "sources": src,
                **{k: v for k, v in shape.items() if v}, **({"owner": owner.strip()} if (owner or "").strip() else {})}
-    return _propose(con, "clock", payload, proposed_by, label)
+    return _propose(con, "clock", payload, proposed_by, label, commit=commit)
 
 
 def _one_day(words: str, due_date) -> None:

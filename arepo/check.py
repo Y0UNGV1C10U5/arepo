@@ -39,6 +39,7 @@ def _logged(con: sqlite3.Connection) -> dict:
            "note_links": set(), "lane_links": set(), "hung": [], "front_changes": {}, "taken_out": {}}
     lane_actions = {f"{ln.name}-{x}": ln.name for ln in lanes.LANES for x in ("add", "edit")}
     bulk = {"notes-from-legacy": "note", **{a: ln.name for a, ln in lanes.BULK_ACTIONS.items()}}
+    lane_links = {f"{ln.name}-link" for ln in lanes.LANES}
     from .erase import audit_details
     for action, obj, d in audit_details(con):
         if action in ("note-add", "note-edit") or action in lane_actions:
@@ -58,7 +59,7 @@ def _logged(con: sqlite3.Connection) -> dict:
         elif action == "hang-theories":
             for nid, targets in (d.get("by_front_column") or {}).items():
                 out["note_links"] |= {(nid, t) for t in targets}
-        elif action in ("evidence-link", "lane-link"):
+        elif action in ("evidence-link", "lane-link") or action in lane_links:
             out["lane_links"] |= {(obj, t) for t in d.get("targets") or []}
         elif action == "front-link":
             out["hung"] += [(obj, t) for t in d.get("hung") or []]
@@ -570,10 +571,19 @@ def run_check(con: sqlite3.Connection, files: bool = True):
                 "record it with 'arepo draft-file'.")
         else:
             say(f"  ✓ All {len(draft_files)} recorded draft files are where they were, and unchanged.")
+    from . import tables      # docket, discovery, authorities and costs each say what is wrong with their own rows (empty until their parts land)
+    for line in tables.problems(con):
+        blocking += 1
+        say(f"  ✗ {line}")
     n_st = kept["statements"]
 
     say("")
     say("Things to know (they don't turn the strip red):")
+    table_counts = tables.counts(con)
+    if table_counts:
+        reported["tables"] = table_counts
+        for name, c in table_counts.items():
+            say(f"  • {name}: " + ", ".join(f"{v} {k}" for k, v in c.items()) + ".")
 
     no_ref = q("SELECT count(*) FROM facts f WHERE f.status = 'imported' AND NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact_id = f.fact_id)")
     reported["facts_without_any_reference"] = no_ref

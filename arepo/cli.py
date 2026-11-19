@@ -1298,6 +1298,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_taken_out)
 
     from .evidence import STATES as EV_STATES
+    from . import tables      # each table adds its own verbs (none until its part lands)
+    tables.add_all_parsers(sub, _db_arg)
+
     s = sub.add_parser("evidence", help="The evidence-wanted list (every item by default, each with the old record's own words).")
     _db_arg(s)
     s.add_argument("--state", default="all", choices=("live", "all") + EV_STATES)

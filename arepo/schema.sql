@@ -1,4 +1,4 @@
--- Arepo case database, schema version 11 (see the notes on each version below). One database file holds one case.
+-- Arepo case database, schema version 12 (see the notes on each version below). One database file holds one case.
 -- Version 2 added machine-read OCR text to the bank, document status and where a file is held,
 -- the record of files received from a backup or delivery, and the list of open items.
 -- Version 3 adds the fingerprint of each held file and how it was matched, so the checker can prove files are unchanged.
@@ -12,6 +12,8 @@
 -- every version of the row is kept, with why it changed, who ticked it and what the change rests on; a clock gets a
 -- status (a vacated hearing stops being live); and no clock, letter or contradiction is ever deleted.
 -- Version 11 (R101, erase for good) adds the table erasing and lets only arepo.erase pass the 'never delete' triggers.
+-- Version 12 adds four tables beside the evidence-wanted list, each kept like it (every version kept, none deleted but by an erase for
+-- good): docket, discovery, authorities (with authority_uses) and costs. No existing table changes.
 -- Free text is kept word for word. Ids are stable strings. Times are ISO 8601 with a zone.
 
 PRAGMA foreign_keys = ON;
@@ -1144,3 +1146,338 @@ CREATE TRIGGER IF NOT EXISTS proposals_no_delete BEFORE DELETE ON proposals WHEN
 BEGIN SELECT RAISE(ABORT, 'Proposals are kept, decided or not.'); END;
 CREATE TRIGGER IF NOT EXISTS proposals_no_replace BEFORE INSERT ON proposals WHEN EXISTS (SELECT 1 FROM proposals WHERE proposal_id = NEW.proposal_id)
 BEGIN SELECT RAISE(ABORT, 'A proposal is kept as it was proposed: one can''t be written over.'); END;
+
+-- ---------------------------------------------------------------------------------------------- version 12: the four tables
+-- Docket: one row per entry in the court's register of actions. Changed by the Record and court lane only; a working record, never a fact.
+-- Ids DK1, DK2, ... Paper columns hold plain ids (no foreign key), checked in code and by the checker.
+CREATE TABLE IF NOT EXISTS docket (
+  docket_id      TEXT PRIMARY KEY,
+  roa_no         TEXT,
+  filed_on       TEXT NOT NULL,
+  entry_text     TEXT NOT NULL,
+  entry_kind     TEXT NOT NULL CHECK (entry_kind IN ('filing', 'order', 'minute order', 'notice', 'hearing set', 'judgment', 'proof of service', 'other', 'not sorted')),
+  party          TEXT,
+  doc_id         TEXT,
+  first_stamp    TEXT,
+  last_stamp     TEXT,
+  register_stamp TEXT,
+  state          TEXT NOT NULL CHECK (state IN ('paper held', 'paper not held', 'no paper', 'set aside')),
+  came_from      TEXT,
+  version        INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  CHECK (doc_id IS NOT NULL OR register_stamp IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS docket_versions (
+  docket_id      TEXT NOT NULL REFERENCES docket(docket_id),
+  version        INTEGER NOT NULL,
+  roa_no         TEXT,
+  filed_on       TEXT NOT NULL,
+  entry_text     TEXT NOT NULL,
+  entry_kind     TEXT NOT NULL,
+  party          TEXT,
+  doc_id         TEXT,
+  first_stamp    TEXT,
+  last_stamp     TEXT,
+  register_stamp TEXT,
+  state          TEXT NOT NULL,
+  came_from      TEXT,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  PRIMARY KEY (docket_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS docket_roa_no ON docket(roa_no) WHERE roa_no IS NOT NULL;
+CREATE INDEX IF NOT EXISTS docket_filed_on ON docket(filed_on);
+CREATE INDEX IF NOT EXISTS docket_doc ON docket(doc_id);
+CREATE TRIGGER IF NOT EXISTS docket_start_at_one BEFORE INSERT ON docket WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new docket entry starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_keep_first AFTER INSERT ON docket
+BEGIN
+  INSERT INTO docket_versions(docket_id, version, roa_no, filed_on, entry_text, entry_kind, party, doc_id, first_stamp, last_stamp, register_stamp, state, came_from, changed_at, changed_by, why)
+  VALUES (NEW.docket_id, NEW.version, NEW.roa_no, NEW.filed_on, NEW.entry_text, NEW.entry_kind, NEW.party, NEW.doc_id, NEW.first_stamp, NEW.last_stamp, NEW.register_stamp, NEW.state, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS docket_one_version_at_a_time BEFORE UPDATE ON docket
+WHEN NEW.version != OLD.version + 1 OR NEW.docket_id != OLD.docket_id
+BEGIN SELECT RAISE(ABORT, 'A docket entry changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_keep_each AFTER UPDATE ON docket
+BEGIN
+  INSERT INTO docket_versions(docket_id, version, roa_no, filed_on, entry_text, entry_kind, party, doc_id, first_stamp, last_stamp, register_stamp, state, came_from, changed_at, changed_by, why)
+  VALUES (NEW.docket_id, NEW.version, NEW.roa_no, NEW.filed_on, NEW.entry_text, NEW.entry_kind, NEW.party, NEW.doc_id, NEW.first_stamp, NEW.last_stamp, NEW.register_stamp, NEW.state, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS docket_no_delete BEFORE DELETE ON docket WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.docket_id))
+BEGIN SELECT RAISE(ABORT, 'Docket entries are kept. Change one by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_versions_no_update BEFORE UPDATE ON docket_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a docket entry is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_versions_no_delete BEFORE DELETE ON docket_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.docket_id))
+BEGIN SELECT RAISE(ABORT, 'Every version of a docket entry is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_no_replace BEFORE INSERT ON docket WHEN EXISTS (SELECT 1 FROM docket WHERE docket_id = NEW.docket_id)
+BEGIN SELECT RAISE(ABORT, 'Docket entries are kept: one can''t be written over. A docket entry changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS docket_versions_no_replace BEFORE INSERT ON docket_versions
+WHEN EXISTS (SELECT 1 FROM docket_versions WHERE docket_id = NEW.docket_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a docket entry is kept as it was written.'); END;
+
+
+-- Discovery: every request, response and deposition, in both directions. Changed by the Discovery lane only; a working record, never a fact.
+-- Ids DV1, DV2, ... due_on, rule_text and clock_proposal are written only by the clock tools; the clock itself is never here.
+CREATE TABLE IF NOT EXISTS discovery (
+  discovery_id   TEXT PRIMARY KEY,
+  role           TEXT NOT NULL CHECK (role IN ('request','response','deposition')),
+  direction      TEXT NOT NULL CHECK (direction IN ('ours to them','theirs to us')),
+  kind           TEXT NOT NULL CHECK (kind IN ('interrogatories', 'requests for production', 'requests for admission', 'requests for inspection', 'deposition notice', 'subpoena', 'other')),
+  set_no         TEXT,
+  title          TEXT NOT NULL,
+  party          TEXT,
+  in_reply_to    TEXT,
+  draft_id       TEXT,
+  paper_doc      TEXT,
+  transcript_doc TEXT,
+  proof_stamp    TEXT,
+  served_on      TEXT,
+  served_how     TEXT,
+  due_on         TEXT,
+  rule_text      TEXT,
+  event_on       TEXT,
+  clock_proposal TEXT,
+  status         TEXT NOT NULL CHECK (status IN ('planned', 'served', 'noticed', 'responded', 'in dispute', 'taken', 'transcript held', 'done', 'cancelled', 'withdrawn')),
+  body           TEXT,
+  came_from      TEXT,
+  version        INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT
+);
+CREATE TABLE IF NOT EXISTS discovery_versions (
+  discovery_id   TEXT NOT NULL REFERENCES discovery(discovery_id),
+  version        INTEGER NOT NULL,
+  role           TEXT NOT NULL,
+  direction      TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  set_no         TEXT,
+  title          TEXT NOT NULL,
+  party          TEXT,
+  in_reply_to    TEXT,
+  draft_id       TEXT,
+  paper_doc      TEXT,
+  transcript_doc TEXT,
+  proof_stamp    TEXT,
+  served_on      TEXT,
+  served_how     TEXT,
+  due_on         TEXT,
+  rule_text      TEXT,
+  event_on       TEXT,
+  clock_proposal TEXT,
+  status         TEXT NOT NULL,
+  body           TEXT,
+  came_from      TEXT,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  PRIMARY KEY (discovery_id, version)
+);
+CREATE INDEX IF NOT EXISTS discovery_reply ON discovery(in_reply_to);
+CREATE INDEX IF NOT EXISTS discovery_paper ON discovery(paper_doc);
+CREATE TRIGGER IF NOT EXISTS discovery_start_at_one BEFORE INSERT ON discovery WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new discovery item starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_keep_first AFTER INSERT ON discovery
+BEGIN
+  INSERT INTO discovery_versions(discovery_id, version, role, direction, kind, set_no, title, party, in_reply_to, draft_id, paper_doc, transcript_doc, proof_stamp, served_on, served_how, due_on, rule_text, event_on, clock_proposal, status, body, came_from, changed_at, changed_by, why)
+  VALUES (NEW.discovery_id, NEW.version, NEW.role, NEW.direction, NEW.kind, NEW.set_no, NEW.title, NEW.party, NEW.in_reply_to, NEW.draft_id, NEW.paper_doc, NEW.transcript_doc, NEW.proof_stamp, NEW.served_on, NEW.served_how, NEW.due_on, NEW.rule_text, NEW.event_on, NEW.clock_proposal, NEW.status, NEW.body, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS discovery_one_version_at_a_time BEFORE UPDATE ON discovery
+WHEN NEW.version != OLD.version + 1 OR NEW.discovery_id != OLD.discovery_id
+BEGIN SELECT RAISE(ABORT, 'A discovery item changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_keep_each AFTER UPDATE ON discovery
+BEGIN
+  INSERT INTO discovery_versions(discovery_id, version, role, direction, kind, set_no, title, party, in_reply_to, draft_id, paper_doc, transcript_doc, proof_stamp, served_on, served_how, due_on, rule_text, event_on, clock_proposal, status, body, came_from, changed_at, changed_by, why)
+  VALUES (NEW.discovery_id, NEW.version, NEW.role, NEW.direction, NEW.kind, NEW.set_no, NEW.title, NEW.party, NEW.in_reply_to, NEW.draft_id, NEW.paper_doc, NEW.transcript_doc, NEW.proof_stamp, NEW.served_on, NEW.served_how, NEW.due_on, NEW.rule_text, NEW.event_on, NEW.clock_proposal, NEW.status, NEW.body, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS discovery_no_delete BEFORE DELETE ON discovery WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.discovery_id))
+BEGIN SELECT RAISE(ABORT, 'Discovery items are kept. Change one by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_versions_no_update BEFORE UPDATE ON discovery_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a discovery item is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_versions_no_delete BEFORE DELETE ON discovery_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.discovery_id))
+BEGIN SELECT RAISE(ABORT, 'Every version of a discovery item is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_no_replace BEFORE INSERT ON discovery WHEN EXISTS (SELECT 1 FROM discovery WHERE discovery_id = NEW.discovery_id)
+BEGIN SELECT RAISE(ABORT, 'Discovery items are kept: one can''t be written over. A discovery item changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS discovery_versions_no_replace BEFORE INSERT ON discovery_versions
+WHEN EXISTS (SELECT 1 FROM discovery_versions WHERE discovery_id = NEW.discovery_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a discovery item is kept as it was written.'); END;
+
+
+-- Authorities: each case, statute or rule relied on, checked once, linked to where it is used (authority_uses, below). Changed by the
+-- Strategy and Drafting and filing lanes; a working record, never a fact. Ids AU1, AU2, ...
+CREATE TABLE IF NOT EXISTS authorities (
+  authority_id   TEXT PRIMARY KEY,
+  kind           TEXT NOT NULL CHECK (kind IN ('case', 'statute', 'rule', 'regulation', 'other')),
+  citation       TEXT NOT NULL,
+  name           TEXT,
+  pinpoint       TEXT,
+  says           TEXT,
+  quote          TEXT,
+  copy_doc       TEXT,
+  copy_stamp     TEXT,
+  status         TEXT NOT NULL CHECK (status IN ('not checked', 'checked', 'needs re-check', 'dropped')),
+  good_law       TEXT NOT NULL CHECK (good_law IN ('not known', 'good law', 'questioned', 'overruled or superseded')),
+  checked_by     TEXT,
+  checked_at     TEXT,
+  how_checked    TEXT,
+  good_law_note  TEXT,
+  came_from      TEXT,
+  version        INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT
+);
+CREATE TABLE IF NOT EXISTS authority_versions (
+  authority_id   TEXT NOT NULL REFERENCES authorities(authority_id),
+  version        INTEGER NOT NULL,
+  kind           TEXT NOT NULL,
+  citation       TEXT NOT NULL,
+  name           TEXT,
+  pinpoint       TEXT,
+  says           TEXT,
+  quote          TEXT,
+  copy_doc       TEXT,
+  copy_stamp     TEXT,
+  status         TEXT NOT NULL,
+  good_law       TEXT NOT NULL,
+  checked_by     TEXT,
+  checked_at     TEXT,
+  how_checked    TEXT,
+  good_law_note  TEXT,
+  came_from      TEXT,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  PRIMARY KEY (authority_id, version)
+);
+CREATE INDEX IF NOT EXISTS authorities_copy ON authorities(copy_doc);
+CREATE TRIGGER IF NOT EXISTS authority_start_at_one BEFORE INSERT ON authorities WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new authority starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_keep_first AFTER INSERT ON authorities
+BEGIN
+  INSERT INTO authority_versions(authority_id, version, kind, citation, name, pinpoint, says, quote, copy_doc, copy_stamp, status, good_law, checked_by, checked_at, how_checked, good_law_note, came_from, changed_at, changed_by, why)
+  VALUES (NEW.authority_id, NEW.version, NEW.kind, NEW.citation, NEW.name, NEW.pinpoint, NEW.says, NEW.quote, NEW.copy_doc, NEW.copy_stamp, NEW.status, NEW.good_law, NEW.checked_by, NEW.checked_at, NEW.how_checked, NEW.good_law_note, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS authority_one_version_at_a_time BEFORE UPDATE ON authorities
+WHEN NEW.version != OLD.version + 1 OR NEW.authority_id != OLD.authority_id
+BEGIN SELECT RAISE(ABORT, 'An authority changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_keep_each AFTER UPDATE ON authorities
+BEGIN
+  INSERT INTO authority_versions(authority_id, version, kind, citation, name, pinpoint, says, quote, copy_doc, copy_stamp, status, good_law, checked_by, checked_at, how_checked, good_law_note, came_from, changed_at, changed_by, why)
+  VALUES (NEW.authority_id, NEW.version, NEW.kind, NEW.citation, NEW.name, NEW.pinpoint, NEW.says, NEW.quote, NEW.copy_doc, NEW.copy_stamp, NEW.status, NEW.good_law, NEW.checked_by, NEW.checked_at, NEW.how_checked, NEW.good_law_note, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS authority_no_delete BEFORE DELETE ON authorities WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.authority_id))
+BEGIN SELECT RAISE(ABORT, 'Authorities are kept. Change one by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_versions_no_update BEFORE UPDATE ON authority_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a authority is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_versions_no_delete BEFORE DELETE ON authority_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.authority_id))
+BEGIN SELECT RAISE(ABORT, 'Every version of a authority is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_no_replace BEFORE INSERT ON authorities WHEN EXISTS (SELECT 1 FROM authorities WHERE authority_id = NEW.authority_id)
+BEGIN SELECT RAISE(ABORT, 'Authorities are kept: one can''t be written over. An authority changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_versions_no_replace BEFORE INSERT ON authority_versions
+WHEN EXISTS (SELECT 1 FROM authority_versions WHERE authority_id = NEW.authority_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a authority is kept as it was written.'); END;
+
+
+-- Where an authority is used: a draft (DR#), a front (FR#) or a note (N#), and where in it. Kept as made like `depends`: only the end of a use
+-- may be written, once; a use is deleted only by an erase for good (of the authority, or of what it is used in).
+CREATE TABLE IF NOT EXISTS authority_uses (
+  authority_id TEXT NOT NULL,
+  used_in      TEXT NOT NULL,
+  file_no      INTEGER,
+  where_text   TEXT NOT NULL,
+  added_at     TEXT NOT NULL,
+  added_by     TEXT NOT NULL,
+  ended_at     TEXT,
+  ended_by     TEXT,
+  ended_why    TEXT,
+  PRIMARY KEY (authority_id, used_in, where_text),
+  CHECK (authority_id != used_in)
+);
+CREATE INDEX IF NOT EXISTS authority_uses_in ON authority_uses(used_in);
+CREATE TRIGGER IF NOT EXISTS authority_uses_only_ended BEFORE UPDATE ON authority_uses
+WHEN NOT (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND NEW.authority_id = OLD.authority_id AND NEW.used_in = OLD.used_in
+          AND NEW.where_text = OLD.where_text AND NEW.file_no IS OLD.file_no AND NEW.added_at = OLD.added_at AND NEW.added_by = OLD.added_by)
+BEGIN SELECT RAISE(ABORT, 'A use of an authority is kept as it was made; one that no longer holds is ended, once.'); END;
+CREATE TRIGGER IF NOT EXISTS authority_uses_no_delete BEFORE DELETE ON authority_uses WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.authority_id, OLD.used_in))
+BEGIN SELECT RAISE(ABORT, 'A use of an authority is kept as it was made; one that no longer holds is ended, not deleted.'); END;
+
+-- Costs: what Andy has paid and what is claimed from the other side, each tied to a document in the record. Changed by the Settlement lane
+-- only; a working record, never a fact. Ids CT1, CT2, ... Amounts are whole cents; totals are worked out when read, never stored.
+CREATE TABLE IF NOT EXISTS costs (
+  cost_id        TEXT PRIMARY KEY,
+  direction      TEXT NOT NULL CHECK (direction IN ('paid by us','claimed from other side')),
+  category       TEXT NOT NULL,
+  description    TEXT NOT NULL,
+  amount_cents   INTEGER NOT NULL CHECK (amount_cents >= 0),
+  currency       TEXT NOT NULL DEFAULT 'USD',
+  incurred_on    TEXT NOT NULL,
+  payee          TEXT,
+  proof_doc      TEXT NOT NULL,
+  proof_stamp    TEXT,
+  status         TEXT NOT NULL CHECK (status IN ('paid', 'refunded', 'claimed', 'allowed', 'reduced', 'disallowed', 'recovered', 'withdrawn')),
+  allowed_cents  INTEGER CHECK (allowed_cents IS NULL OR allowed_cents >= 0),
+  ruling_stamp   TEXT,
+  paid_on        TEXT,
+  came_from      TEXT,
+  version        INTEGER NOT NULL,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  CHECK ((direction = 'paid by us' AND status IN ('paid', 'refunded')) OR (direction = 'claimed from other side' AND status IN ('claimed', 'allowed', 'reduced', 'disallowed', 'recovered', 'withdrawn')))
+);
+CREATE TABLE IF NOT EXISTS cost_versions (
+  cost_id        TEXT NOT NULL REFERENCES costs(cost_id),
+  version        INTEGER NOT NULL,
+  direction      TEXT NOT NULL,
+  category       TEXT NOT NULL,
+  description    TEXT NOT NULL,
+  amount_cents   INTEGER NOT NULL,
+  currency       TEXT NOT NULL,
+  incurred_on    TEXT NOT NULL,
+  payee          TEXT,
+  proof_doc      TEXT NOT NULL,
+  proof_stamp    TEXT,
+  status         TEXT NOT NULL,
+  allowed_cents  INTEGER,
+  ruling_stamp   TEXT,
+  paid_on        TEXT,
+  came_from      TEXT,
+  changed_at     TEXT NOT NULL,
+  changed_by     TEXT NOT NULL,
+  why            TEXT,
+  PRIMARY KEY (cost_id, version)
+);
+CREATE INDEX IF NOT EXISTS costs_proof ON costs(proof_doc);
+CREATE INDEX IF NOT EXISTS costs_status ON costs(direction, status);
+CREATE TRIGGER IF NOT EXISTS cost_start_at_one BEFORE INSERT ON costs WHEN NEW.version != 1
+BEGIN SELECT RAISE(ABORT, 'A new cost starts at version 1.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_keep_first AFTER INSERT ON costs
+BEGIN
+  INSERT INTO cost_versions(cost_id, version, direction, category, description, amount_cents, currency, incurred_on, payee, proof_doc, proof_stamp, status, allowed_cents, ruling_stamp, paid_on, came_from, changed_at, changed_by, why)
+  VALUES (NEW.cost_id, NEW.version, NEW.direction, NEW.category, NEW.description, NEW.amount_cents, NEW.currency, NEW.incurred_on, NEW.payee, NEW.proof_doc, NEW.proof_stamp, NEW.status, NEW.allowed_cents, NEW.ruling_stamp, NEW.paid_on, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS cost_one_version_at_a_time BEFORE UPDATE ON costs
+WHEN NEW.version != OLD.version + 1 OR NEW.cost_id != OLD.cost_id
+BEGIN SELECT RAISE(ABORT, 'A cost changes only by adding a new version; every version is kept.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_keep_each AFTER UPDATE ON costs
+BEGIN
+  INSERT INTO cost_versions(cost_id, version, direction, category, description, amount_cents, currency, incurred_on, payee, proof_doc, proof_stamp, status, allowed_cents, ruling_stamp, paid_on, came_from, changed_at, changed_by, why)
+  VALUES (NEW.cost_id, NEW.version, NEW.direction, NEW.category, NEW.description, NEW.amount_cents, NEW.currency, NEW.incurred_on, NEW.payee, NEW.proof_doc, NEW.proof_stamp, NEW.status, NEW.allowed_cents, NEW.ruling_stamp, NEW.paid_on, NEW.came_from, NEW.changed_at, NEW.changed_by, NEW.why);
+END;
+CREATE TRIGGER IF NOT EXISTS cost_no_delete BEFORE DELETE ON costs WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.cost_id))
+BEGIN SELECT RAISE(ABORT, 'Costs are kept. Change one by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_versions_no_update BEFORE UPDATE ON cost_versions
+BEGIN SELECT RAISE(ABORT, 'Every version of a cost is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_versions_no_delete BEFORE DELETE ON cost_versions WHEN NOT EXISTS (SELECT 1 FROM erasing WHERE item_id IN (OLD.cost_id))
+BEGIN SELECT RAISE(ABORT, 'Every version of a cost is kept as it was written.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_no_replace BEFORE INSERT ON costs WHEN EXISTS (SELECT 1 FROM costs WHERE cost_id = NEW.cost_id)
+BEGIN SELECT RAISE(ABORT, 'Costs are kept: one can''t be written over. A cost changes only by adding a version.'); END;
+CREATE TRIGGER IF NOT EXISTS cost_versions_no_replace BEFORE INSERT ON cost_versions
+WHEN EXISTS (SELECT 1 FROM cost_versions WHERE cost_id = NEW.cost_id AND version = NEW.version)
+BEGIN SELECT RAISE(ABORT, 'Every version of a cost is kept as it was written.'); END;
+
+

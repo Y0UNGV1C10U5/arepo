@@ -40,7 +40,7 @@ BACKUPS = ("Backups", "arepo")
 # Log lines that name a thing among many and hold none of its words (the bulk loads, the migration, the progress marks):
 # they are left alone, and the check excuses what they say about a thing that has since been erased.
 LEAVE = {"migrate", "progress", "labels-from-legacy", "notes-from-legacy", "fronts-from-legacy", "evidence-from-legacy",
-         "drafts-seed", "hang-theories", "fingerprint", "channel-read", "setting", "report-written", "take-out", "bring-back", "scrub"}
+         "drafts-seed", "docket-load", "hang-theories", "fingerprint", "channel-read", "setting", "report-written", "take-out", "bring-back", "scrub"}
 # The part of a blanked line that proves things about OTHER things: fingerprints, versions and ids (never free words).
 CARRY = ("version", "sha256", "stamp", "file_no", "file_sha256", "prints", "prints_sha256", "targets", "hung", "rests_on",
          "by_front_column", "changes", "links")
@@ -49,7 +49,8 @@ WORKBENCH = ("working note", "evidence-wanted item", "front", "ruling", "decisio
 LINKS = (("note_links", "note_id = ? OR target_id = ?", 2, ("note_id", "target_id")),
          ("lane_links", "from_id = ? OR target_id = ?", 2, ("from_id", "target_id")),
          ("front_changes", "front_id = ? OR item_id = ?", 2, ("front_id", "item_id")),
-         ("depends", "from_id = ? OR on_id = ?", 2, ("from_id", "on_id")))
+         ("depends", "from_id = ? OR on_id = ?", 2, ("from_id", "on_id")),
+         ("authority_uses", "authority_id = ? OR used_in = ?", 2, ("authority_id", "used_in")))
 NOT_BUILT = "Erasing {kind} for good isn't built yet. Taking it out of view works. Nothing was changed."
 
 
@@ -362,7 +363,7 @@ def _blockers(con, specs: list, ids: set) -> list:
     out = []
     for s in specs:
         for r in hidden._rests_on(con, s["kind"], s["id"], ids):
-            if r["side"] == "record":
+            if r["side"] in ("record", "table"):      # a docket, discovery or cost row resting on it: named in the same command, or it stays
                 out.append({**r, "of": s["id"]})
         if s["kind"] == "working note":
             for (n,) in con.execute("SELECT note_id FROM notes WHERE merged_into = ?", (s["id"],)):
@@ -677,6 +678,22 @@ def _validated(con, ids, why, preview_sha256, and_originals, _ignore=()) -> dict
     return {"plan": plan, "originals": _check_originals(con, plan["specs"], and_originals)}
 
 
+def _clear_what_names_them(con, ids: set, who: str) -> None:
+    """What names an erased thing by a column that is cleared, not erased: an authority's copy (and it drops to needs re-check), a
+    response's request, a discovery item's draft. Each gets a new version with the column empty (the old versions keep the id: HISTORY)."""
+    from . import lanes
+    marks = ",".join("?" * len(ids))
+    args = tuple(sorted(ids))
+    for (a,) in con.execute(f"SELECT authority_id FROM authorities WHERE (copy_doc IN ({marks}) OR copy_stamp IN ({marks})) AND authority_id NOT IN ({marks})", args * 3).fetchall():
+        change = {"copy_doc": lanes.CLEAR, "copy_stamp": lanes.CLEAR}
+        if con.execute("SELECT status FROM authorities WHERE authority_id = ?", (a,)).fetchone()[0] == "checked":
+            change["status"] = "needs re-check"
+        lanes.update(con, lanes.AUTHORITY, a, change, who=who, why="the copy it pointed at was erased for good")
+    for col, what in (("in_reply_to", "the request it answered"), ("draft_id", "its draft")):
+        for (d,) in con.execute(f"SELECT discovery_id FROM discovery WHERE {col} IN ({marks}) AND discovery_id NOT IN ({marks})", args * 2).fetchall():
+            lanes.update(con, lanes.DISCOVERY, d, {col: lanes.CLEAR}, who=who, why=f"{what} was erased for good")
+
+
 def _transaction(con, plan, originals, who, why, fp) -> dict:
     specs = plan["specs"]
     ids = set()
@@ -691,6 +708,7 @@ def _transaction(con, plan, originals, who, why, fp) -> dict:
         if s["kind"] == "front":
             for (d,) in con.execute("SELECT draft_id FROM drafts WHERE front_id = ? AND draft_id NOT IN (%s)" % ",".join("?" * len(ids)), (s["id"], *ids)).fetchall():
                 lanes.update(con, lanes.DRAFT, d, {"front_id": lanes.CLEAR}, who=who, why=f"its front {s['id']} was erased")
+    _clear_what_names_them(con, ids, who)
     con.execute("PRAGMA defer_foreign_keys = ON")      # a statement and the note it came from may go in either order: checked at the end
     con.create_function("arepo_erasing", 0, lambda: 1)  # the one connection the table `erasing` accepts rows from (see schema.sql)
     try:
@@ -786,10 +804,16 @@ def finish(con: sqlite3.Connection) -> dict:
 
 ID_COLUMNS = ("note_id", "target_id", "front_id", "item_id", "ruling_id", "decision_id", "draft_id", "from_id", "on_id", "object_id",
               "proposal_id", "row_id", "fact_id", "statement_id", "doc_id", "page_id", "stamp", "bank_id", "render_id", "corr_id",
-              "d_id", "clock_id", "from_proposal", "from_note", "replaces", "intake_doc")
+              "d_id", "clock_id", "from_proposal", "from_note", "replaces", "intake_doc",
+              # the four tables of format 12: their own ids, and every column that holds another thing's id (see hidden.PAPER_COLUMNS)
+              "docket_id", "discovery_id", "authority_id", "cost_id", "used_in", "paper_doc", "transcript_doc", "proof_doc", "proof_stamp",
+              "copy_doc", "copy_stamp", "register_stamp", "first_stamp", "last_stamp", "ruling_stamp", "in_reply_to", "clock_proposal")
 
 
-HISTORY = {("draft_versions", "front_id")}      # an earlier version of a draft says which front it was on: that is the draft's history, and an id only
+# an earlier version of a draft says which front it was on: that is the draft's history, and an id only. The same for the columns the
+# erase CLEARS by a new version (an authority's copy, a response's request, a discovery item's draft): the old versions keep the ids.
+HISTORY = {("draft_versions", "front_id"), ("authority_versions", "copy_doc"), ("authority_versions", "copy_stamp"),
+           ("discovery_versions", "in_reply_to"), ("discovery_versions", "draft_id")}
 
 
 def problems(con: sqlite3.Connection, files: bool = True) -> list:

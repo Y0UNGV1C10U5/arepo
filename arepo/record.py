@@ -384,6 +384,10 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
                     out["note"] = (f"{i} has changed by ticked changes; it's at version {r['version']}. Every earlier version is "
                                    "kept, with why it changed, who ticked it and what it rests on.")
                 return out
+    from .tables import open_by_id        # DK (docket), DV (discovery), AU (authorities), CT (costs): before the fall-through to a page
+    page = open_by_id(con, i, history)
+    if page is not None:
+        return page
     if re.match(r"^DOC\d+$", i):
         d = con.execute("SELECT * FROM documents WHERE doc_id = ?", (i,)).fetchone()
         if d:
