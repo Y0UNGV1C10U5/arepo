@@ -443,7 +443,7 @@ def problems(con: sqlite3.Connection) -> list:
             elif not resolves and r["state"] == "paper held":
                 out.append(f"{i} is marked paper held, but it names no document in the record: it should be paper not held or no paper.")
         try:
-            check_date(r["filed_on"], "filed_on")
+            check_date(r["filed_on"], "filed_on", stored=True)
         except ArepoError:
             out.append(f"{i}: filed_on {r['filed_on']} isn't a real calendar day.")
         if r["roa_no"]:

@@ -427,7 +427,7 @@ def list_costs(con: sqlite3.Connection, direction=None, status: str = "all") -> 
 # ------------------------------------------------------------------------------------------------------------------ the checker
 def _real_date(s) -> bool:
     try:
-        check_date(s)
+        check_date(s, stored=True)
         return True
     except ArepoError:
         return False

@@ -58,8 +58,8 @@ def _today() -> dt.date:
 
 # -------------------------------------------------------------------------------------------------------------- the arithmetic (P8)
 def _whole(n, what: str) -> int:
-    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-        raise ArepoError(f"{what} is a whole number of calendar days, 0 or more (not {n!r}). Nothing was proposed.")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 36500:
+        raise ArepoError(f"{what} is a whole number of calendar days, 0 to 36500 (not {n!r}). Nothing was proposed.")
     return n
 
 
@@ -68,7 +68,18 @@ def _day(s, what: str) -> dt.date:
     return dt.date.fromisoformat(check_date(s, what))
 
 
-def count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calendar", due_date=None, rolled_reason=None) -> dict:
+def count_due(*args, **kw) -> dict:
+    """See _count_due. A sum that runs off the calendar is refused in plain words, not left as a Python error."""
+    try:
+        out = _count_due(*args, **kw)
+        if int(out["due_date"][:4]) > 2999:
+            raise OverflowError
+        return out
+    except OverflowError:
+        raise ArepoError("That count runs past the last day Arepo can hold (the year 2999). Check the day it was served and the days counted. Nothing was proposed.") from None
+
+
+def _count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calendar", due_date=None, rolled_reason=None) -> dict:
     """The day a response falls due, with the working shown. Only plain calendar days are added here; Arepo has no court-day or
     holiday table. A counted Saturday or Sunday moves to the Monday after it, exactly; any other later day needs rolled_reason in words;
     an earlier day is refused. extra_days_kind 'court' with extra days is not worked out: the caller gives due_date and rolled_reason
@@ -655,7 +666,7 @@ def open_one(con, row_id: str, history: bool = False) -> dict:
 # --------------------------------------------------------------------------------------------------------- the checker's part
 def _real_day(s) -> bool:
     try:
-        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", s or "")) and bool(dt.date.fromisoformat(s))
+        return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s or "")) and bool(dt.date.fromisoformat(s))
     except ValueError:
         return False
 

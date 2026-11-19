@@ -621,7 +621,7 @@ def _is_date(s) -> bool:
         dt.date.fromisoformat(s or "")
     except ValueError:
         return False
-    return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", s))
+    return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s))
 
 
 def _version_problems(v, p, new_checks=frozenset()) -> list:

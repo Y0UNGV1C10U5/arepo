@@ -204,3 +204,47 @@ def test_a_name_that_only_looks_like_the_owners_is_the_owners(lanes_db, who):
         au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who=who)
     assert con.execute("SELECT checked_by FROM authorities WHERE authority_id = ?", (aid,)).fetchone()[0] is None
     au.check_authority(con, aid, says="Zq", how_checked="read on the court's site, no copy kept", who="Hermes (not Anders)")
+
+
+# ---- breaks 6 and 7: a date is ASCII digits, a real day in range; anything else is refused in Arepo's own words
+@pytest.mark.parametrize("bad", ["２０２６-１１-０２", "2026-11-0٢", "9999-12-31", "0001-01-01", "2026-13-01", "2026-02-30", "2026-1-2", "", "tomorrow"])
+def test_check_date_refuses_what_is_not_a_plain_real_day(bad):
+    with pytest.raises(ArepoError):
+        clk.check_date(bad)
+
+
+def test_check_date_still_takes_a_plain_day():
+    assert clk.check_date(" 2026-12-03 ") == "2026-12-03" and clk.check_date("2999-12-31") == "2999-12-31"
+
+
+@pytest.mark.parametrize("kw", [dict(served_on="2999-12-31", days=36500), dict(served_on="2026-11-02", days=36501), dict(served_on="2026-11-02", days=1, extra_days=-1),
+                                dict(served_on="2026-11-02", days=True), dict(served_on="２０２６-１１-０２", days=3)])
+def test_a_count_off_the_calendar_is_refused_as_an_arepo_error(kw):
+    with pytest.raises(ArepoError):
+        dv.count_due(**kw)
+
+
+# ---- the tighter date rule is for what is written now: a day a record ALREADY holds never stops the format step or the check
+def test_a_format_11_record_holding_a_clock_dated_9999_12_31_still_comes_up_to_12_and_checks_as_before(lanes_db, tmp_path):
+    from arepo.db import migrate
+    from conftest import make_old_db
+    import sqlite3
+    old = make_old_db(lanes_db, str(tmp_path / "v11.db"), "11")
+    raw = sqlite3.connect(old)
+    raw.execute("INSERT INTO clocks(clock_id, label, due_text, source_status, legacy_ref, due_date) VALUES ('K9', 'Zq old far day', '31 December 9999', 'old timeline', 'L9', '9999-12-31')")
+    raw.execute("INSERT INTO clocks(clock_id, label, due_text, source_status, legacy_ref, due_date) VALUES ('K8', 'Zq old early day', '1 January 0001', 'old timeline', 'L8', '0001-01-01')")
+    raw.commit()
+    raw.close()
+    migrate(old, who="test")
+    con = connect(old)
+    assert con.execute("SELECT due_date FROM clocks WHERE clock_id IN ('K9', 'K8') ORDER BY clock_id").fetchall()[0][0] == "0001-01-01"
+    text, blocking, _ = run_check(con, files=False)
+    assert blocking == 0 and "9999-12-31" not in text.split("things to know")[0]
+    assert verify_audit(con)[1] is None
+
+
+def test_check_date_for_a_day_already_kept_has_no_range_but_still_wants_ordinary_digits():
+    assert clk.check_date("9999-12-31", stored=True) == "9999-12-31" and clk.check_date("0001-01-01", stored=True) == "0001-01-01"
+    for bad in ("２０２６-１１-０２", "2026-02-30"):
+        with pytest.raises(ArepoError):
+            clk.check_date(bad, stored=True)

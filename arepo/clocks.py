@@ -106,10 +106,17 @@ def parse_due(text: str):
     return day.isoformat(), (times.pop() if len(times) == 1 else None)
 
 
-def check_date(value: str, what: str = "The due date") -> str:
+def check_date(value: str, what: str = "The due date", *, stored: bool = False) -> str:
+    """A day a person or the AI is putting in: ordinary digits, a real day, between 1900 and 2999. stored=True is for CHECKING a day already
+    kept (the record check): ordinary digits and a real day, with no range limit, so an old record is never called wrong for a date it
+    already holds. Nothing that reads the old record (the format step, backups, the scrub) goes through here."""
     v = (value or "").strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) or not _date(*map(int, v.split("-"))):
-        raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD, like 2026-12-03.")
+    if stored:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) or not _date(*map(int, v.split("-"))):
+            raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD, like 2026-12-03.")
+        return v
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) or not _date(*map(int, v.split("-"))) or not 1900 <= int(v[:4]) <= 2999:
+        raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD in ordinary digits, between 1900 and 2999, like 2026-12-03.")
     return v
 
 
