@@ -58,8 +58,8 @@ def _today() -> dt.date:
 
 # -------------------------------------------------------------------------------------------------------------- the arithmetic (P8)
 def _whole(n, what: str) -> int:
-    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
-        raise ArepoError(f"{what} is a whole number of calendar days, 0 or more (not {n!r}). Nothing was proposed.")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 36500:
+        raise ArepoError(f"{what} is a whole number of calendar days, 0 to 36500 (not {n!r}). Nothing was proposed.")
     return n
 
 
@@ -68,7 +68,18 @@ def _day(s, what: str) -> dt.date:
     return dt.date.fromisoformat(check_date(s, what))
 
 
-def count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calendar", due_date=None, rolled_reason=None) -> dict:
+def count_due(*args, **kw) -> dict:
+    """See _count_due. A sum that runs off the calendar is refused in plain words, not left as a Python error."""
+    try:
+        out = _count_due(*args, **kw)
+        if int(out["due_date"][:4]) > 2999:
+            raise OverflowError
+        return out
+    except OverflowError:
+        raise ArepoError("That count runs past the last day Arepo can hold (the year 2999). Check the day it was served and the days counted. Nothing was proposed.") from None
+
+
+def _count_due(served_on: str, days, extra_days=0, extra_days_kind: str = "calendar", due_date=None, rolled_reason=None) -> dict:
     """The day a response falls due, with the working shown. Only plain calendar days are added here; Arepo has no court-day or
     holiday table. A counted Saturday or Sunday moves to the Monday after it, exactly; any other later day needs rolled_reason in words;
     an earlier day is refused. extra_days_kind 'court' with extra days is not worked out: the caller gives due_date and rolled_reason
@@ -221,8 +232,12 @@ def clock_state(con, row) -> dict:
         return {"state": "missing", "proposal_id": pid}
     if p["status"] == "pending":
         return {"state": "proposed", "proposal_id": pid}
-    if p["status"] != "accepted":
+    if p["status"] != "accepted" and p["kind"] != "change":
         return {"state": "rejected", "proposal_id": pid}
+    if p["status"] != "accepted":       # a replacement of the clock's day was turned down: the clock it would have changed is still the row's clock
+        k = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (json.loads(p["payload_json"]).get("row_id"),)).fetchone()
+        return ({"state": "ticked", "clock_id": k["clock_id"], "proposal_id": pid, "due_date": k["due_date"], "clock_status": k["status"]} if k
+                else {"state": "rejected", "proposal_id": pid})
     if p["kind"] == "change":
         k = con.execute("SELECT * FROM clocks WHERE clock_id = ?", (json.loads(p["payload_json"]).get("row_id"),)).fetchone()
     else:
@@ -230,6 +245,31 @@ def clock_state(con, row) -> dict:
     if not k:
         return {"state": "missing", "proposal_id": pid}
     return {"state": "ticked", "clock_id": k["clock_id"], "proposal_id": pid, "due_date": k["due_date"], "clock_status": k["status"]}
+
+
+def after_reject(con, proposal_id: str, who: str) -> None:
+    """Called by the tick when a proposal is rejected (inside its transaction). A rejected REPLACEMENT of a ticked clock's day puts the row's
+    clock fields (due day, rule words, proposal, proof page, event day) back as they were before it was proposed, so the row shows its live
+    clock and its real due day. Nothing else is written, and the clock itself is not touched."""
+    p = _proposal(con, proposal_id)
+    if not p or p["kind"] != "change":
+        return
+    m = re.match(r"(DV\d+):", str(json.loads(p["payload_json"]).get("why") or ""))
+    if not m or _from_row(p, m.group(1)) != "change":
+        return
+    did = m.group(1)
+    from ..hidden import is_hidden
+    row = lanes.get(con, LANE, did)
+    if not row or is_hidden(con, did) or row["clock_proposal"] != proposal_id:
+        return
+    made = con.execute("SELECT min(version) FROM discovery_versions WHERE discovery_id = ? AND clock_proposal = ?", (did, proposal_id)).fetchone()[0]
+    before = con.execute("SELECT * FROM discovery_versions WHERE discovery_id = ? AND version = ?", (did, (made or 1) - 1)).fetchone()
+    if not before:
+        return
+    back = {f: (before[f] if before[f] is not None else lanes.CLEAR) for f in ("due_on", "rule_text", "clock_proposal", "proof_stamp", "event_on")}
+    lanes.update(con, LANE, did, back, who=who, why=f"the change of its clock ({proposal_id}) was rejected: the clock is as it was",
+                 detail={"proposal": proposal_id})
+    search.reindex(con, did)
 
 
 def _has_response(con, did: str) -> bool:
@@ -433,8 +473,11 @@ def _write_clock_fields(con, did: str, extra: dict, *, who: str, why: str, propo
 
 
 def _clock_label(row) -> str:
+    """The words a clock proposed from a row carries for good. They hold the row's NUMBER and direction, never its title: a clock is
+    record, and a title put into it could not be taken out of view or erased with the row. `clocks.shown_label` puts the title back
+    when it is read, while the row is in view."""
     what = "Deposition notice, response or objections due" if row["role"] == "deposition" else "Response due"
-    return f"{what}: {row['title']} ({row['direction']}) [{row['discovery_id']}]"
+    return f"{what}: ({row['direction']}) [{row['discovery_id']}]"
 
 
 def _owner_of(row, owner) -> str:
@@ -534,7 +577,7 @@ def propose_discovery_clock(con: sqlite3.Connection, did: str, *, which: str, wh
             event = day = _day(event_on, "The day of the deposition").isoformat()
             if (due_date or "").strip() and _day(due_date, "The due date").isoformat() != event:
                 raise ArepoError(f"A deposition's clock is its day, {event}, not {due_date}. Nothing was proposed.")
-            rule, label, who_owns = rule_words, f"Deposition: {row['title']} ({row['direction']}) [{did}]", (owner or "").strip() or "both"
+            rule, label, who_owns = rule_words, f"Deposition: ({row['direction']}) [{did}]", (owner or "").strip() or "both"
         else:
             if days is not None:
                 if not row["served_on"]:
@@ -623,7 +666,7 @@ def open_one(con, row_id: str, history: bool = False) -> dict:
 # --------------------------------------------------------------------------------------------------------- the checker's part
 def _real_day(s) -> bool:
     try:
-        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", s or "")) and bool(dt.date.fromisoformat(s))
+        return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s or "")) and bool(dt.date.fromisoformat(s))
     except ValueError:
         return False
 

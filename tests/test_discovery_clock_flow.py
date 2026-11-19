@@ -131,7 +131,7 @@ def test_logging_served_proposes_the_clock_and_never_makes_one(con):
     assert (p["kind"], p["status"]) == ("clock", "pending")
     payload = json.loads(p["payload_json"])
     assert payload["due_date"] == "2026-12-04" and payload["sources"] == [PROOF] and payload["owner"] == "the other side"
-    assert payload["label"].startswith("Response due: Zqdisc Set One (ours to them)") and f"[{did}]" in payload["label"]
+    assert payload["label"].startswith("Response due: (ours to them)") and f"[{did}]" in payload["label"]
     assert RULE in payload["rule"] and "2026-11-02" in payload["rule"] and "30 days + 2 days" in payload["rule"]
     row = lanes.get(con, lanes.DISCOVERY, did)
     assert (row["version"], row["status"], row["served_on"], row["served_how"], row["proof_stamp"]) == (2, "served", "2026-11-02", "e-service", PROOF)
@@ -420,7 +420,7 @@ def test_a_deposition_clock_is_a_date_with_the_notice_page_and_belongs_to_both(c
                                      event_on="2026-12-15", due_time="09:30")
     payload = json.loads([p for p in proposals(con) if p["proposal_id"] == res["proposal_id"]][0]["payload_json"])
     assert (payload["due_date"], payload["due_time"], payload["owner"], payload["kind"]) == ("2026-12-15", "09:30", "both", "date")
-    assert payload["label"].startswith("Deposition: Zqdisc deposition") and f"[{dep}]" in payload["label"] and payload["sources"] == [NOTICE]
+    assert payload["label"].startswith("Deposition: (ours to them)") and f"[{dep}]" in payload["label"] and payload["sources"] == [NOTICE]
     row = lanes.get(con, lanes.DISCOVERY, dep)
     assert (row["event_on"], row["due_on"], row["clock_proposal"], row["proof_stamp"]) == ("2026-12-15", "2026-12-15", res["proposal_id"], NOTICE)
     assert dv.problems(con) == [] and run_check(con)[1] == 0

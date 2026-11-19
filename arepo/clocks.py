@@ -29,6 +29,22 @@ TIME_12 = re.compile(r"(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\.?(?![a-
 TIME_24 = re.compile(r"(?<![\d:/.-])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 
+_DISCOVERY_LABEL = re.compile(r"^((?:Response due|Deposition notice, response or objections due|Deposition): )(\((?:ours to them|theirs to us)\) \[(DV\d+)\])$")
+
+
+def shown_label(con, label):
+    """A clock made from a discovery row says only the row's number (see discovery._clock_label). Read out, the row's title goes
+    back in, but only while the row is in the record and in view: out of view or erased, the label stays as stored."""
+    m = _DISCOVERY_LABEL.match(label or "")
+    if not m:
+        return label
+    from .hidden import is_hidden
+    if is_hidden(con, m.group(3)):
+        return label
+    r = con.execute("SELECT title FROM discovery WHERE discovery_id = ?", (m.group(3),)).fetchone()
+    return f"{m.group(1)}{r[0]} {m.group(2)}" if r else label
+
+
 def _date(y: int, m: int, d: int):
     try:
         return dt.date(y, m, d)
@@ -90,10 +106,17 @@ def parse_due(text: str):
     return day.isoformat(), (times.pop() if len(times) == 1 else None)
 
 
-def check_date(value: str, what: str = "The due date") -> str:
+def check_date(value: str, what: str = "The due date", *, stored: bool = False) -> str:
+    """A day a person or the AI is putting in: ordinary digits, a real day, between 1900 and 2999. stored=True is for CHECKING a day already
+    kept (the record check): ordinary digits and a real day, with no range limit, so an old record is never called wrong for a date it
+    already holds. Nothing that reads the old record (the format step, backups, the scrub) goes through here."""
     v = (value or "").strip()
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) or not _date(*map(int, v.split("-"))):
-        raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD, like 2026-12-03.")
+    if stored:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) or not _date(*map(int, v.split("-"))):
+            raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD, like 2026-12-03.")
+        return v
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) or not _date(*map(int, v.split("-"))) or not 1900 <= int(v[:4]) <= 2999:
+        raise ArepoError(f"{what} is a real calendar day written YYYY-MM-DD in ordinary digits, between 1900 and 2999, like 2026-12-03.")
     return v
 
 
@@ -181,7 +204,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
         if within_days is not None and days > within_days:
             continue
         due_time = r["due_time"]
-        c = {"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_to_go": days,
+        c = {"clock_id": r["clock_id"], "label": shown_label(con, r["label"]), "due_date": r["due_date"], "days_to_go": days,
              "as_written": r["due_text"], "second_zone_as_written": r["due_second_zone"],
              **both_zones(r["due_date"], due_time, zones), "source_status": r["source_status"]}
         if r["kind"] == "window":
@@ -203,10 +226,10 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
         if late > OVERDUE_DAYS:
             older += 1
             continue
-        overdue.append({"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_overdue": late,
+        overdue.append({"clock_id": r["clock_id"], "label": shown_label(con, r["label"]), "due_date": r["due_date"], "days_overdue": late,
                         "as_written": r["due_text"], **both_zones(r["due_date"], r["due_time"], zones),
                         **({"whose_move": r["owner"]} if r["owner"] else {})})
-    undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"],
+    undated = [dict(clock_id=r["clock_id"], label=shown_label(con, r["label"]), as_written=r["due_text"],
                     **({"waits_for": r["condition_text"]} if r["condition_text"] else {}), **({"whose_move": r["owner"]} if r["owner"] else {}))
                for r in con.execute("SELECT clock_id, label, due_text, condition_text, owner FROM clocks WHERE due_date IS NULL AND "
                                     + LIVE + " AND " + not_hidden("clock_id") + " ORDER BY clock_id")]

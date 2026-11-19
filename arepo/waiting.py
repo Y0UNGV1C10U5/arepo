@@ -13,6 +13,7 @@ import datetime as dt
 import json
 import sqlite3
 
+from .clocks import shown_label
 from .hidden import is_hidden, not_hidden
 from .proposals import SIDE_MEANS as SIDE_WORDS   # what each side means, in the words the person reads
 from .proposals import payload_sha
@@ -70,7 +71,7 @@ def plain(con: sqlite3.Connection, ref: str) -> str:
              lambda x: f"the {x[0] or 'letter'} of {x[1] or 'no date'}" + (f" ({x[2]})" if x[2] else "")),
             ("SELECT given_by, settled_at FROM statements WHERE statement_id = ?",
              lambda x: f"{x[0] or 'a'}'s settled statement" + (f" of {_short_day(x[1])}" if _short_day(x[1]) else "")),
-            ("SELECT label FROM clocks WHERE clock_id = ?", lambda x: f"the clock {_q(x[0])}"),
+            ("SELECT label FROM clocks WHERE clock_id = ?", lambda x: f"the clock {_q(shown_label(con, x[0]))}"),
             ("SELECT title FROM contradictions WHERE d_id = ?", lambda x: f"the contradiction {_q(x[0])}"),
             ("SELECT title, label FROM bank WHERE bank_id = ?", lambda x: f"the old record's {_q(x[0] or x[1])}"),
             ("SELECT file_name FROM documents WHERE doc_id = ?", lambda x: f"the document {x[0]}"),
@@ -141,7 +142,7 @@ def _proposals(con) -> list:
                 out.append(_item("sides", "proposal", p["proposal_id"], fp, lines, since, by, "it's sorted that way", stale))
                 continue
             if kind == "clock":
-                what = f"the clock {_q(row['label'])}" + (f", which falls due {_falls_due(con, dict(row))}" if row["due_date"] or row["kind"] else "")
+                what = f"the clock {_q(shown_label(con, row['label']))}" + (f", which falls due {_falls_due(con, dict(row))}" if row["due_date"] or row["kind"] else "")
             elif kind == "letter":
                 what = f"the {row['channel'] or 'letter'} of {row['date_text']} ({row['parties']})"
             else:
@@ -155,7 +156,7 @@ def _proposals(con) -> list:
             lines += [f"Why: {d.get('why')}", f"Rests on: {_rests(con, d.get('sources'))}"]
             out.append(_item("changes", "proposal", p["proposal_id"], fp, lines, since, by, "the change goes into the record (the old words are kept)", stale))
         elif p["kind"] == "clock":
-            lines = [f"A new clock: {_q(d.get('label'))}, falling due {_falls_due(con, d)}.",
+            lines = [f"A new clock: {_q(shown_label(con, d.get('label')))}, falling due {_falls_due(con, d)}.",
                      f"As written: {d['due_text']}" if d.get("due_text") else None, f"Counted: {d['rule']}" if d.get("rule") else None,
                      f"Whose move: {d['owner']}" if d.get("owner") else None, f"Rests on: {_rests(con, d.get('sources'))}"]
             out.append(_item("new clocks", "proposal", p["proposal_id"], fp, lines, since, by, "it goes onto the live clocks"))

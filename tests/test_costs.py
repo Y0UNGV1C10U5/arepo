@@ -628,4 +628,4 @@ def test_session_start_progress_the_check_the_register_and_the_review_hold_no_am
 def test_the_check_names_what_it_holds_in_words_without_money(con):
     add(con, amount=SECRET)
     text, _, _ = run_check(con, files=False)
-    assert re.search(r"costs: 1 rows?, 1 paid, 0 claimed_open", text) and _leaks(text) == []
+    assert re.search(r"costs: 1 rows?, 1 paid by us, 0 claimed and still open\.", text) and _leaks(text) == []

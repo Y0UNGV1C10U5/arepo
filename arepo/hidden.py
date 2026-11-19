@@ -456,6 +456,14 @@ def bring_back(con: sqlite3.Connection, item_id: str, *, who: str, why: str, com
         if not r or r["change"] != "out of view":
             raise ArepoError(f"{item_id} isn't out of view" + (" (it is part of a document taken out: bring that back)" if is_hidden(con, item_id) else "")
                              + ". Nothing was changed.")
+        if r["kind"] in GOES_WITH_DOCUMENT:           # a row on a paper that is still out of view can't come back alone (DESIGN 3.4: proof out of view)
+            for table, idc, cols, _ in PAPER_COLUMNS:
+                row_now = con.execute(f"SELECT {', '.join(cols)} FROM {table} WHERE {idc} = ?", (item_id,)).fetchone()
+                for paper in dict.fromkeys(v for v in (row_now or ()) if v):
+                    if is_hidden(con, paper):
+                        doc = con.execute("SELECT doc_id FROM pages WHERE stamp = ?", (paper,)).fetchone()
+                        raise ArepoError(f"{item_id} rests on {paper}" + (f" (a page of {doc[0]})" if doc else "") + ", which is still out of view. "
+                                         f"Bring {doc[0] if doc else paper} back first (it brings {item_id} back with it), or leave {item_id} out. Nothing was changed.")
         row = _write(con, item_id, r["kind"], "brought back", who, why, {})
         from .search import reindex
         reindex(con, item_id)

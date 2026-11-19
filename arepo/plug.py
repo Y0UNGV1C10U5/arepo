@@ -445,7 +445,9 @@ def build_server(db_path: str) -> MCPServer:
     @tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out)." + PAGED)
     def list_proposals(status: str = "pending", kind: Optional[str] = None, offset: int = 0) -> dict:
         def _l(con):
-            return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": json.loads(r["payload_json"])}
+            def _show(pl):          # a clock made from a discovery row carries its number only: its title is put back here while the row is in view
+                return {**pl, "label": _clocks.shown_label(con, pl["label"])} if isinstance(pl.get("label"), str) else pl
+            return [{**{k: r[k] for k in r.keys() if k != "payload_json"}, "payload": _show(json.loads(r["payload_json"]))}
                     for r in con.execute("SELECT * FROM proposals WHERE status = ? AND (? IS NULL OR kind = ?) AND " + not_hidden("proposal_id") + " ORDER BY proposed_at",
                                          (status, kind, kind))]
         return _page(run(_l), offset, "list_proposals")

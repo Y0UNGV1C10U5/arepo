@@ -499,6 +499,8 @@ def decide_proposal(con: sqlite3.Connection, proposal_id: str, *, accept: bool, 
     if not accept:
         con.execute("UPDATE proposals SET status='rejected', decided_by=?, decided_at=?, decision_note=? WHERE proposal_id=?", (who, t, note, proposal_id))
         audit(con, who, "reject", proposal_id, {"note": note})
+        from .tables import discovery as _discovery
+        _discovery.after_reject(con, proposal_id, who)
         return f"Rejected {proposal_id}. Nothing changed in the record."
     payload = json.loads(p["payload_json"])
     n = con.execute("SELECT count(*) FROM facts").fetchone()[0]

@@ -381,10 +381,10 @@ def test_a_row_taken_out_on_its_own_stays_out_when_the_document_it_rests_on_come
     hide(con, "DOC0003")
     con.commit()
     assert json.loads(_taken(con, "DOC0003")["detail_json"]).get("with_it") and ids["ct_doc"] not in json.loads(_taken(con, "DOC0003")["detail_json"])["with_it"]
-    hidden.bring_back(con, ids["dk_doc"], who="Andy", why="this one back alone")
-    hide(con, ids["dk_doc"], why="out again, by hand")                         # and this one was taken out again by hand after the cascade
+    with pytest.raises(ArepoError, match="DOC0003"):                           # one cascaded row can't come back alone onto the paper still out (hostile review, break 15)
+        hidden.bring_back(con, ids["dk_doc"], who="Andy", why="this one back alone")
     hidden.bring_back(con, "DOC0003", who="Andy", why="put it back")
-    assert hidden.is_hidden(con, ids["ct_doc"]) and hidden.is_hidden(con, ids["dk_doc"])
+    assert hidden.is_hidden(con, ids["ct_doc"]) and not hidden.is_hidden(con, ids["dk_doc"])      # the one taken out by hand stays out; the cascaded one is back
     assert not hidden.is_hidden(con, ids["dv_paper"]) and not hidden.is_hidden(con, ids["dk_reg"]) and not hidden.is_hidden(con, "DOC0003")
     assert run_check(con, files=False)[1] == 0
 

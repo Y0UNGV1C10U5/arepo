@@ -42,6 +42,18 @@ RELIED_ON = ("filed", "served")                                       # the pape
 LOOKS_LIKE = "Authorities look like AU4; 'arepo authorities' lists them."
 NOT_A_FACT = "An authority: a working record, kept and checked, not a fact. Nothing in the record may cite it as proof."
 OUTSIDE = re.compile(r"no copy|outside|copy not kept|not kept|not in the record")
+_NOT_READ = re.compile(r"\b(?:not|never|no|cannot|can't|can’t|couldn't|couldn’t|unable|without|haven't|hasn't|wasn't|weren't|didn't|didn’t|n't)\b(?:\s+\w+){0,3}?\s+"
+                       r"(?:read|look(?:ed)?|open(?:ed)?|find|found|see|seen|saw|view(?:ed)?|check(?:ed)?|access(?:ed)?|review(?:ed)?|consult(?:ed)?)\b")
+_DID_READ = re.compile(r"\b(?:read|looked|opened|viewed|saw|seen|reviewed|consulted|pulled up|downloaded|checked)\b")
+
+
+def read_outside(how: str) -> bool:
+    """True if the words say the authority was READ outside the record: they name the place or the missing copy, say it was read, and do
+    not say it was not (a check on 'did not read it, not in the record' is a check that was never made)."""
+    how = (how or "").casefold().replace("’", "'")
+    return bool(OUTSIDE.search(how)) and bool(_DID_READ.search(how)) and not _NOT_READ.search(how)
+
+
 K_FILED = "used in a filed or served draft but NOT CHECKED (a warning: check it before it is relied on)"
 K_DRAFT = "used in a draft in progress or a sent paper, not yet checked (a warning)"
 K_LAW = "still used, but its good law is in doubt (questioned, or overruled or superseded)"
@@ -51,7 +63,16 @@ K_QUOTE = "quote not found in the banked text of its copy (machine-read text can
 # ------------------------------------------------------------------------------------------------------------ small words
 def _fold(citation: str) -> str:
     """A citation with case and spacing folded, for 'one row per authority'."""
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", citation or "")).casefold()
+    return re.sub(r"\s+", "", _plain(citation)).casefold()
+
+
+def _plain(s: str) -> str:
+    """Words as they READ: compatibility forms folded (full-width letters), invisible characters (zero-width, joiners, marks that
+    format or combine, soft hyphen, byte-order mark, direction marks) taken out, and every kind of dash or minus made one hyphen."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join("-" if unicodedata.category(c) == "Pd" or c in "\u2212\ufe63\uff0d" else c
+                for c in s if unicodedata.category(c) not in ("Cf", "Mn", "Me"))
+    return unicodedata.normalize("NFKC", s)
 
 
 def _text(s: str) -> str:
@@ -72,8 +93,8 @@ def _val(v):
 def _is_owner(con, who: str) -> bool:
     """Is this name the owner's: his own name, or any name that carries it ('Andy S', 'Hermes for Andy')."""
     from ..hidden import owner
-    o = " ".join(owner(con).casefold().split())
-    w = " ".join((who or "").casefold().split())
+    o = " ".join(_plain(owner(con)).casefold().split())
+    w = " ".join(_plain(who).casefold().split())
     return bool(o) and (w == o or re.search(r"(?<!\w)" + re.escape(o) + r"(?!\w)", w) is not None)
 
 
@@ -262,6 +283,7 @@ def update_authority(con: sqlite3.Connection, authority_id: str, *, who: str, wh
             if status not in ("needs re-check", "not checked"):
                 raise ArepoError(f"{authority_id} is dropped. Bring it back first (status 'needs re-check'); nothing else can change while it is "
                                  "dropped. Nothing was changed.")
+            _duplicate(con, cit or a["citation"], authority_id)      # one live row per authority: not back on top of a duplicate added since
             changes["status"] = "needs re-check" if a["checked_by"] else "not checked"
         elif status == "not checked" and old != "not checked":
             if a["checked_by"]:
@@ -327,13 +349,17 @@ def check_authority(con: sqlite3.Connection, authority_id: str, *, says: str, ho
             _duplicate(con, cit, authority_id)
         d, s = (clean(copy_doc), clean(copy_stamp)) if (copy_doc is not None or copy_stamp is not None) else (a["copy_doc"], a["copy_stamp"])
         doc, stamp = _copy(con, d, s)
-        if not doc and not OUTSIDE.search(how.casefold()):
+        if not doc and not read_outside(how):
             raise ArepoError("A check needs the authority's copy in the record (copy_doc, copy_stamp), or how_checked must say it was read "
-                             "outside the record, for example 'read on the court's site, no copy kept'. Nothing was changed.")
+                             "outside the record and say so in so many words (for example 'read on the court's site, no copy kept'); words that say it was not read, "
+                             "or never name a reading, don't count. Nothing was changed.")
         changes = {"citation": cit, "says": says, "quote": clean(quote), "copy_doc": doc or CLEAR, "copy_stamp": stamp or CLEAR,
                    "status": "checked", "good_law": good_law, "good_law_note": clean(good_law_note), "checked_by": who,
                    "checked_at": now()[:10], "how_checked": how}
-        version = lanes.update(con, LANE, authority_id, changes, who=who, why=f"checked: {how}")
+        # Checked again the same day, by the same person, in the same words of how: its check fields look carried over, so the log line says
+        # outright that this version is a new check (the record check reads that, and the log is chained, so it can't be added later).
+        again = a["status"] == "checked" and (a["checked_by"], a["checked_at"], a["how_checked"]) == (who, changes["checked_at"], how)
+        version = lanes.update(con, LANE, authority_id, changes, who=who, why=f"checked: {how}", detail={"new_check": True} if again else None)
         if not version:
             if commit:
                 con.rollback()
@@ -595,10 +621,10 @@ def _is_date(s) -> bool:
         dt.date.fromisoformat(s or "")
     except ValueError:
         return False
-    return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", s))
+    return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", s))
 
 
-def _version_problems(v, p) -> list:
+def _version_problems(v, p, new_checks=frozenset()) -> list:
     """What is wrong with one version of an authority, given the one before it (p, or None)."""
     aid, st = v["authority_id"], v["status"]
     name = f"{aid} version {v['version']}"
@@ -612,9 +638,9 @@ def _version_problems(v, p) -> list:
         else:
             if not _is_date(v["checked_at"]) or v["checked_at"] > v["changed_at"][:10]:
                 out.append(f"{name} says it was checked on '{v['checked_at']}', which isn't a date that has come.")
-            if not v["copy_doc"] and not OUTSIDE.search(v["how_checked"].casefold()):
+            if not v["copy_doc"] and not read_outside(v["how_checked"]):
                 out.append(f"{name} is checked with no copy in the record and no word that it was read outside the record.")
-            new_check = not (p is not None and p["status"] == "checked" and carried)
+            new_check = not (p is not None and p["status"] == "checked" and carried) or (aid, v["version"]) in new_checks
             if new_check and v["changed_by"] != v["checked_by"]:
                 out.append(f"{name} records a check as {v['checked_by']}'s, but {v['changed_by']} wrote it: nobody can claim another's check.")
             if not new_check:
@@ -682,12 +708,14 @@ def _use_problems(con) -> list:
 def problems(con) -> list:
     """What `arepo check` blocks on for authorities (empty when all is right). Every version as logged and the current row as its latest
     version come from the lane; these are the authority rules."""
+    from ..erase import audit_details
     out = []
     prev = None
+    new_checks = {(obj, d.get("version")) for _, obj, d in audit_details(con, ["authority-edit"]) if d.get("new_check")}
     for v in con.execute("SELECT * FROM authority_versions ORDER BY authority_id, version"):
         p = prev if prev is not None and prev["authority_id"] == v["authority_id"] else None
         prev = v
-        out += _version_problems(v, p)
+        out += _version_problems(v, p, new_checks)
     seen = {}
     for a in con.execute("SELECT * FROM authorities ORDER BY authority_id"):
         aid = a["authority_id"]
