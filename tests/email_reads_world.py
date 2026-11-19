@@ -46,6 +46,25 @@ class World:
             self.by_n[n] = did
         return did
 
+    def add_real(self, raw: bytes) -> str:
+        """One email taken in by the REAL arrival (its page, its `arrive` line, its own header line and search row), then put in the
+        record as a finished intake leaves it. A record made this way passes the record check, which `add` (a plain text document
+        with a line laid on it by hand) does not: use it where the record is erased or backed up (the erase proves its backup by the check).
+        The page is made by a stand-in converter (a made-up PDF), as the check's tests do."""
+        from unittest import mock
+        from arepo import arrivals
+        from arepo.prints import vouch
+        self.k += 1
+        rel = f"Inbox/real{self.k}.eml"
+        (self.case / rel).write_bytes(raw)
+        with mock.patch.object(arrivals, "page_to_pdf", lambda markup, name: (b"%PDF-1.4 made up " + markup.encode("utf-8"), "test converter")):
+            res = arrivals.arrive(self.con, rel, who="Hermes", source="made up")
+        did = res["in_tray"][0]["doc_id"]
+        self.con.execute("UPDATE documents SET status = 'in record' WHERE doc_id = ?", (did,))
+        vouch(self.con, [("document", did)], "Hermes", "intake-done", did, {"made": "up"})
+        self.con.commit()
+        return did
+
     def numbered(self, raws, skip=()):
         """raws: the list from reply_chain etc. (email k is number k). Returns {number: doc_id}; numbers in skip are not taken in."""
         out = {}

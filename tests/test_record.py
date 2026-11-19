@@ -173,7 +173,8 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "waiting_on_you", "report_to_file", "propose_changes", "add_rulings", "add_dependencies", "file_away", "inbox_left",
                      "list_docket", "open_docket_entry", "add_docket_entry", "add_docket_entries", "update_docket_entry",
                      "list_costs", "open_cost", "add_cost", "add_costs", "update_cost",
-                     "list_authorities", "open_authority", "add_authority", "update_authority", "check_authority", "use_authority"}
+                     "list_authorities", "open_authority", "add_authority", "update_authority", "check_authority", "use_authority",
+                     "email_headers", "email_thread"}
     # It can propose facts, clocks, letters and contradictions (and changes to them), keep the workbench and its lanes, and take in new documents
     # page by page (looks and machine-read text, never facts). Nothing it offers ticks, settles, deletes or edits the record.
     assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {

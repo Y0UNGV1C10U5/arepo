@@ -124,6 +124,7 @@ WRITES = {"propose_fact", "propose_clock", "propose_letter", "propose_contradict
           "add_cost", "add_costs", "update_cost"}
 READS |= {"list_authorities", "open_authority"}                      # part PC: the authorities tools (a read each; the rest write)
 WRITES |= {"add_authority", "update_authority", "check_authority", "use_authority"}
+READS |= {"email_headers", "email_thread"}                         # R119: the two email-header reads (no tool writes headers)
 READS |= {"list_discovery", "open_discovery"}                      # part PB: the discovery tools
 WRITES |= {"add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock"}
 
@@ -177,7 +178,8 @@ def _sweep(db, ids, words, who="Andy") -> list:
                           ("open_draft", "draft_id"), ("open_statement", "statement_id"), ("open_fact", "fact_id"), ("open_page", "page"),
                           ("open_bank", "bank_id"), ("intake_status", "doc_id"), ("open_docket_entry", "docket_id"),
                           ("open_authority", "authority_id"),
-                          ("open_discovery", "discovery_id"), ("open_cost", "cost_id")):
+                          ("open_discovery", "discovery_id"), ("open_cost", "cost_id"),
+                          ("email_headers", "doc_id"), ("email_thread", "doc_id")):
             add(f"{tool} {i}", _call(server, tool, **{key: i}))
         add(f"open_by_number history {i}", _call(server, "open_by_number", item_id=i, history=True))
     add("open_many", _call(server, "open_many", item_ids=list(ids)[:20]))

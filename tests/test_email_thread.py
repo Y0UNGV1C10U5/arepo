@@ -290,12 +290,12 @@ def _second_world(lanes_db, tmp_path):
 def test_a_reply_to_an_erased_email_reads_exactly_like_a_reply_to_one_never_taken_in(w, lanes_db, tmp_path):
     other = _second_world(lanes_db, tmp_path)
     # world 1: the answered email was taken in, then taken out and erased for good
-    first = w.add(ordinary(1))
-    reply = w.add(ordinary(2, answers=1, refs=[1]))
+    first = w.add_real(ordinary(1))                   # real arrivals: the erase proves its backup with the record check, which a stand-in would fail
+    reply = w.add_real(ordinary(2, answers=1, refs=[1]))
     erase_now(w.con, first)
     # world 2: the answered email was never taken in; an unrelated email holds its document number
-    first2 = other.add(ordinary(5))
-    reply2 = other.add(ordinary(2, answers=1, refs=[1]))
+    first2 = other.add_real(ordinary(5))
+    reply2 = other.add_real(ordinary(2, answers=1, refs=[1]))
     assert (first, reply) == (first2, reply2)
     a, b = thread_of(w.con, reply), thread_of(other.con, reply2)
     assert a["emails"][0]["parent"]["text"] == NOT_IN_RECORD == b["emails"][0]["parent"]["text"]
@@ -316,7 +316,7 @@ def test_a_reply_to_an_erased_email_reads_exactly_like_a_reply_to_one_never_take
 
 
 def test_a_chain_read_after_an_erase_in_the_middle_joins_past_it(w):
-    ids = w.numbered(reply_chain(4))
+    ids = {k: w.add_real(raw) for k, raw in enumerate(reply_chain(4), 1)}
     erase_now(w.con, ids[2])
     ans = thread_of(w.con, ids[4])
     got = by_doc(ans)
@@ -500,7 +500,7 @@ def test_the_search_source_leaves_out_what_is_out_of_view_and_puts_it_back_with_
 
 
 def test_a_rebuild_never_indexes_an_erased_emails_blanked_line(w):
-    d = w.add(ordinary(1))
+    d = w.add_real(ordinary(1))
     emailreads.fill_search(w.con)
     erase_now(w.con, d)
     assert _text_of(w.con, d) == []

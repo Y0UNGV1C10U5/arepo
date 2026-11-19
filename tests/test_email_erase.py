@@ -14,7 +14,7 @@ import pytest
 from arepo import erase, search
 from arepo.check import run_check
 from arepo.db import canonical, connect, placeholder_of, verify_audit
-from arepo.emailheaders import key_of
+from arepo.emailheaders import build_line, key_of, line_sha
 from email_world import make_email
 from erase_helpers import WHY, blanked_lines, erase_now, hide, places, tables_naming
 from test_email_takeout import (MailWorld, blocking, mail_world, raw_mail, search_hits, words_of)  # noqa: F401
@@ -79,13 +79,15 @@ def test_erase_leaves_none_of_the_headers_words_in_the_record_file_and_blanks_th
 # (3) ----------------------------------------------------------------------------------------------- two header lines
 def test_an_email_with_two_header_lines_has_both_blanked(mail_world):
     w = mail_world()
-    # an older line, and a newer one as after a re-run of the backfill; the older one (the arrival's own) holds a hop the newer one does not
+    # an older line (the arrival's own), and a newer one as after a re-run of the backfill that does not keep addresses: both are read from
+    # the same kept original, so both are good lines; only the older one holds the hop's address
     a = w.arrive("alpha", extra_hops=[("zqoldfrom.example.org", "zqoldby.example.net", "198.51.100.91")])
     s1 = w.line_of("alpha")
-    s2 = w.headers("alpha", raw=raw_mail("alpha"), source="backfill")
+    s2 = w.headers("alpha", line=build_line(w.raw["alpha"], source="backfill", keep_addresses=False))
     assert s1 < s2 and len(w.line_rows(a)) == 2
     extra = ["zqoldfrom", "zqoldby", "198.51.100.91"]
     assert all(places(w.db, x) for x in extra)
+    assert "198.51.100.91" not in w.con.execute("SELECT detail_json FROM audit WHERE seq = ?", (s2,)).fetchone()[0]    # only the older line holds it
     r = _erase_email(w, ["alpha"])
     assert _gone(w, "alpha") == {} and [x for x in extra if places(w.db, x)] == []
     blanked = {x["seq"] for x in blanked_lines(w.con)}
@@ -206,7 +208,9 @@ def test_hostile_lines_naming_an_id_as_a_word_or_lookalikes_or_the_placeholder_t
     from arepo.emailheaders import build_line
     line = build_line(w.raw["delta"], source="intake")          # a good line, then the placeholder text put into two values by hand
     line["return_path"] = f"<zqretdelta@example.org> {ph}"
-    line["hops"][0]["text"] = f"{line['hops'][0]['text']} {ph}"
+    line["hops"][0]["text"] = f"{line['hops'][0]['text'][:300]} {ph}"          # (kept under the 400-character cap)
+    line["parser"] += 1                                                          # "made by another version of the reader": the check's re-read only notes it
+    line["sha256"] = line_sha(line)                                              # a GOOD line: its own fingerprint fits what it now holds
     sp = w.headers("delta", line=line)
     stored = json.loads(w.con.execute("SELECT detail_json FROM audit WHERE seq = ?", (sp,)).fetchone()[0])
     assert ph in stored["return_path"] and ph in stored["hops"][0]["text"]       # the text really is in the stored line
