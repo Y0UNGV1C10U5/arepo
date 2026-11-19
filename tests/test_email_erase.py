@@ -242,3 +242,24 @@ def test_hostile_lines_naming_an_id_as_a_word_or_lookalikes_or_the_placeholder_t
     assert _gone(w, "delta") == {}
     assert _row(w.con, sd) == keep[sd]
     _clean(w)
+
+
+def test_FINDING_a_header_line_naming_an_erased_id_as_a_word_is_blanked_whole_and_a_rewrite_brings_the_word_back(mail_world):
+    """What another email is left with when ITS header line held the erased document's id as a word (DESIGN 7.2 blanks by object id OR by
+    the erased id appearing as a word). It keeps no header line (blanked whole; only the line's own sha256 is carried), the check says nothing, and a later
+    line written for it (a backfill re-run) is a NEW log line that holds the id as a word again: nothing stops that, and the check and
+    `erase.problems` do not notice. This test pins what is true today; it is a finding, not a pass of the promise."""
+    w = mail_world()
+    x, c = w.arrive("alpha"), w.arrive("bravo")
+    w.headers("alpha")
+    sc = w.headers("bravo", raw=raw_mail("bravo", ret=f"<{x}@example.org>"))
+    _erase_email(w, ["alpha"])
+    assert placeholder_of(_row(w.con, sc)[5]) is not None                       # bravo's line is blanked whole
+    left = [d for _, o, d in erase.audit_details(w.con, ["email-headers"]) if o == c]       # what the record still reads as bravo's line
+    # not nothing: a line blanked because it only NAMES an erased id carries its own `sha256` key on (erase.CARRY), so audit_details yields
+    # {"sha256": ...} for it, where an own-blanked line yields nothing. A reader of these lines (part 5's check C1) must not take that for a bad line.
+    assert len(left) == 1 and set(left[0]) == {"sha256"} and len(left[0]["sha256"]) == 64
+    _clean(w)                                                                   # and nothing complains
+    again = w.headers("bravo", raw=raw_mail("bravo", ret=f"<{x}@example.org>"), source="backfill")
+    assert x in w.con.execute("SELECT detail_json FROM audit WHERE seq = ?", (again,)).fetchone()[0]    # the erased id is in the log as a word again
+    assert erase.problems(w.con) == [] and blocking(w.con) == 0
