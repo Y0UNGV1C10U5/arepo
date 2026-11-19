@@ -20,7 +20,7 @@ from types import SimpleNamespace as World
 
 import pytest
 
-OLD_COMMITS = {"9": "1d2933e", "10": "b851786"}      # the commits that made a format-9 and a format-10 record
+OLD_COMMITS = {"9": "1d2933e", "10": "b851786", "11": "02ad7e8"}      # the commits that made a format-9, a format-10 and a format-11 record
 TESTS = os.path.dirname(os.path.abspath(__file__))
 WHY = "Andy asked for it to go for good: it was filed by mistake."
 
@@ -60,10 +60,21 @@ out["s"] = wb.settle(con, out["x"], who="Andy", given_by="Zqwit", text="I saw th
 wb.add_note(con, kind="lead", title="A lead on the pier", body="Look at the pier.", who="Hermes", links=[out["x"]])
 con.commit()
 out["b_rests"] = backup("old_rests")                      # the statement rests on X there
-if version == "10":
+if version in ("10", "11"):
     ids = [out["x"], out["s"]]
     hidden.take_out(con, ids, who="Andy", why="Andy put them out of view first.", preview_sha256=hidden.preview(con, ids)["preview_sha256"])
     out["b_hidden"] = backup("old_hidden")                # both already out of view there
+    if args.get("erase_old") and version == "11":         # the format-11 code itself erases them for good, and leaves one more thing out of view
+        from arepo import erase
+        for i in (out["s"], out["x"]):
+            erase.erase(con, [i], who="Andy", why="Andy asked for it to go for good: it was filed by mistake.", preview_sha256=erase.preview(con, [i])["preview_sha256"])
+        out["kept"] = wb.add_note(con, kind="lead", title="Zqkept note left out of view", body="Only out of view, never erased.", who="Hermes")
+        con.commit()
+        hidden.take_out(con, [out["kept"]], who="Andy", why="Andy put it out of view.", preview_sha256=hidden.preview(con, [out["kept"]])["preview_sha256"])
+        out["b_erased"] = backup("old_erased")            # a format-11 backup made after the erase
+        from arepo.check import run_check
+        _text, out["blocking"], _summ = run_check(con, files=False)      # what the format-11 checker says of it, to compare after the step
+        out["check"] = json.loads(json.dumps(_summ, default=str))
 con.close()
 print("RESULT " + json.dumps(out))
 '''
