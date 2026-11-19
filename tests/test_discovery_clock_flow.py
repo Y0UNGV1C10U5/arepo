@@ -325,7 +325,7 @@ def test_the_check_reports_a_row_behind_two_live_clocks_and_two_waiting_proposal
     did = request(con)
     a = pr.propose_clock(con, label=f"Response due: one [{did}]", due_date="2026-12-04", sources=[PROOF], proposed_by="Hermes")["proposal_id"]
     b = pr.propose_clock(con, label=f"Response due: two [{did}]", due_date="2026-12-05", sources=[PROOF], proposed_by="Hermes")["proposal_id"]
-    assert any(did in p and "two" in p and "waiting" in p for p in dv.problems(con))
+    assert any(did in p and "2 clock proposals" in p and "waiting" in p for p in dv.problems(con))
     tick(con, a)
     tick(con, b)
     found = [p for p in dv.problems(con) if did in p and "live clocks" in p]

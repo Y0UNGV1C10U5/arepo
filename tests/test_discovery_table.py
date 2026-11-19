@@ -348,7 +348,7 @@ def test_things_to_know_counts_only_what_there_is(con):
     assert dv.counts(con) == {}
     a = new_request(con)
     c = dv.counts(con)
-    assert c["live"] == 1 and "overdue" not in c or c.get("overdue") == 0
+    assert c == {"live": 1, "awaiting_response": 0, "overdue": 0, "clocks_waiting_for_tick": 0}
     dv.update_discovery(con, a, who="Hermes", why="served", status="served", served_on="2026-11-02", proof_stamp=PROOF)
     c = dv.counts(con)
     assert c["served_no_clock"] == 1 and c["awaiting_response"] == 1
