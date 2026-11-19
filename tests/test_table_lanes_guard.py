@@ -304,15 +304,46 @@ def test_reads_pass_everywhere_on_the_command_line(lw):
                 assert action(a) != "block", (verb, how, name)
 
 
-def test_a_table_verb_worked_out_as_it_runs_is_refused_where_the_table_is_not_owned(lw):
-    for lane in ALL_LANES:
-        for cmd in ("V=discovery-add; arepo $V DV1 --who H", "arepo $(echo cost-add) CT1", "echo cost-add | xargs arepo",
-                    "parallel arepo {} ::: docket-add"):
+WORKED_OUT = ("V=discovery-add; arepo $V DV1 --who H", "arepo $(echo cost-add) CT1", "echo cost-add | xargs arepo",
+              "parallel arepo {} ::: docket-add")
+
+
+def test_a_table_verb_worked_out_as_it_runs_is_refused_in_a_locked_lane_and_for_an_unknown_chat(lw):
+    for lane in NON_RECORD_LANES:
+        for cmd in WORKED_OUT:
             a = lw.ask(*term(cmd), chat=lane_dir(lw, lane))
             assert a is not None and a["action"] == "block" and f"{lane} lane" in a["message"], (lane, cmd)
-    # the case folder is as today
-    for cmd in ("V=discovery-add; arepo $V DV1 --who H", "echo cost-add | xargs arepo"):
-        assert lw.ask(*term(cmd), chat=lw.case) == lw.ask(*term(cmd), chat=lw.case, settings=lw.off)
+    for cmd in WORKED_OUT:
+        assert lw.ask(*term(cmd), chat=None)["action"] == "block", cmd
+
+
+def test_a_table_verb_worked_out_as_it_runs_asks_in_the_record_lane_and_is_as_today_in_the_case_folder(lw):
+    """The record lane is not locked: an Arepo command the guard can't read asks on a card there, as it always did (the card shows
+    the whole call). A verb spelled out, through any wrapper, is refused; one worked out as it runs is Andy's to read."""
+    for cmd in WORKED_OUT:
+        assert lw.ask(*term(cmd), chat=lane_dir(lw, RECORD_LANE)) == lw.ask(*term(cmd), chat=lane_dir(lw, RECORD_LANE), settings=lw.off), cmd
+        assert lw.ask(*term(cmd), chat=lw.case) == lw.ask(*term(cmd), chat=lw.case, settings=lw.off), cmd
+
+
+SPELLINGS = ("uv run arepo {v} X1 --who H", "nohup timeout 5 arepo {v} X1 --who H", "parallel arepo {v} ::: X1", "watch arepo {v} X1",
+             "su -c 'arepo {v} X1 --who H' me", "script -c 'arepo {v} X1 --who H' /dev/null", "A=1 B=2 arepo --db x.db {v} X1",
+             "arepo --db '{db}' {v} X1 --who H", "./venv/bin/arepo {v} X1", "python3 -m arepo {v} X1", "echo X1 | xargs -I{{}} arepo {v} {{}}",
+             "bash <<'EOF'\narepo {v} X1 --who H\nEOF", "true && arepo {v} X1 --who H", "arepo {v} X1 --who H &")
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_table_verb_spelled_any_way_still_fails_closed_in_a_lane_that_does_not_own_it(lw, spelling):
+    for table, verb in (("discovery", "discovery-add"), ("costs", "cost-edit"), ("docket", "docket-add"), ("authorities", "authority-use")):
+        for lane in ALL_LANES:
+            if lane in owners(table):
+                continue
+            cmd = spelling.format(v=verb, db=lw.case / "CASE.db")
+            a = lw.ask(*term(cmd), chat=lane_dir(lw, lane))
+            assert a is not None and a["action"] == "block" and f"{lane} lane" in a["message"], (cmd, lane, a)
+        if table == "docket":                 # its owner is not turned away by the spelling (some of these ask or are refused for other reasons)
+            for cmd in [spelling.format(v=verb, db=lw.case / "CASE.db")]:
+                a = lw.ask(*term(cmd), chat=lane_dir(lw, RECORD_LANE))
+                assert a is None or "docket is changed by" not in a["message"], (cmd, a)
 
 
 def test_a_table_verb_inside_python_or_a_script_goes_round_no_table_lock(lw):
@@ -405,7 +436,7 @@ def test_the_lanes_tables_block_overrides_the_default_mapping(lw):
     # a table named with an empty list is refused in every lane...
     for lane in ALL_LANES:
         a = tool_ask(lw, "mcp__arepo__", "add_discovery", lane_dir(lw, lane), settings=s)
-        assert a["action"] == "block" and "no lane changes it" in a["message"], lane
+        assert a["action"] == "block" and "no lane changes " in a["message"], lane
         assert lw.ask(*term("arepo discovery-add DV1 --who H"), chat=lane_dir(lw, lane), settings=s)["action"] == "block"
     assert tool_ask(lw, "mcp__arepo__", "add_discovery", None, settings=s)["action"] == "block"
     # ...except in the case folder, and with no lanes block at all

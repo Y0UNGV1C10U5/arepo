@@ -21,6 +21,16 @@ It reads each call and answers: go ahead, ask the person first, or refuse.
   command that names another database, or points `AREPO_DB` anywhere, is refused, and so is every
   tick while the box's `AREPO_DB` and the plug's `--db` disagree. A rebuilt record can sit beside
   the one it replaced, and an old one tells the AI to run `arepo migrate`; neither gets a tick.
+- **Each of the four tables has its own lane** (when the settings have a `lanes` block). Docket, discovery, authorities and
+  costs (record format 12) are workbench tables, but their write tools and verbs are allowed only in the lane that owns the
+  table: docket, Record and court; discovery, Discovery; authorities, Strategy and Drafting and filing; costs, Settlement.
+  Anywhere else the guard refuses (it doesn't ask, so it holds with approvals off) and says whose table it is. Record and court is
+  refused the other three. Reading any of them is free in every lane. A chat in the case folder itself keeps what it has today,
+  and a chat whose folder the guard can't tell changes no table. Every `*-edit` verb and `authority-unuse` still asks on a card
+  in the owning lane, and so does a check of an authority recorded under the person's own name (`authority-check --who Andy`).
+  Discovery has no command-line verb that proposes a clock: only the plug's tools do, and they also need `may_propose`. The
+  default owners are `TABLE_LANES` in `record_guard.py`; the settings' `lanes.tables` can replace them, and `owner_names` (default
+  `["Andy"]`) names the person.
 - **Nothing in a case folder is deleted, moved or overwritten.** New work goes into new files.
   Python's file writes are followed back to where they land: a new file at a plain path goes ahead,
   a file already there is refused, and a name worked out as the code runs (a date, a counter, a

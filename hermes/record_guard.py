@@ -42,6 +42,9 @@ written in this file; the case folders are found from the settings when it runs:
                    may_propose; a record change is refused (not asked) with a message saying to hand it to the record lane. A chat
                    outside <folder> (the case folder itself) is as before; a chat whose folder is unknown (the shell-hook path
                    has none) changes no record. With no lanes block the guard is exactly as before.
+                   Inside it, an optional "tables": {"costs": ["Settlement"], ...} replaces who may change a table (docket,
+                   discovery, authorities, costs; see TABLE_LANES); a table named with an empty list is changed by no lane.
+  owner_names      (optional) the person's own name(s), default ["Andy"]: an authority check recorded under one of them asks on a card
   find_folders     how many folders, and find_seconds how long, it may look through the case folders for a short
                    name before it answers "not sure", a refusal (optional: 100,000 and 2)
 """
@@ -74,13 +77,15 @@ TICKS = frozenset({
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
     "scrub-backups",                 # R101 scrub: rewrites the older backups for good so they no longer hold what was erased (its own card)
     "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
+    "docket-edit", "discovery-edit", "authority-edit", "cost-edit", "authority-unuse",   # the four tables: an edit can take something out of play (or record it as his), so it is asked in every lane, the owning one too
     "plug",                          # starts the tool server from a terminal, with any tool call piped in, past the lane lock (Hermes starts it itself, not so)
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
                          "intake-status", "mark-candidates", "register", "clocks", "verify-backup", "proposals", "backup", "waiting",
                          "inbox-left", "take-out-preview", "taken-out",       # R101: the preview and the plain list only read
-                         "scrub-backups-preview"})                              # R101 scrub: lists which backups hold it and a fingerprint; writes nothing
+                         "scrub-backups-preview",                               # R101 scrub: lists which backups hold it and a fingerprint; writes nothing
+                         "docket", "discovery", "authorities", "costs"})        # the four tables' plain lists only read
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -131,7 +136,38 @@ PLUG_READS = frozenset({
     "open_by_number", "open_many", "brief", "list_rulings", "list_decisions", "list_dependencies", "open_register", "review",
     "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray", "mark_candidates",
     "intake_status", "inbox_left", "list_drafts", "open_draft",
+    "list_docket", "open_docket_entry", "list_discovery", "open_discovery", "list_authorities", "open_authority", "list_costs", "open_cost",
 })
+# ---- TABLE-OWNED: the four tables of record format 12 (DESIGN.md 2.3 and section 8). Each is a workbench table, but its writes belong to
+# its own lane(s) alone: a tool or verb below is allowed only in a lane named for its table, and the Record and court lane is not one
+# of them for any table but the docket (the owner's decision 5). The names are fixed by the design (the table modules are built to
+# them); the guard never imports a table module. Reads of the four tables are in PLUG_READS and AREPO_READS and pass in every lane.
+# P5: discovery has no command-line verb that proposes: log_discovery_served and propose_discovery_clock exist only as plug tools.
+TABLE_LANES = {
+    "docket": ("Record and court",),
+    "discovery": ("Discovery",),
+    "authorities": ("Strategy", "Drafting and filing"),
+    "costs": ("Settlement",),
+}
+PLUG_TABLES = {
+    "docket": frozenset({"add_docket_entry", "add_docket_entries", "update_docket_entry"}),
+    "discovery": frozenset({"add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock"}),
+    "authorities": frozenset({"add_authority", "update_authority", "check_authority", "use_authority"}),
+    "costs": frozenset({"add_cost", "add_costs", "update_cost"}),
+}
+CLI_TABLES = {
+    "docket": frozenset({"docket-add", "docket-load", "docket-edit"}),
+    "discovery": frozenset({"discovery-add", "discovery-edit"}),
+    "authorities": frozenset({"authority-add", "authority-check", "authority-edit", "authority-use", "authority-unuse"}),
+    "costs": frozenset({"cost-add", "cost-edit"}),
+}
+# Table tools that also PROPOSE to the record: they must pass the table check and then may_propose, like PLUG_PROPOSE.
+PLUG_TABLE_PROPOSE = frozenset({"log_discovery_served", "propose_discovery_clock"})
+TABLE_OF_TOOL = {t: table for table, tools in PLUG_TABLES.items() for t in tools}
+TABLE_OF_VERB = {v: table for table, verbs in CLI_TABLES.items() for v in verbs}
+TABLE_PLAIN = {"docket": "the docket", "discovery": "discovery", "authorities": "the authorities table", "costs": "the costs table"}
+# The person's own name, whose word nothing is recorded under without his yes (P10).
+OWNER_NAMES = ("Andy",)
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
 PREFIXES = frozenset({"sudo", "nohup", "time", "exec", "command", "builtin", "nice", "ionice", "stdbuf",
                       "timeout", "env", "xargs", "doas", "setsid", "unbuffer"})
@@ -185,13 +221,42 @@ class Lane:
     """Which lane a chat is in. kind: off (no lanes block: as always), full (a chat outside the lanes folder: as always),
     record (the record lane), lane (any other lane, named or not), unknown (the chat's folder isn't known)."""
 
-    def __init__(self, kind: str, name: str = "", record_lane: str = "Record and court", may_propose: bool = True):
+    def __init__(self, kind: str, name: str = "", record_lane: str = "Record and court", may_propose: bool = True,
+                 tables: dict | None = None):
         self.kind, self.name, self.record_lane, self.may_propose = kind, name, record_lane, may_propose
+        self.tables = TABLE_LANES if tables is None else tables      # table -> the lane names that change it
 
     @property
     def locked(self) -> bool:
         """True where the record may not be changed."""
         return self.kind in ("lane", "unknown")
+
+    @property
+    def judges_tables(self) -> bool:
+        """True where a table tool or verb is judged by the table's owner: every lane kind but off and full. The record lane is
+        not locked for the record, but it does not own discovery, authorities or costs."""
+        return self.kind in ("record", "lane", "unknown")
+
+    def may_change(self, table: str) -> bool:
+        """May a chat here change this table? off and full: yes (as today). A named lane: only if its folder name is one of the
+        table's owners (exact, as the record lane's is). unknown: no."""
+        if not self.judges_tables:
+            return True
+        return self.kind != "unknown" and self.name in self.tables.get(table, ())
+
+    def refuses_table(self, table: str) -> str:
+        """The refusal for a table tool or verb in a lane that doesn't own the table."""
+        owners = self.tables.get(table, ())
+        plain = TABLE_PLAIN[table]
+        if self.kind == "unknown":
+            who = "the guard can't tell which lane this chat is in, so it changes no table"
+        elif self.name:
+            who = f"this is the {self.name} lane"
+        else:
+            who = "this chat is in the lanes folder but not in a lane"
+        if not owners:
+            return f"{who}; no lane changes {plain} just now (the settings name none)."
+        return f"{who}; {plain} is changed by {' or '.join(owners)}. Hand it over in one line: what it is and why."
 
     def _who(self) -> str:
         if self.kind == "unknown":
@@ -246,6 +311,10 @@ class Settings:
             [_real(os.path.join(self.profile_dir, d)) for d in ("cache", "image_cache", "audio_cache")]
             if self.profile_dir else [])
         # The lane lock (optional): a `lanes` block {folder, record_lane, may_propose, unknown}. Without it, nothing here applies.
+        names = raw.get("owner_names", list(OWNER_NAMES))
+        if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+            raise ValueError("owner_names must be a list of names")
+        self.owner_names = [n.strip().lower() for n in names]
         self.lanes = None
         self.lane = Lane("off")
         if raw.get("lanes") is not None:
@@ -254,7 +323,16 @@ class Settings:
                 raise ValueError("the lanes block needs a folder and a record_lane")
             self.lanes = {"folder": _real(str(lb["folder"])), "record_lane": str(lb["record_lane"]),
                           "may_propose": lb.get("may_propose", True) is not False,
-                          "unknown": str(lb.get("unknown") or "no record changes")}
+                          "unknown": str(lb.get("unknown") or "no record changes"), "tables": dict(TABLE_LANES)}
+            if lb.get("tables") is not None:
+                over = lb["tables"]
+                if not isinstance(over, dict):
+                    raise ValueError("lanes.tables must name tables and their lanes")
+                for table, owners in over.items():
+                    if (table not in TABLE_LANES or not isinstance(owners, list)
+                            or not all(isinstance(o, str) and o.strip() for o in owners)):
+                        raise ValueError(f"lanes.tables: {table!r} must be one of {sorted(TABLE_LANES)} with a list of lane names")
+                    self.lanes["tables"][table] = tuple(owners)
         # What a call can name a case folder by: its full path, and each case folder's own name.
         self.markers = []
         for root in self.case_roots:
@@ -268,16 +346,21 @@ class Settings:
         """The lane of the chat whose project folder is chat_folder ('' or None when it isn't known)."""
         if self.lanes is None:
             return Lane("off")
-        rl, mp = self.lanes["record_lane"], self.lanes["may_propose"]
+        rl, mp, tb = self.lanes["record_lane"], self.lanes["may_propose"], self.lanes["tables"]
         text = os.path.expanduser(str(chat_folder or "").strip())
         if not text or not os.path.isabs(text):
-            return Lane("unknown", "", rl, mp)           # an unknown chat folder never changes the record, whatever `unknown` says
+            return Lane("unknown", "", rl, mp, tb)       # an unknown chat folder never changes the record, whatever `unknown` says
         place = _real(text)
         if not _under(place, self.lanes["folder"]):
-            return Lane("full", "", rl, mp)              # the case folder itself, or anywhere else outside the lanes folder
+            return Lane("full", "", rl, mp, tb)          # the case folder itself, or anywhere else outside the lanes folder
         rel = os.path.relpath(place, self.lanes["folder"])
         name = "" if rel == "." else rel.split(os.sep)[0]
-        return Lane("record" if name == rl else "lane", name, rl, mp)
+        return Lane("record" if name == rl else "lane", name, rl, mp, tb)
+
+    def names_owner(self, text) -> bool:
+        """Does this text (a --who value, a filed_by) name the person himself? A whole name, any case: Andy, 'Andy (owner)', not Sandy."""
+        low = str(text or "").lower()
+        return any(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", low) for n in self.owner_names)
 
     def in_media(self, path: str) -> bool:
         return any(_under(path, r) for r in self.media_roots)
@@ -1082,6 +1165,8 @@ class Shell:
             sub = "take-out --erase"                # R101 erase: its own card, for good
         if self.s.lane.locked:                      # a lane that doesn't change the record: the verb's class decides first
             self.blocks[:0] = _lane_verb(self.s.lane, None if sub is None and not wrap["xargs"] else sub, unknown, rest)
+        elif self.s.lane.judges_tables:             # the record lane: not locked for the record, but not the owner of three of the tables
+            self.blocks[:0] = _table_verb(self.s.lane, sub, unknown)
         if unknown:
             other = self._other_record(rest)
             if other:
@@ -1094,11 +1179,35 @@ class Shell:
                 self.blocks.append(other)
             else:
                 self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub))
+        elif sub == "authority-check" and self._owner_named(rest, wrap):
+            other = self._other_record(rest)         # P10: a check recorded as Andy's is his word: his card
+            if other:
+                self.blocks.append(other)
+            else:
+                self.asks.append(_tick(sub))
         elif sub not in AREPO_READS:
             # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
             other = self._other_record(rest, strict=False)
             if other:
                 self.blocks.append(other)
+
+    def _owner_named(self, rest: list[str], wrap: dict) -> bool:
+        """Does this command record something under the person's own name (--who)? A value worked out as it runs, or words an xargs
+        feeds with no --who of its own, may be his name: asked."""
+        values, k = [], 0
+        while k < len(rest):
+            w = rest[k]
+            if w == "--":
+                break
+            if w == "--who" and k + 1 < len(rest):
+                values.append(rest[k + 1])
+                k += 1
+            elif w.startswith("--who="):
+                values.append(w[len("--who="):])
+            k += 1
+        if not values:
+            return bool(wrap["xargs"])
+        return any(self.s.names_owner(v) or bool(re.search(r"[$`{]", v)) or bool(wrap["repl"] and wrap["repl"] in v) for v in values)
 
     def _unknown_wrapper(self, words: list[str], wrap: dict, depth: int) -> None:
         """A program the guard doesn't know, run with arepo in its words (find -exec, parallel, watch, uv run, su -c, script -c ...), or
@@ -1118,6 +1227,8 @@ class Shell:
             runs_it = os.path.basename(words[0]) == "parallel" or words[at - 1] in ("-exec", "-execdir", "-ok", "-okdir")
             if (sub in TICKS or sub == "taken-out" or any(w == "--show" or w.startswith("--show=") for w in rest)
                     or self.s.lane.locked      # in a lane that doesn't change the record, every verb is judged by its class
+                    or sub == "authority-check"                                  # P10: whose name it is recorded under
+                    or (self.s.lane.kind == "record" and sub in TABLE_OF_VERB)   # the record lane owns only the docket
                     or (runs_it and (sub is None or re.search(r"[$`{]", sub)))):
                 self._arepo(rest, {"xargs": True, "repl": None})       # what it is run with may be changed by the wrapper, so read as fed
         elif len(words) > 1 and words[1] in ("take-out", "bring-back", "scrub-backups"):
@@ -1308,9 +1419,15 @@ _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
 # their card says so. Taking a thing off a front is his too (take-off; and draft-edit or draft-file moving a draft to
 # another front).
 OUT_OF_PLAY = frozenset({"note-edit", "note-merge", "front-edit", "evidence-edit", "ruling-edit", "decision-edit", "take-off",
-                         "draft-edit", "draft-file", "answer"})
+                         "draft-edit", "draft-file", "answer",
+                         "docket-edit", "discovery-edit", "authority-edit", "cost-edit", "authority-unuse"})      # the four tables
 AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-file",
-                      "draft-edit", "drafts-seed", "answer"})
+                      "draft-edit", "drafts-seed", "answer",
+                      "discovery-edit", "cost-edit",     # a served mark with no proof page; a cost's status
+                      "authority-check"})                # a check recorded under the person's name (P10); asked only when --who names him
+_AS_YOURS_CHECK = ("This would record an authority as checked under your name (the plug's check_authority, in the case record). Nothing is "
+                   "recorded as yours without your yes. Allow once only if you read it and checked it yourself, and Hermes showed you the "
+                   "authority's actual words (check the call at the end); otherwise Deny, and tell Hermes to record the check under its own name.")
 
 
 _ERASE_VALUES = frozenset({"--who", "--why", "--preview", "--db"})
@@ -2243,7 +2360,34 @@ def _lane_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
         return []
     if name in PLUG_PROPOSE:
         return [] if lane.may_propose else [lane.refuses_proposal()]
+    if name in TABLE_OF_TOOL:
+        return _table_tool(lane, name)
     return [lane.refuses_record()]            # a record tool, or one in no class: never let it by unclassed
+
+
+def _table_tool(lane: Lane, name: str) -> list[str]:
+    """The refusal (as a list of one) for a table tool called from a lane that doesn't own the table; [] if it may go ahead. The table
+    first, then, for the two table tools that propose, may_propose."""
+    table = TABLE_OF_TOOL.get(name)
+    if table is None:
+        return []
+    if not lane.may_change(table):
+        return [lane.refuses_table(table)]
+    if name in PLUG_TABLE_PROPOSE and lane.kind == "lane" and not lane.may_propose:
+        return [lane.refuses_proposal()]      # the record lane proposes as it always has; the front desk is not judged here
+    return []
+
+
+def _table_verb(lane: Lane, sub: str | None, unknown: bool) -> list[str]:
+    """The same for an Arepo command-line verb, in a lane that is judged for the tables but not locked (the record lane); in a locked
+    lane _lane_verb calls this for the table verbs. unknown: the verb is worked out as it runs: in the record lane that is asked on
+    the card for an Arepo command it can't read, as it always was (a locked lane refuses it before it gets here)."""
+    if unknown:
+        return []
+    table = TABLE_OF_VERB.get(sub)
+    if table is not None and not lane.may_change(table):
+        return [lane.refuses_table(table)]
+    return []
 
 
 def _lane_verb(lane: Lane, sub: str | None, unknown: bool, rest: list[str] | None = None) -> list[str]:
@@ -2259,6 +2403,8 @@ def _lane_verb(lane: Lane, sub: str | None, unknown: bool, rest: list[str] | Non
         return [lane.refuses_bookmark(f"Call arepo {sub} again with --no-mark.")]
     if sub is None or sub in CLI_READS or sub in CLI_WORKBENCH or sub == "taken-out --show":
         return []
+    if sub in TABLE_OF_VERB:
+        return _table_verb(lane, sub, False)
     return [lane.refuses_record()]            # a record verb, or one in no class
 
 
@@ -2376,6 +2522,10 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         plug_tool = _plug_tool_name(tool)
         if s.lane.locked and plug_tool is not None:
             blocks += _lane_tool(s.lane, plug_tool, args)
+        elif s.lane.judges_tables and plug_tool is not None:
+            blocks += _table_tool(s.lane, plug_tool)
+        if plug_tool == "check_authority" and not blocks and s.names_owner(args.get("filed_by")):
+            asks.append(_AS_YOURS_CHECK)             # P10: recorded under the person's name is his word, so his card
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
