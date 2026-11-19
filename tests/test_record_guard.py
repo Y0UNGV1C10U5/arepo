@@ -844,7 +844,11 @@ def test_a_dollar_quote_cannot_hide_a_write_or_a_delete(world, tmp_path):
              for n, (args, want) in enumerate(calls) if (got := action(ask("terminal", args, session=f"r97-{n}"))) != want]
     assert not wrong, f"{len(wrong)} of {len(calls)} judged wrong:\n" + "\n".join(wrong)
     a = ask("terminal", {"command": f'rm {q} "{letter}" {e}', **there})
-    assert "$'" in a["message"] and "new file" in a["message"]          # it says how to write the command again
+    # Since $'...' is decoded (tables-fix-guard, break 1), the call above is read word by word and refused as the plain delete it is.
+    assert "new file" in a["message"]
+    # One that doesn't close can't be read: the cautious reading, which says how to write the command again.
+    a = ask("terminal", {"command": f'rm $\'oops "{letter}"', **there})
+    assert a["action"] == "block" and "$'" in a["message"] and "new file" in a["message"]
     # A cd it can't read leaves the chat's folder unknown, so a short name after it is looked for in the case folders.
     assert action(ask("terminal", {"command": "cd /tmp"}, session="r97-cd")) == "go"
     assert action(ask("terminal", {"command": f"cd \"{case}\" && echo $'made\\tup'"}, session="r97-cd")) == "go"

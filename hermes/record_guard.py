@@ -185,6 +185,7 @@ PREFIX_LONG = {"sudo": {"--user", "--group", "--host", "--prompt", "--chdir", "-
 # Redirects of input, which can stand in front of the command (`< file cmd`, `<<< text cmd`).
 INPUT_REDIRECTS = frozenset({"<", "<<", "<<<", "<<-", "<>", "<&"})
 # Programs whose words are text for a person to read or for a pattern to match: a command line quoted in their arguments is not run.
+SQL_TOOL = re.compile(r"sqlite3?(?:[-_.].*)?$|litecli$|sqlitebrowser$|datasette$|duckdb$")     # the database programs the guard reads
 TEXT_ONLY = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "git", "cat", "tac", "head", "tail", "less", "more", "wc", "diff",
                        "cmp", "ls", "stat", "file", "man", "info", "which", "type", "whereis", "tee", "true", "false", "test", "[", "[[", "read",
                        "sort", "uniq", "cut", "tr", "basename", "dirname", "realpath", "date", "pytest", "ruff", "mypy", "pip", "pip3",
@@ -315,6 +316,13 @@ class Settings:
         if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
             raise ValueError("owner_names must be a list of names")
         self.owner_names = [n.strip().lower() for n in names]
+        # The key(s) the plug's MCP server is registered under in the profile's config.yaml (mcp_servers -> KEY). Hermes names its
+        # tools mcp__KEY__tool (anything but letters, digits and _ becomes _). A tool of a known Arepo name under any other key is
+        # refused in a locked lane all the same (see _foreign_plug_tool).
+        keys = raw.get("plug_server_keys", ["arepo"])
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
+            raise ValueError("plug_server_keys must be a list of the plug's server keys")
+        self.plug_server_keys = [k.strip() for k in keys]
         self.lanes = None
         self.lane = Lane("off")
         if raw.get("lanes") is not None:
@@ -414,7 +422,7 @@ class Settings:
         """The case database the profile's Arepo plug reads (config.yaml: mcp_servers → arepo → --db), and
         the one Arepo's command line opens by itself in the terminal's box (terminal → docker_env →
         AREPO_DB). Read afresh each time: it's only asked for a tick, and the profile may have moved on."""
-        return _records(self.profile_dir)
+        return _records(self.profile_dir, self.plug_server_keys)
 
     def is_case_db(self, path: str) -> bool:
         return path in self.case_dbs or (path.lower().endswith((".db", ".sqlite", ".sqlite3")) and self.in_case(path))
@@ -476,13 +484,14 @@ def _yaml_load(text: str):
     return YAML(typ="safe", pure=True).load(text)
 
 
-def _records(profile_dir: str | None) -> tuple[str | None, str | None]:
+def _records(profile_dir: str | None, keys=("arepo",)) -> tuple[str | None, str | None]:
     """See Settings.records. (None, None) when the profile's config can't be read, so ticks are refused."""
     if not profile_dir:
         return None, None
     try:     # a YAML reader, not a pattern: Hermes writes config.yaml itself and wraps long lines
         cfg = _yaml_load(Path(profile_dir, "config.yaml").read_text(encoding="utf-8")) or {}
-        plug = ((cfg.get("mcp_servers") or {}).get("arepo") or {}).get("args") or []
+        servers = cfg.get("mcp_servers") or {}
+        plug = next((a for k in keys if isinstance(servers.get(k), dict) and (a := servers[k].get("args"))), None) or []
         env = (cfg.get("terminal") or {}).get("docker_env") or {}
     except Exception:
         return None, None
@@ -855,6 +864,8 @@ class Shell:
         return _real(os.path.join(self.cwd, w)) if not _wild(w) else os.path.normpath(os.path.join(self.cwd, w))
 
     def run(self, text: str, depth: int = 0) -> None:
+        if _dollar_quoted(text):          # Bash's $'...': read as the plain word the shell makes of it (co$'st-add' is cost-add)
+            text = text if (read := _ansi_c_read(text)) is None else read
         flat = _flatten_home(text, self.s.home)
         self.flat = flat
         if depth == 0:
@@ -908,6 +919,12 @@ class Shell:
             self._one(_dup_redirects(words), flat, depth)
 
     def _coarse(self, flat: str) -> None:
+        if _dollar_quoted(flat) and "arepo" in re.sub(r"[$'\"\\\s]", "", flat):
+            # $'...' that doesn't close, in a call that may spell arepo in pieces: the verb can't be read, so it fails closed
+            # (a lane that doesn't change the record is refused; anywhere else it asks, as for a verb worked out as it runs)
+            if self.s.lane.locked:
+                self.blocks.append(self.s.lane.refuses_record())
+            self.asks.append(_AREPO_CLI)
         if re.search(r"\barepo\b", flat) and (any(re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", flat) for t in TICKS)
                                               or re.search(r"(?<![\w-])taken-out(?![\w-])", flat) and "--show" in flat):
             self.asks.append(_AREPO_CLI)
@@ -1001,9 +1018,8 @@ class Shell:
             given = args[args.index(script) + 1:] if script in args else args
             self._run_script(script, depth, given)
             return
-        if prog.startswith("sqlite3"):
-            dbs = [self.path(a) for a in args if not a.startswith("-")]
-            if any(d and self.s.is_case_db(d) for d in dbs) or self.s.names_case(" ".join(args)):
+        if SQL_TOOL.match(prog):
+            if self._opens_case_db(args):
                 self.asks.append(_DATABASE)
             return
         if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
@@ -1133,6 +1149,34 @@ class Shell:
                 self._overwrite(a.split("=", 1)[1], prog)
             elif prog == "pdftk" and a == "output" and i + 1 < len(args):
                 self._overwrite(args[i + 1], "pdftk output")
+
+    def _opens_case_db(self, args: list[str]) -> bool:
+        """Does a database program's call open a case database? The same whichever way the file is named: the full path, a
+        relative path, a glob, a name after a cd, a file: address, or a file named inside the SQL (attach, .open, .read ...). When
+        the working folder is unknown, a relative name is looked for in every case folder (found_in_case); a name worked out as it
+        runs (a variable, a substitution, braces) can't be placed, so it counts (never waved through)."""
+        if self.s.names_case(" ".join(args)):
+            return True
+        words: list[str] = []
+        for a in args:
+            if a.startswith("-"):
+                continue
+            words.append(a)
+            words += re.findall(r"[^\s'\";,()=]+\.(?:db|sqlite3?|db3|s3db)\b[^\s'\";,()]*", a, re.I)    # a file named inside the SQL
+        for w in words:
+            if re.match(r"file:", w, re.I):                    # a file: address: the file, without its ?mode=ro
+                w = re.sub(r"^file:(//)?", "", w, flags=re.I).split("?", 1)[0]
+            if not w or w == ":memory:":
+                continue
+            if re.search(r"[$`{]", w) and not re.search(r"\s", w):
+                return True                           # which file it is is worked out as it runs
+            p = self.path(w)
+            if p is not None:
+                if self.s.is_case_db(p) or (_wild(w) and self.s.in_case(os.path.dirname(p))):
+                    return True
+            elif self.cwd is None and not w.startswith(("/", "~")) and self.s.found_in_case(w):
+                return True                           # the folder it runs in is unknown: is the name a case file anywhere?
+        return False
 
     @staticmethod
     def _arepo_module(args: list[str]) -> bool:
@@ -1636,6 +1680,78 @@ def _dollar_quoted(text: str) -> bool:
             quote = None
         i += 1
     return False
+
+
+_ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_NEWLINE_STAND_IN = "\ue007"     # a decoded newline or return inside a word: the word splitter works line by line, so it can't stay
+
+
+def _ansi_c_decode(body: str) -> str:
+    """What Bash makes of the inside of $'...' (the escapes of its ANSI-C quoting). An escape it doesn't know stays as written; a
+    NUL ends the word, as it does in Bash. Newlines and returns are put as a stand-in (_NEWLINE_STAND_IN): the word is only read, never run."""
+    out: list[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c != "\\" or i + 1 >= n:
+            out.append(c)
+            i += 1
+            continue
+        d = body[i + 1]
+        if d in _ANSI_SIMPLE:
+            out.append(_ANSI_SIMPLE[d])
+            i += 2
+        elif d in "01234567":
+            m = re.match(r"[0-7]{1,3}", body[i + 1:])
+            out.append(chr(int(m.group(0), 8) & 0xFF))
+            i += 1 + len(m.group(0))
+        elif d == "x" and (m := re.match(r"[0-9a-fA-F]{1,2}", body[i + 2:])):
+            out.append(chr(int(m.group(0), 16)))
+            i += 2 + len(m.group(0))
+        elif d in "uU" and (m := re.match(r"[0-9a-fA-F]{1,%d}" % (4 if d == "u" else 8), body[i + 2:])):
+            v = int(m.group(0), 16)
+            out.append(chr(v) if v <= 0x10FFFF and not 0xD800 <= v <= 0xDFFF else "\ufffd")
+            i += 2 + len(m.group(0))
+        elif d == "c" and i + 2 < n:
+            out.append(chr(ord(body[i + 2].upper()) ^ 0x40))
+            i += 3
+        else:
+            out.append(c + d)
+            i += 2
+    text = "".join(out)
+    text = text.split("\x00", 1)[0]
+    return text.replace("\n", _NEWLINE_STAND_IN).replace("\r", _NEWLINE_STAND_IN)
+
+
+def _ansi_c_read(text: str) -> str | None:
+    """The command with every Bash $'...' word put as the plain quoted word the shell makes of it (co$'st-add' -> co'st-add',
+    $'\\x61repo' -> 'arepo'), so the guard reads the verb and the program as the shell does. Quotes are read as _dollar_quoted reads
+    them. None if one doesn't close (the shell would not run that, and the guard reads it cautiously)."""
+    out: list[str] = []
+    quote, i = None, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quote is None and text.startswith("$'", i):
+            j = i + 2
+            while j < len(text) and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            if j >= len(text):
+                return None
+            out.append(shlex.quote(_ansi_c_decode(text[i + 2:j])))
+            i = j + 1
+            continue
+        if quote is None and c in "'\"":
+            quote = c
+        elif c == quote:
+            quote = None
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 # For a command whose words can't be split: what may change a file, and the '>' that write none (2>&1, >&2, >&-, >/dev/null).
@@ -2337,12 +2453,32 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
 PLUG_TOOL_PREFIXES = ("mcp__arepo__", "mcp_arepo_")
 
 
-def _plug_tool_name(tool: str) -> str | None:
-    """The plug tool's own name inside a tool name Hermes gives it, or None if the call isn't one of the plug's tools."""
-    for prefix in PLUG_TOOL_PREFIXES:
-        if tool.startswith(prefix):
-            return tool[len(prefix):]
+def _server_part(key: str) -> str:
+    """A server key as Hermes writes it inside a tool name."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", key)
+
+
+def _plug_tool_name(tool: str, keys=("arepo",)) -> str | None:
+    """The plug tool's own name inside a tool name Hermes gives it, or None if the call isn't one of the plug's tools. keys: the
+    server keys the plug is registered under (the settings' plug_server_keys)."""
+    for key in keys:
+        for prefix in ("mcp__" + _server_part(key) + "__", "mcp_" + _server_part(key) + "_"):
+            if tool.startswith(prefix):
+                return tool[len(prefix):]
     return None
+
+
+# Every tool name the plug has, as far as the guard classes them: a tool of one of these names under a server key nobody listed
+# is taken for the plug's (for the ones that change the record, a table, or a bookmark).
+PLUG_KNOWN_CHANGES = PLUG_RECORD | PLUG_PROPOSE | PLUG_BOOKMARK | frozenset(TABLE_OF_TOOL)
+
+
+def _foreign_plug_tool(tool: str) -> list[str]:
+    """For a tool of an MCP server under a key the settings don't list (the case profile may have registered the plug as anything):
+    the names of the plug's changing tools (record, proposal, table, bookmark) its name ends with. Hermes names a tool
+    mcp__KEY__tool or mcp_KEY_tool, so the plug's own name is the end and must follow an underscore. Empty if it ends with none."""
+    low = tool.lower()
+    return sorted(n for n in PLUG_KNOWN_CHANGES if low.startswith("mcp_") and low.endswith("_" + n))
 
 
 def _mark_false(value) -> bool:
@@ -2519,12 +2655,21 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         asks.append(_SKILL)
     elif tool.startswith("mcp_"):
         low = tool.lower()
-        plug_tool = _plug_tool_name(tool)
+        plug_tool = _plug_tool_name(tool, s.plug_server_keys)
+        foreign = _foreign_plug_tool(tool) if plug_tool is None else []
+        if foreign:
+            # Not the key the settings name: if the name ends like one of the plug's changing tools, it is judged as that tool
+            # would be (the worst of the names it ends with), so the plug under another key is locked as well.
+            for name in foreign:
+                if s.lane.locked:
+                    blocks += _lane_tool(s.lane, name, args)
+                elif s.lane.judges_tables:
+                    blocks += _table_tool(s.lane, name)
         if s.lane.locked and plug_tool is not None:
             blocks += _lane_tool(s.lane, plug_tool, args)
         elif s.lane.judges_tables and plug_tool is not None:
             blocks += _table_tool(s.lane, plug_tool)
-        if plug_tool == "check_authority" and not blocks and s.names_owner(args.get("filed_by")):
+        if (plug_tool == "check_authority" or "check_authority" in foreign) and not blocks and s.names_owner(args.get("filed_by")):
             asks.append(_AS_YOURS_CHECK)             # P10: recorded under the person's name is his word, so his card
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
