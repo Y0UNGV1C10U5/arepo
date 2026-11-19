@@ -433,8 +433,11 @@ def _write_clock_fields(con, did: str, extra: dict, *, who: str, why: str, propo
 
 
 def _clock_label(row) -> str:
+    """The words a clock proposed from a row carries for good. They hold the row's NUMBER and direction, never its title: a clock is
+    record, and a title put into it could not be taken out of view or erased with the row. `clocks.shown_label` puts the title back
+    when it is read, while the row is in view."""
     what = "Deposition notice, response or objections due" if row["role"] == "deposition" else "Response due"
-    return f"{what}: {row['title']} ({row['direction']}) [{row['discovery_id']}]"
+    return f"{what}: ({row['direction']}) [{row['discovery_id']}]"
 
 
 def _owner_of(row, owner) -> str:
@@ -534,7 +537,7 @@ def propose_discovery_clock(con: sqlite3.Connection, did: str, *, which: str, wh
             event = day = _day(event_on, "The day of the deposition").isoformat()
             if (due_date or "").strip() and _day(due_date, "The due date").isoformat() != event:
                 raise ArepoError(f"A deposition's clock is its day, {event}, not {due_date}. Nothing was proposed.")
-            rule, label, who_owns = rule_words, f"Deposition: {row['title']} ({row['direction']}) [{did}]", (owner or "").strip() or "both"
+            rule, label, who_owns = rule_words, f"Deposition: ({row['direction']}) [{did}]", (owner or "").strip() or "both"
         else:
             if days is not None:
                 if not row["served_on"]:

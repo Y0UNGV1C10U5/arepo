@@ -29,6 +29,22 @@ TIME_12 = re.compile(r"(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\.?(?![a-
 TIME_24 = re.compile(r"(?<![\d:/.-])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 
+_DISCOVERY_LABEL = re.compile(r"^((?:Response due|Deposition notice, response or objections due|Deposition): )(\((?:ours to them|theirs to us)\) \[(DV\d+)\])$")
+
+
+def shown_label(con, label):
+    """A clock made from a discovery row says only the row's number (see discovery._clock_label). Read out, the row's title goes
+    back in, but only while the row is in the record and in view: out of view or erased, the label stays as stored."""
+    m = _DISCOVERY_LABEL.match(label or "")
+    if not m:
+        return label
+    from .hidden import is_hidden
+    if is_hidden(con, m.group(3)):
+        return label
+    r = con.execute("SELECT title FROM discovery WHERE discovery_id = ?", (m.group(3),)).fetchone()
+    return f"{m.group(1)}{r[0]} {m.group(2)}" if r else label
+
+
 def _date(y: int, m: int, d: int):
     try:
         return dt.date(y, m, d)
@@ -181,7 +197,7 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
         if within_days is not None and days > within_days:
             continue
         due_time = r["due_time"]
-        c = {"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_to_go": days,
+        c = {"clock_id": r["clock_id"], "label": shown_label(con, r["label"]), "due_date": r["due_date"], "days_to_go": days,
              "as_written": r["due_text"], "second_zone_as_written": r["due_second_zone"],
              **both_zones(r["due_date"], due_time, zones), "source_status": r["source_status"]}
         if r["kind"] == "window":
@@ -203,10 +219,10 @@ def upcoming(con, within_days=None, as_of=None) -> dict:
         if late > OVERDUE_DAYS:
             older += 1
             continue
-        overdue.append({"clock_id": r["clock_id"], "label": r["label"], "due_date": r["due_date"], "days_overdue": late,
+        overdue.append({"clock_id": r["clock_id"], "label": shown_label(con, r["label"]), "due_date": r["due_date"], "days_overdue": late,
                         "as_written": r["due_text"], **both_zones(r["due_date"], r["due_time"], zones),
                         **({"whose_move": r["owner"]} if r["owner"] else {})})
-    undated = [dict(clock_id=r["clock_id"], label=r["label"], as_written=r["due_text"],
+    undated = [dict(clock_id=r["clock_id"], label=shown_label(con, r["label"]), as_written=r["due_text"],
                     **({"waits_for": r["condition_text"]} if r["condition_text"] else {}), **({"whose_move": r["owner"]} if r["owner"] else {}))
                for r in con.execute("SELECT clock_id, label, due_text, condition_text, owner FROM clocks WHERE due_date IS NULL AND "
                                     + LIVE + " AND " + not_hidden("clock_id") + " ORDER BY clock_id")]
