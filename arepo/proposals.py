@@ -49,7 +49,7 @@ def _val(row, f):
     return row.get(f) if isinstance(row, dict) else (row[f] if f in row.keys() else None)
 
 
-def _clock_shape(merged: dict) -> None:
+def _clock_shape(merged: dict, new: dict = None) -> None:
     """A clock's kind and the fields that go with it agree: a window has its first and last day, in order; a condition says
     what has to happen first. Raises with the reason; nothing is proposed."""
     from .clocks import check_date
@@ -58,7 +58,8 @@ def _clock_shape(merged: dict) -> None:
         raise ArepoError(f"A clock's kind is one of {', '.join(CLOCK_KINDS)}, not '{kind}'. Nothing was proposed.")
     for f in ("starts_on", "ends_on"):
         if merged.get(f):
-            merged[f] = check_date(merged[f], "A window's first and last day")
+            # a day being put in now gets the full rule; one the clock already holds is only checked as a real day (an old record stays workable)
+            merged[f] = check_date(merged[f], "A window's first and last day", stored=new is not None and f not in new)
     if kind == "window":
         if not (merged.get("starts_on") and merged.get("ends_on")):
             raise ArepoError("A window has a first day (starts_on) and a last day (ends_on). Nothing was proposed.")
@@ -370,7 +371,7 @@ def propose_change(con: sqlite3.Connection, *, row_id: str, changes: dict, why: 
         if new.get("kind") is not None:
             new["kind"] = new["kind"].lower()
         merged = {f: new.get(f, row[f]) for f in ("kind", "starts_on", "ends_on", "condition_text")}
-        _clock_shape(merged)
+        _clock_shape(merged, new)
         for f in ("starts_on", "ends_on"):
             if f in new:
                 new[f] = merged[f]

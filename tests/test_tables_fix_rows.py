@@ -248,3 +248,17 @@ def test_check_date_for_a_day_already_kept_has_no_range_but_still_wants_ordinary
     for bad in ("２０２６-１１-０２", "2026-02-30"):
         with pytest.raises(ArepoError):
             clk.check_date(bad, stored=True)
+
+
+def test_a_change_to_an_old_window_clock_is_not_refused_for_a_day_it_already_holds(lanes_db):
+    import sqlite3
+    from arepo import proposals as pr
+    con = open_case(lanes_db)
+    con.execute("PRAGMA foreign_keys = OFF")
+    con.execute("INSERT INTO clocks(clock_id, label, due_text, source_status, legacy_ref, kind, starts_on, ends_on, due_date, status) "
+                "VALUES ('K9', 'Zq old window', 'a window', 'old', 'L9', 'window', '0001-01-01', '0001-02-01', '0001-01-01', 'open')")
+    con.commit()
+    p = pr.propose_change(con, row_id="K9", changes={"ends_on": "2026-03-01"}, why="moved", sources=[PROOF], proposed_by="H")
+    assert p["proposal_id"]
+    with pytest.raises(ArepoError):
+        pr.propose_change(con, row_id="K9", changes={"ends_on": "9999-01-01"}, why="moved", sources=[PROOF], proposed_by="H")
