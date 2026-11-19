@@ -74,6 +74,7 @@ TICKS = frozenset({
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
     "scrub-backups",                 # R101 scrub: rewrites the older backups for good so they no longer hold what was erased (its own card)
     "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
+    "plug",                          # starts the tool server from a terminal, with any tool call piped in, past the lane lock (Hermes starts it itself, not so)
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
@@ -94,6 +95,11 @@ CLI_RECORD = frozenset({
     "finish-intake", "intake-add", "arrive", "arrive-inbox", "intake-start", "intake-done", "file-away", "intake-by-machine",
     "mark-read", "mark-resolve", "mark-compare", "draft-file",
     "take-out", "bring-back", "scrub-backups", "finish-take-out",
+    # `plug` starts the tool server. When Hermes starts it (its own mcp_servers config, never a terminal command) its tools are
+    # judged one by one. Started from a chat's terminal, with the tool calls piped in, the guard sees only the shell command,
+    # so every plug tool, the record-changing ones too, would go round the lane lock: a terminal command that starts it is a
+    # record verb.
+    "plug",
 })
 # Workbench verbs: notes, fronts, evidence wanted, drafts, rulings, decisions, and a report written to Outputs. Allowed in every lane
 # (those that ask on a card today still do).
@@ -101,8 +107,8 @@ CLI_WORKBENCH = frozenset({
     "note-add", "note-edit", "note-merge", "front-add", "front-edit", "hang", "take-off", "evidence-add", "evidence-edit",
     "ruling-add", "ruling-edit", "decision-edit", "draft-add", "draft-edit", "drafts-seed", "report",
 })
-# Reads, and the progress bookmark; `plug` only starts the server, whose tools are judged one by one.
-CLI_READS = AREPO_READS | frozenset({"progress", "match-inbox-mail", "plug"})
+# Reads, and the progress bookmark. (`plug` is not one: see CLI_RECORD.)
+CLI_READS = AREPO_READS | frozenset({"progress", "match-inbox-mail"})
 # The "since last time" bookmark is ONE bookmark for the whole case. These move it unless called with mark false (the command line's
 # progress: with --no-mark), so a lane that doesn't change the record may call them only that way.
 PLUG_BOOKMARK = frozenset({"session_start", "progress"})
@@ -896,8 +902,10 @@ class Shell:
                 self.unfollowed = True
             return
         if prog == "arepo" or (prog.startswith("python") and _module(args) in ("arepo", "arepo.cli")):
-            self._arepo(args if prog == "arepo" else args[args.index("-m") + 2:], wrap)
+            self._arepo(args if prog == "arepo" else _module_rest(args)[1], wrap)
             return
+        if prog.startswith("python") and self._arepo_module(args):
+            self.asks.append(_AREPO_CODE)           # Arepo's own code run as a module (python -m arepo.plug, runpy ...): outside the plug
         if prog not in TEXT_ONLY and not prose:
             self._unknown_wrapper(words, wrap, depth)
         if prog.startswith("python") and "-c" in args and depth < MAX_DEPTH:
@@ -1042,6 +1050,11 @@ class Shell:
                 self._overwrite(a.split("=", 1)[1], prog)
             elif prog == "pdftk" and a == "output" and i + 1 < len(args):
                 self._overwrite(args[i + 1], "pdftk output")
+
+    @staticmethod
+    def _arepo_module(args: list[str]) -> bool:
+        mod, after = _module_rest(args)
+        return bool(mod) and (mod.split(".")[0] == "arepo" or (mod == "runpy" and any(re.match(r"arepo\b", a) for a in after)))
 
     def _arepo(self, rest: list[str], wrap: dict) -> None:
         """An arepo command, the words after `arepo` (or after `python -m arepo`). wrap says whether xargs stands in front of it, so
@@ -1381,6 +1394,11 @@ def _tick(sub: str) -> str:
         return ("This would finish an erase that was stopped part-way (arepo finish-take-out): either the files it had set aside are put "
                 "back and nothing is erased, or the erase is completed and they are deleted for good, and the case record's database file is rewritten. "
                 "Allow once only if Hermes told you an erase was stopped and you said yes to this; otherwise Deny.")
+    if sub == "plug":
+        return ("This would start Arepo's tool server (arepo plug) from the terminal and feed it tool calls, which can change the case "
+                "record, outside Hermes's own connection to it, where the guard can't see which tool is called. Hermes starts the "
+                "server itself and never needs this. Allow once only if you asked for exactly this (check the call at the end); "
+                "otherwise Deny.")
     if sub in ("take-out", "bring-back", "taken-out --show"):          # R101
         say = {"take-out": "take things out of the case record's view: out of every list, search and the AI's sight (nothing is deleted)",
                "bring-back": "bring a thing taken out of view back into every list, search and the AI's sight",
@@ -1594,11 +1612,18 @@ def _operands(args: list[str]) -> list[str]:
     return out
 
 
+def _module_rest(args: list[str]) -> tuple[str | None, list[str]]:
+    """The module python -m runs (also written -mNAME) and the words after it."""
+    for i, a in enumerate(args):
+        if a == "-m":
+            return (args[i + 1], args[i + 2:]) if i + 1 < len(args) else (None, [])
+        if re.fullmatch(r"-[BEIOPRSbdiqsuvx]*m[\w.]+", a):
+            return a.split("m", 1)[1], args[i + 1:]
+    return None, []
+
+
 def _module(args: list[str]) -> str | None:
-    if "-m" in args:
-        i = args.index("-m")
-        return args[i + 1] if i + 1 < len(args) else None
-    return None
+    return _module_rest(args)[0]
 
 
 def _subcommand(args: list[str]) -> str | None:
@@ -2096,7 +2121,10 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
         blocks.append("Email goes out only from Andy: save it as a draft instead. Sending is blocked.")
     if AREPO_DB_SET.search(flat):
         blocks.append(_AREPO_DB_SET)
-    if re.search(r"^\s*(import\s+arepo|from\s+arepo\b)", flat, re.M) or re.search(r"\b__import__\(\s*['\"]arepo", flat):
+    # Arepo's own code, imported anywhere in the text (not only at the start of a line: `x = 1; import arepo`, a one-liner after
+    # sys.path.insert(...), `import os, arepo`), or by name (__import__, importlib, runpy).
+    if (re.search(r"\b(import|from)\s+arepo\b", flat) or re.search(r"\bimport\s+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)+arepo\b", flat)
+            or re.search(r"\b(__import__|import_module|run_module|run_path)\(\s*['\"]arepo\b", flat)):
         asks.append(_AREPO_CODE)
     names_case = s.names_case(flat)
     lits = _literals(code)
