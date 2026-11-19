@@ -125,3 +125,19 @@ def test_a_same_day_recheck_is_a_new_check_and_the_check_stays_clean(lanes_db):
     con.commit()
     assert con.execute("SELECT says, version, status FROM authorities WHERE authority_id = ?", (aid,)).fetchone()[:] == ("Zq three", 4, "checked")
     assert run_check(con, files=False)[1] == 0
+
+
+# ---- break 15: a cascaded row can't come back alone onto a paper still out of view; the paper brings it back
+def test_a_cascaded_row_is_refused_alone_naming_the_paper_and_comes_back_with_it(lanes_db):
+    con = open_case(lanes_db)
+    ids = seed(con, doc="DOC0003", stamp="SMP000004")
+    out(con, "DOC0003")
+    for k in ("cost", "docket", "discovery"):
+        assert hidden.is_hidden(con, ids[k])
+        with pytest.raises(ArepoError, match="DOC0003"):
+            hidden.bring_back(con, ids[k], who="Andy", why="back")
+        assert hidden.is_hidden(con, ids[k])
+    res = hidden.bring_back(con, "DOC0003", who="Andy", why="back")
+    con.commit()
+    assert set(res["brought_back_with"]) >= {ids["cost"], ids["docket"], ids["discovery"]}
+    assert not hidden.is_hidden(con, ids["cost"])
