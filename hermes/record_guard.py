@@ -80,6 +80,7 @@ TICKS = frozenset({
     "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
     "docket-edit", "discovery-edit", "authority-edit", "cost-edit", "authority-unuse",   # the four tables: an edit can take something out of play (or record it as his), so it is asked in every lane, the owning one too
     "plug",                          # starts the tool server from a terminal, with any tool call piped in, past the lane lock (Hermes starts it itself, not so)
+    "meaning",                       # R138: switches meaning search on or off for the case (a case setting) and builds its index, a copy of the case's text outside the case folder; the owner's, never the AI's own
 })
 # arepo's commands that only read. Every other one writes, and goes only into the record the plug reads.
 AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", "fronts", "evidence", "drafts", "drafts-plan", "tray",
@@ -103,6 +104,7 @@ CLI_RECORD = frozenset({
     "mark-read", "mark-resolve", "mark-compare", "draft-file",
     "email-headers-backfill",         # R119: also in TICKS (a card every use)
     "take-out", "bring-back", "scrub-backups", "finish-take-out",
+    "meaning",                        # R138: also in TICKS (setup and off change a case setting; build and sync write the index)
     # `plug` starts the tool server. When Hermes starts it (its own mcp_servers config, never a terminal command) its tools are
     # judged one by one. Started from a chat's terminal, with the tool calls piped in, the guard sees only the shell command,
     # so every plug tool, the record-changing ones too, would go round the lane lock: a terminal command that starts it is a
