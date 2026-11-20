@@ -46,6 +46,11 @@ def _ids(hits):
     return [h["id"] for h in hits]
 
 
+def _call(server, name, **args):
+    import asyncio
+    return json.loads(asyncio.run(server.call_tool(name, args)).content[0].text)
+
+
 # ---- off by default: nothing changes ------------------------------------------------------------------------------------------
 
 def test_off_by_default_search_is_exact_words_as_before(sample_db):
@@ -178,6 +183,21 @@ def test_too_much_to_catch_up_on_inline_is_said_and_search_still_answers(on, mon
     assert meaning.sync(con)["added"] >= 3 and meaning.status(con)["behind"] == 0
 
 
+def test_the_plug_catches_up_in_the_background_when_there_is_too_much_to_do_inline(on, monkeypatch):
+    from arepo.plug import build_server
+    db, con = on
+    monkeypatch.setattr(meaning, "INLINE_SYNC_MAX", 1)
+    made = [notes.add_note(con, kind="theory", title=f"Late {i}", body=f"A zqlate{i} arrival about drainage.", who="Andy") for i in range(3)]
+    srv = build_server(db)
+    out = _call(srv, "search", query="hot water plumber")
+    assert out["search_mode"] == "words and meaning" and "still being read into meaning search" in out["search_note"]
+    assert "S6.1/B1" in [h["id"] for h in out["result"]]
+    meaning._catching_up[meaning.config(con)["dir"]].join(timeout=60)
+    assert meaning.status(con)["behind"] == 0
+    out = _call(srv, "search", query="zqlate2 drainage")
+    assert made[2] in [h["id"] for h in out["result"]] and "search_note" not in out
+
+
 # ---- what goes out of search goes out of the index ----------------------------------------------------------------------------
 
 def test_a_thing_taken_out_of_view_is_never_returned_and_leaves_the_index(on):
@@ -254,11 +274,6 @@ def test_an_index_built_with_another_model_is_refused_not_searched(on, monkeypat
 
 # ---- the plug and the command line --------------------------------------------------------------------------------------------
 
-def _call(server, name, **args):
-    import asyncio
-    return json.loads(asyncio.run(server.call_tool(name, args)).content[0].text)
-
-
 def test_the_plug_search_tool_says_which_way_it_searched(on):
     from arepo.plug import build_server
     db, con = on
@@ -274,7 +289,7 @@ def test_the_plug_search_tool_is_unchanged_when_meaning_search_is_off(sample_db)
     assert "search_mode" not in out and [h["id"] for h in out["result"]] == ["S6.1/B1"]
 
 
-def test_command_line_setup_build_status_sync_off(sample_db, plumbing, tmp_path, capsys):
+def test_command_line_setup_build_status_sync_off(sample_db, plumbing, tmp_path, capsys, monkeypatch):
     from arepo.cli import main
     db, _ = sample_db
     d = str(tmp_path / "idx")
@@ -287,6 +302,12 @@ def test_command_line_setup_build_status_sync_off(sample_db, plumbing, tmp_path,
     assert main(["meaning", "sync", "--db", db]) == 0
     assert main(["search", "--db", db, "hot water plumber"]) == 0
     assert "S6.1/B1" in capsys.readouterr().out
+    monkeypatch.setattr(meaning, "_casesearch", lambda: (_ for _ in ()).throw(ImportError("No module named 'lancedb'")))
+    assert main(["search", "--db", db, "hot water"]) == 0               # as inside the case's box, which has no LanceDB
+    out = capsys.readouterr().out
+    assert "exact-word matches only" in out and "S6.1/B1" in out
+    monkeypatch.undo()
+    monkeypatch.setattr(meaning, "_embedder", lambda cfg: PlumbingEmbedder())
     assert main(["meaning", "off", "--db", db, "--who", "Andy"]) == 0
     assert main(["meaning", "status", "--db", db]) == 0
     assert "off" in capsys.readouterr().out

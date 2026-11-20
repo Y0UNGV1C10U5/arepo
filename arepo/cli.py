@@ -198,7 +198,10 @@ def cmd_check(a):
 def cmd_search(a):
     from .search import search
     con = connect(a.db)
-    hits = search(con, a.query, kinds=a.kind or None, limit=a.limit)
+    state = {}
+    hits = search(con, a.query, kinds=a.kind or None, limit=a.limit, state=state)
+    if state.get("note"):
+        print(state["note"])
     if not hits:
         print("Nothing found. Try fewer or different words.")
         return 0

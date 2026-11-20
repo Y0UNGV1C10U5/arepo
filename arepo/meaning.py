@@ -31,7 +31,10 @@ from .db import ArepoError, audit, begin_write
 SETTING = "meaning_search"
 PART_CHARS = 1500        # a long thing is cut into parts about this long, so each part fits the model and a hit points at a place
 PART_OVERLAP = 200       # each part starts this far back into the one before, so a sentence across the cut is whole in one of them
-INLINE_SYNC_MAX = 300    # a search brings the index up to date itself when no more than this many things have changed
+# A search brings the index up to date itself when no more than this many things have changed. More than that would keep the
+# person waiting (the local model turned about 1.7 page-length texts a second into numbers on 20 November 2026), so the plug
+# does it in the background instead and the search says how many things are not in yet.
+INLINE_SYNC_MAX = 40
 SNIPPET_CHARS = 300
 MODE_BOTH, MODE_WORDS = "words and meaning", "exact words"
 
@@ -291,6 +294,37 @@ def _snippet(passage: str, query: str) -> str:
     return ("… " if at else "") + cut + (" …" if at + SNIPPET_CHARS < len(flat) else "")
 
 
+_catching_up = {}        # index folder -> the thread bringing it up to date in this program, so there is never more than one
+
+
+def catch_up_in_background(con: sqlite3.Connection):
+    """Start bringing the index up to date without making anyone wait (the plug stays running, so it can). One at a time."""
+    import threading
+    cfg = config(con)
+    if cfg is None:
+        return None
+    running = _catching_up.get(cfg["dir"])
+    if running is not None and running.is_alive():
+        return running
+    db_path = _db_path(con)
+
+    def work():
+        from .db import connect
+        try:
+            own = connect(db_path)
+            try:
+                sync(own, wait=False)
+            finally:
+                own.close()
+        except Exception:
+            pass                                   # the next search sees the index is still behind and says so
+
+    t = threading.Thread(target=work, name="arepo-meaning-catch-up", daemon=True)
+    _catching_up[cfg["dir"]] = t
+    t.start()
+    return t
+
+
 def find(con: sqlite3.Connection, query: str, kinds, limit: int, state: dict, labels: dict, default_label: str):
     """Hits by words and meaning together, in the shape search gives; or None when meaning search is off or can't answer
     (state then says why, and the caller answers with exact words)."""
@@ -325,6 +359,10 @@ def find(con: sqlite3.Connection, query: str, kinds, limit: int, state: dict, la
                 except Exception as e:
                     note = (f"The index is {behind} thing(s) behind the record and couldn't be brought up to date ({e}). "
                             "New things may be missing from these results. Run: arepo meaning sync")
+            elif state.get("in_background"):
+                catch_up_in_background(con)
+                note = (f"{behind} thing(s) that changed in the record are still being read into meaning search, so they may be "
+                        "missing from these results for now. Exact names and numbers in them can be found by their id or by opening them.")
             else:
                 note = (f"The index is {behind} thing(s) behind the record, so new things may be missing from these results. "
                         "Run: arepo meaning sync")

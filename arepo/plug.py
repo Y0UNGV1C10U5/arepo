@@ -317,7 +317,7 @@ def build_server(db_path: str) -> MCPServer:
 
     @tool(description=("Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft." + SEARCH_BY_MEANING if meaning_on else "Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft."))
     def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
-        state = {}
+        state = {"in_background": True}     # the plug stays running, so a big catch-up of the meaning index needn't keep anyone waiting
         out = run(lambda con: _search(con, query, kinds=kinds, limit=limit, state=state))
         if state.get("mode") == "words and meaning" or state.get("note"):   # only where the case has meaning search set up
             out["search_mode"] = state["mode"]
