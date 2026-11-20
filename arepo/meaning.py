@@ -15,7 +15,8 @@ How it is kept honest:
   * No AI is in the copy: text goes in as the record has it. Each hit carries the thing's own id, and its document and page
     where the record knows them.
 
-The engine is the stand-alone `casesearch` package, which knows nothing about Arepo. This module is the adapter between the two.
+The engine is the `casesearch` package beside this file. It imports nothing from Arepo and knows nothing about it, so the folder
+can be lifted out whole into another program. This module is the adapter between the two.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ MODE_BOTH, MODE_WORDS = "words and meaning", "exact words"
 
 
 def _casesearch():
-    import casesearch
+    from . import casesearch
     return casesearch
 
 

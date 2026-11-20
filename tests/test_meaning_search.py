@@ -18,7 +18,7 @@ pytest.importorskip("lancedb")
 from arepo import hidden, meaning, notes  # noqa: E402
 from arepo.db import ArepoError, connect  # noqa: E402
 from arepo.search import search  # noqa: E402
-from casesearch import IndexError_, PlumbingEmbedder  # noqa: E402
+from arepo.casesearch import IndexError_, PlumbingEmbedder  # noqa: E402
 
 
 @pytest.fixture
