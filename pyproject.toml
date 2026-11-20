@@ -13,6 +13,8 @@ dependencies = [
 # The guard's tests read a Hermes profile's settings as the guard does: with PyYAML, and with ruamel.yaml, the reader
 # Hermes's own Python has. Without a YAML reader the guard refuses every tick, as it should, so its tests need one.
 dev = ["pytest>=8", "reportlab>=4", "PyYAML>=6", "ruamel.yaml>=0.18"]
+# Meaning search beside the record (R138). Without it, search falls back to exact words and says so.
+search = ["lancedb==0.41.0"]
 
 [project.scripts]
 arepo = "arepo.cli:main"
@@ -20,7 +22,7 @@ arepo = "arepo.cli:main"
 # Named, so the hermes/ kit beside the package (the guard, the jobs, the box launcher) is never taken for a second
 # package: without this a fresh install stops with "Multiple top-level packages discovered".
 [tool.setuptools]
-packages = ["arepo", "arepo.importers"]
+packages = ["arepo", "arepo.importers", "casesearch"]
 
 [tool.setuptools.package-data]
 arepo = ["schema.sql"]

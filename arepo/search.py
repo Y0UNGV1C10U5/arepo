@@ -98,9 +98,15 @@ def _fts_query(q: str) -> str:
     return " AND ".join(parts)
 
 
-def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
+def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20, state=None):
     """Return hits as dicts: kind, id, title, snippet, note. Never the full text. A query that is exactly an id (K6, D71,
-    C108, FR3, RU2, Q4, F0112, N27) comes first, as an exact hit, whatever its kind."""
+    C108, FR3, RU2, Q4, F0112, N27) comes first, as an exact hit, whatever its kind.
+
+    Where the case has meaning search set up (meaning.py, R138), hits are found by words and meaning together, and a hit from
+    a page also says its document and page. Where it is off, or can't answer, this is exact-word search as it always was.
+    state, when given, is filled with how the search was done: mode ('words and meaning' or 'exact words') and a note if any."""
+    state = {} if state is None else state
+    state["mode"] = "exact words"
     from .hidden import is_hidden
     from .notes import described, what_is
     exact = []
@@ -112,6 +118,11 @@ def search(con: sqlite3.Connection, query: str, kinds=None, limit: int = 20):
                 exact = [{"kind": kind, "id": cand, "title": f"{described(kind)} with this number", "snippet": "",
                           "note": "exact id: open it with open_by_number to read it"}]
                 break
+    if q:
+        from . import meaning
+        found = meaning.find(con, q, kinds, limit, state, LABELS, NOT_A_READ)
+        if found is not None:
+            return exact + [h for h in found if not (exact and h["id"] == exact[0]["id"])]
     fq = _fts_query(query)
     if not fq:
         return exact

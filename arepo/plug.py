@@ -257,11 +257,20 @@ class ReadLog:
         return out
 
 
+# Added to the search tool's description where the case has meaning search set up (R138).
+SEARCH_BY_MEANING = (" This case's search works by words AND meaning: ask in plain words, as a question or a description, and it "
+                     "finds things that say it differently. Names, numbers and codes still match exactly. It always returns its "
+                     "nearest matches, so a result is not proof the record holds an answer: open the hit and read it, and if "
+                     "nothing opened answers the question, say the record doesn't show it. Search again with other words before "
+                     "saying something isn't in the record.")
+
+
 def build_server(db_path: str) -> MCPServer:
     con0 = connect(db_path)
     info = record.case_info(con0)
     settings = json.loads(con0.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
     con0.close()
+    meaning_on = isinstance(settings.get("meaning_search"), dict) and bool(settings["meaning_search"].get("on"))
     server = MCPServer(name=f"arepo-{info['case_id']}", title=f"Arepo · {info['title']}", instructions=instructions(settings), version="0.5.0")
     log = ReadLog()
 
@@ -306,9 +315,15 @@ def build_server(db_path: str) -> MCPServer:
     def case_info() -> dict:
         return run(record.case_info)
 
-    @tool(description="Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft.")
+    @tool(description=("Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft." + SEARCH_BY_MEANING if meaning_on else "Find facts, banked text, machine-read OCR pages, letters, contradictions, old-timeline sections, working notes, settled statements, fronts, evidence-wanted items or drafts. Results are pointers, not reads: open what you need. kinds: any of fact, bank, ocr, correspondence, contradiction, legacy, note, statement, front, evidence, draft."))
     def search(query: str, kinds: Optional[list[str]] = None, limit: int = 20) -> dict:
-        return run(lambda con: _search(con, query, kinds=kinds, limit=limit))
+        state = {}
+        out = run(lambda con: _search(con, query, kinds=kinds, limit=limit, state=state))
+        if state.get("mode") == "words and meaning" or state.get("note"):   # only where the case has meaning search set up
+            out["search_mode"] = state["mode"]
+            if state.get("note"):
+                out["search_note"] = state["note"]
+        return out
 
     @tool(description="Read one fact in full, with every source it cites and whether each source exists in the record.")
     def open_fact(fact_id: str) -> dict:

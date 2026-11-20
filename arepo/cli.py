@@ -1016,10 +1016,12 @@ def cmd_take_out(a):
         print(r["message"])
         if r.get("originals_erased"):
             print("Your originals erased as well, because they were named: " + ", ".join(r["originals_erased"]))
+        _meaning_catch_up(con)
         return 0
     if a.and_originals:
         raise ArepoError("--and-originals only goes with --erase. Nothing was changed.")
     print(take_out(con, a.ids, who=a.who, why=a.why, preview_sha256=a.preview or "")["message"])
+    _meaning_catch_up(con)
     return 0
 
 
@@ -1051,6 +1053,45 @@ def cmd_bring_back(a):
     from .hidden import bring_back
     con = connect(a.db)
     print(bring_back(con, a.item_id, who=a.who, why=a.why)["message"])
+    _meaning_catch_up(con)
+    return 0
+
+
+def _meaning_catch_up(con):
+    """After something left search or came back: bring the meaning index (R138) up to date now, and say so if it couldn't be."""
+    from .meaning import catch_up
+    line = catch_up(con)
+    if line:
+        print(line)
+
+
+def cmd_meaning(a):
+    from . import meaning
+    con = connect(a.db)
+    if a.what == "setup":
+        cfg = meaning.setup(con, who=a.who, base_url=a.base_url, model=a.model, index_dir=a.dir, query_prefix=(a.query_prefix or "").replace("\\n", "\n"))
+        print(f"Meaning search is set up: model {cfg['model']} at {cfg['base_url']}, index folder {cfg['dir']}. Nothing is built yet: arepo meaning build")
+    elif a.what == "off":
+        meaning.switch_off(con, who=a.who)
+        print("Meaning search is off. Search is exact words again. The index folder was left where it is.")
+    elif a.what == "build":
+        r = meaning.build(con)
+        print(f"Built: {r['things']} things from word search, as {r['passages']} passages, in {r['dir']}.")
+    elif a.what == "sync":
+        r = meaning.sync(con)
+        print(f"Up to date: {r['removed']} taken out, {r['added']} put in.")
+    else:
+        st = meaning.status(con)
+        if not st["on"]:
+            print("Meaning search: off. Search is exact words.")
+            return 0
+        print(f"Meaning search: on. Model {st['model']} at {st['address']}. Index folder: {st['dir']}")
+        print(f"  things in word search: {st['things_in_word_search']}   things in the index: {st['things_in_index']}   behind: {st['behind']}")
+        if st.get("health"):
+            h = st["health"]
+            print(f"  passages: {st['passages']}   only marked as removed: {h['marked_removed']}   removal files: {h['removal_files']}   versions: {h['versions']}")
+        if st.get("note"):
+            print("  " + st["note"])
     return 0
 
 
@@ -1664,6 +1705,25 @@ def main(argv=None):
     _db_arg(s)
     s.add_argument("--within", type=int, default=None)
     s.set_defaults(fn=cmd_clocks)
+
+    s = sub.add_parser("meaning", help="Meaning search beside the record: a copy of what word search holds, kept by LanceDB, so a question "
+                                       "in your own words finds the page. setup, build, sync, status, off.")
+    ms = s.add_subparsers(dest="what", required=True)
+    for what, text in (("setup", "Switch it on for this case and say where its embedding model is. Builds nothing."),
+                       ("build", "Throw the index away and make it again from the record."),
+                       ("sync", "Bring the index up to date with the record."),
+                       ("status", "Whether it is on, and whether the index is up to date and clean."),
+                       ("off", "Switch it off. Search goes back to exact words; the index folder is left.")):
+        m = ms.add_parser(what, help=text)
+        _db_arg(m)
+        if what in ("setup", "off"):
+            m.add_argument("--who", default="")
+        if what == "setup":
+            m.add_argument("--base-url", required=True, help="An OpenAI-compatible embeddings address, e.g. http://127.0.0.1:11436/v1")
+            m.add_argument("--model", required=True)
+            m.add_argument("--dir", default=None, help="The folder the index lives in. Left out: beside the case database.")
+            m.add_argument("--query-prefix", default="", help="An instruction some models want in front of each question (\\n for a new line).")
+        m.set_defaults(fn=cmd_meaning)
 
     s = sub.add_parser("setting", help="See or change a case setting. notes_filing: 'file and tell' (the AI files notes and tells you) or 'ask first'.")
     _db_arg(s)
