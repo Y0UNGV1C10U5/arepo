@@ -346,3 +346,17 @@ def test_catch_up_never_raises_and_says_plainly_when_it_could_not(on, monkeypatc
     monkeypatch.setattr(meaning, "sync", lambda *a, **k: (_ for _ in ()).throw(IndexError_("the model is down")))
     line = meaning.catch_up(con)
     assert "could NOT be brought up to date" in line and "arepo meaning sync" in line
+
+
+def test_the_record_check_is_as_clean_after_setup_build_and_off_as_it_was_before(sample_db, plumbing, tmp_path):
+    """Switching meaning search on writes one case setting and one line in the log; the record's own check must not mind."""
+    from arepo.check import run_check
+    db, _ = sample_db
+    con = connect(db)
+    before = run_check(con, files=False)[1]
+    meaning.setup(con, who="Andy", base_url="http://x/v1", model="m", index_dir=str(tmp_path / "i"))
+    meaning.build(con)
+    search(con, "hot water plumber")
+    assert run_check(con, files=False)[1] == before
+    meaning.switch_off(con, who="Andy")
+    assert run_check(con, files=False)[1] == before
