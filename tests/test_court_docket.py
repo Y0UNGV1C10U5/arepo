@@ -129,3 +129,18 @@ def test_guard_classes_it_read_only():
     rg = importlib.util.module_from_spec(spec); sys.modules["rg_docket"] = rg; spec.loader.exec_module(rg)
     assert "court_docket" in rg.PLUG_READS
     assert not any("court_docket" in c for c in (rg.PLUG_RECORD, rg.PLUG_PROPOSE, rg.PLUG_WORKBENCH))
+
+
+
+def test_court_case_id_case_setting(sample_db):
+    sample_db = sample_db[0] if isinstance(sample_db, tuple) else sample_db
+    """The case id can be kept as a case setting (digits only); the plug falls back to it."""
+    import sqlite3
+    from arepo import cli
+    from arepo.db import ArepoError
+    with pytest.raises(ArepoError):
+        cli.cmd_setting(type("A", (), {"db": sample_db, "name": "court_case_id", "value": "59x", "who": "test"})())
+    cli.cmd_setting(type("A", (), {"db": sample_db, "name": "court_case_id", "value": "5973374", "who": "test"})())
+    v = json.loads(sqlite3.connect(sample_db).execute("SELECT settings_json FROM cases").fetchone()[0])
+    assert v["court_case_id"] == "5973374"
+    assert plug.build_server(sample_db) is not None

@@ -892,7 +892,8 @@ def cmd_clocks(a):
     return 0
 
 
-CASE_SETTINGS = {"notes_filing": ("file and tell", "ask first")}
+CASE_SETTINGS = {"notes_filing": ("file and tell", "ask first"),
+                 "court_case_id": "digits"}   # the court portal's case id, for the plug's court_docket tool (digits only)
 
 
 def cmd_setting(a):
@@ -903,9 +904,13 @@ def cmd_setting(a):
     row = con.execute("SELECT case_id, settings_json FROM cases LIMIT 1").fetchone()
     s = json.loads(row["settings_json"] or "{}")
     if a.value is None:
-        print(f"{a.name}: {s.get(a.name) or 'not set'} (choices: {', '.join(CASE_SETTINGS[a.name])})")
+        allowed = CASE_SETTINGS[a.name]
+        print(f"{a.name}: {s.get(a.name) or 'not set'} (" + ("digits only" if allowed == "digits" else f"choices: {', '.join(allowed)}") + ")")
         return 0
-    if a.value not in CASE_SETTINGS[a.name]:
+    if CASE_SETTINGS[a.name] == "digits":
+        if not (a.value.isascii() and a.value.isdigit()):
+            raise ArepoError(f"{a.name} must be digits only.")
+    elif a.value not in CASE_SETTINGS[a.name]:
         raise ArepoError(f"{a.name} can be: {', '.join(CASE_SETTINGS[a.name])}.")
     if not a.who.strip():
         raise ArepoError("Say who is changing the setting.")
