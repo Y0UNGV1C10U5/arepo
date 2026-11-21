@@ -10,6 +10,7 @@ from typing import Optional
 from mcp.server.mcpserver import Image, MCPServer
 
 from . import clocks as _clocks
+from . import courtdocket as _court
 from . import drafts as dr
 from . import evidence as ev
 from . import emailreads
@@ -265,7 +266,7 @@ SEARCH_BY_MEANING = (" This case's search works by words AND meaning: ask in pla
                      "saying something isn't in the record.")
 
 
-def build_server(db_path: str) -> MCPServer:
+def build_server(db_path: str, court_case_id: Optional[str] = None) -> MCPServer:
     con0 = connect(db_path)
     info = record.case_info(con0)
     settings = json.loads(con0.execute("SELECT settings_json FROM cases LIMIT 1").fetchone()[0] or "{}")
@@ -310,6 +311,12 @@ def build_server(db_path: str) -> MCPServer:
             return out
         finally:
             con.close()
+
+    court_id = str(court_case_id or settings.get("court_case_id") or "").strip()
+
+    @tool(description="The court's own live docket for this case, read now from the court's public case portal: hearings (date, what, status), documents filed (date, name), and parties. Read-only; nothing goes into the record. Use it for every date and filing question; it beats the record's notes. since: YYYY-MM-DD, only hearings and documents on or after it. what: hearings, documents, parties or all (the default).")
+    def court_docket(since: Optional[str] = None, what: str = "all") -> dict:
+        return _court.docket(court_id, since=since, what=what)
 
     @tool(description="What this case is, how big the record and the workbench are, and how much of the record is still provisional.")
     def case_info() -> dict:
@@ -844,8 +851,8 @@ def _viewable(path: str, longest: int = 2000) -> bytes:
         return buf.getvalue()
 
 
-def serve(db_path: str, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8765) -> None:
-    server = build_server(db_path)
+def serve(db_path: str, transport: str = "stdio", host: str = "127.0.0.1", port: int = 8765, court_case_id: Optional[str] = None) -> None:
+    server = build_server(db_path, court_case_id=court_case_id)
     if transport == "stdio":
         server.run("stdio")
     else:

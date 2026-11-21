@@ -142,6 +142,7 @@ PLUG_READS = frozenset({
     "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray", "mark_candidates",
     "intake_status", "inbox_left", "list_drafts", "open_draft",
     "list_docket", "open_docket_entry", "list_discovery", "open_discovery", "list_authorities", "open_authority", "list_costs", "open_cost",
+    "court_docket",      # the court's live docket, fetched from one fixed public address; nothing is written
     "email_headers", "email_thread",      # R119: what an email's headers and its thread say, from the record; nothing is written. NO plug tool writes headers (only the arrival step and the backfill command do)
 })
 # ---- TABLE-OWNED: the four tables of record format 12 (DESIGN.md 2.3 and section 8). Each is a workbench table, but its writes belong to

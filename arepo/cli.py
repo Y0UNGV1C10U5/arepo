@@ -299,7 +299,7 @@ def cmd_answer(a):
 
 def cmd_plug(a):
     from .plug import serve
-    serve(a.db, transport=a.transport, host=a.host, port=a.port)
+    serve(a.db, transport=a.transport, host=a.host, port=a.port, court_case_id=a.court_case_id)
     return 0
 
 
@@ -1779,6 +1779,7 @@ def main(argv=None):
     s.add_argument("--transport", default="stdio", choices=["stdio", "streamable-http"])
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--court-case-id", default=None, help="The court portal's case id (digits), for the court_docket tool. Without it that tool says no case is set.")
     s.set_defaults(fn=cmd_plug)
 
     a = p.parse_args(argv)
