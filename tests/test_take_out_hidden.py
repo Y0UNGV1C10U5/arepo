@@ -125,6 +125,7 @@ WRITES = {"propose_fact", "propose_clock", "propose_letter", "propose_contradict
 READS |= {"list_authorities", "open_authority"}                      # part PC: the authorities tools (a read each; the rest write)
 WRITES |= {"add_authority", "update_authority", "check_authority", "use_authority"}
 READS |= {"email_headers", "email_thread"}                         # R119: the two email-header reads (no tool writes headers)
+READS |= {"court_docket"}                                        # the court's live docket: read from the court, never from the record, so nothing planted can reach it
 READS |= {"list_discovery", "open_discovery"}                      # part PB: the discovery tools
 WRITES |= {"add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock"}
 
