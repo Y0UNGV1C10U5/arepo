@@ -445,9 +445,33 @@ def test_session_start_is_one_call_and_matches_the_tools_it_replaces(lanes_db):
     _call(srv, "session_start", given_to="Andy", mark=False)
     assert marks() == before                                   # a review or a scheduled job moves nothing
     _call(srv, "session_start", given_to="Andy")
-    assert marks() > before                                    # a chat's session start signs the bookmark
+    assert marks() == before                                   # no mark given: opening a chat never moves the bookmark
+    _call(srv, "progress", given_to="Andy")
+    assert marks() == before                                   # nor does progress, unless it is asked to
+    _call(srv, "session_start", given_to="Andy", mark=True)
+    assert marks() > before                                    # a person who chooses to mark signs the bookmark
     con.close()
-    assert "error" in _call(srv, "session_start", given_to="")   # the bookmark must be signed
+    assert "error" in _call(srv, "session_start", given_to="", mark=True)   # a bookmark that is moved must be signed
+
+
+def test_session_start_with_no_mark_leaves_bookmark_and_audit_unchanged(lanes_db):
+    """The outside review's finding: opening a chat (session_start with no mark) used to move the bookmark and write an audit event."""
+    from arepo import progress as prog
+    from arepo.plug import build_server
+    con = connect(lanes_db)
+    move_in(con, who="Andy")
+    con.close()
+    srv = build_server(lanes_db)
+    con = connect(lanes_db)
+    state = lambda: (con.execute("SELECT count(*), max(seq) FROM audit").fetchone()[:], prog._since(con))
+    before = state()
+    _call(srv, "session_start", given_to="Andy")
+    _call(srv, "session_start", given_to="")
+    _call(srv, "progress", given_to="Andy")
+    assert state() == before
+    _call(srv, "progress", given_to="Andy", mark=True)
+    assert state() != before                                   # asking for 'progress' by name moves it
+    con.close()
 
 
 def test_fronts_now_gives_every_live_fronts_words_in_one_read(lanes_db):

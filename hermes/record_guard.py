@@ -2523,7 +2523,7 @@ def _mark_false(value) -> bool:
 def _lane_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
     """The refusal (as a list of one) for a plug tool called from a lane that doesn't change the record; [] if it may go ahead."""
     if name in PLUG_BOOKMARK:
-        if _mark_false((args or {}).get("mark")):
+        if _mark_false((args or {}).get("mark")) or "mark" not in (args or {}):    # left out: the plug's default is false, nothing moves
             return []
         return [lane.refuses_bookmark(f"Call {name} again with mark set to false.")]
     if name in PLUG_READS or name in PLUG_WORKBENCH:

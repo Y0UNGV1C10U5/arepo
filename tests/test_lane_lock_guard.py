@@ -830,14 +830,16 @@ def test_p6_a_non_record_lane_may_not_move_the_bookmark(lw, tool, form):
     name = form.format(tool)
     for lane in NON_RECORD_LANES:
         chat = lane_dir(lw, lane)
-        for args in ({"given_to": "Andy"}, {"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": "true"},
+        for args in ({"given_to": "Andy", "mark": True}, {"given_to": "Andy", "mark": "true"},
                      {"given_to": "Andy", "mark": 1}, {"given_to": "Andy", "mark": "0"}, {"given_to": "Andy", "mark": None},
                      {"given_to": "Andy", "mark": ""}, {"given_to": "Andy", "mark": "no"}, {"given_to": "Andy", "mark": 0},
-                     {"given_to": "Andy", "mark": [False]}, {}):
+                     {"given_to": "Andy", "mark": [False]}):
             a = lw.ask(name, args, chat=chat)
             assert _is_bookmark_block(a, f"this is the {lane} lane", tool) and "mark set to false" in a["message"], (lane, args, a)
         for ok in (False, "false", "False", "FALSE"):
             assert lw.ask(name, {"given_to": "Andy", "mark": ok}, chat=chat) is None, (lane, ok)
+        # the plug's default is now mark=False, so a call that leaves mark out moves nothing and passes
+        assert lw.ask(name, {"given_to": "Andy"}, chat=chat) is None and lw.ask(name, {}, chat=chat) is None, lane
 
 
 @pytest.mark.parametrize("form", TOOL_FORMS)
@@ -845,7 +847,8 @@ def test_p6_a_non_record_lane_may_not_move_the_bookmark(lw, tool, form):
 def test_p6_an_unknown_chat_may_not_move_the_bookmark_either(lw, tool, form):
     name = form.format(tool)
     for chat in (None, "", "relative/folder"):
-        a = lw.ask(name, {"given_to": "Andy"}, chat=chat)
+        assert lw.ask(name, {"given_to": "Andy"}, chat=chat) is None       # mark left out = the plug's default, false: moves nothing
+        a = lw.ask(name, {"given_to": "Andy", "mark": True}, chat=chat)
         assert _is_bookmark_block(a, "can't tell which lane", tool) and "mark set to false" in a["message"], (chat, a)
         assert lw.ask(name, {"given_to": "Andy", "mark": False}, chat=chat) is None
 
