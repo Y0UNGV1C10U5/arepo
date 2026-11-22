@@ -231,6 +231,8 @@ def run(profile: Path, db: str, limit: int, dry: bool) -> int:
         note = next((x.strip() for x in status.splitlines() if x.startswith("  ") and "descriptions" not in x and ":" not in x[:12]), "")
         raise Trouble(f"{PREFIX} the search index could not be read ({note[:150] or 'no reason given'}). Nothing was changed.")
     work.mkdir(parents=True, exist_ok=True)
+    if not dry:
+        arepo(exe, db, "sync")                              # bring newly filed pages into the index first (the index only, never the record)
     stamp = f"{dt.datetime.now():%Y%m%dT%H%M%S}-{os.getpid()}"
     todo_path, answers = work / f"todo-{stamp}.jsonl", work / f"answers-{stamp}.jsonl"
     arepo(exe, db, "describe", "--todo", str(todo_path))
@@ -254,21 +256,33 @@ def run(profile: Path, db: str, limit: int, dry: bool) -> int:
               f"in {_n(len(chunks), 'model call', 'model calls')}.{more} Nothing was sent or changed.")
         return 0
     case = case_line(db)
-    asked, answered = [], set()
+    # A call that fails: if the NEXT document's call works, the failure was that one document's (its pages count as a try, so
+    # one awkward document can't block the rest for ever). Two failures in a row, or a failure with nothing after it, is the
+    # model being down: stop, mark nothing as tried, load whatever was answered before, and say so.
+    asked, answered, unsent, down, ok_calls = [], set(), [], None, 0
     with open(answers, "w", encoding="utf-8") as out:
-        try:
-            for name, whole, part in chunks:
-                prompt, ids = make_prompt(case, name, whole, part)
+        for name, whole, part in chunks:
+            prompt, ids = make_prompt(case, name, whole, part)
+            try:
                 got = parse_answer(ask_model(prompt, 120 * len(part) + 500), ids)
-                for i, r in ids.items():
-                    asked.append(r)
-                    if i in got:
-                        out.write(json.dumps({"key": r["key"], "ctx": got[i], "sha1": r["sha1"]}, ensure_ascii=False) + "\n")
-                        answered.add(r["key"])
-        except Trouble:                                     # the model can't be reached: nothing is loaded, nothing is marked as tried
-            out.close()
-            answers.unlink(missing_ok=True)
-            raise
+            except Trouble as e:
+                unsent.append(part)
+                down = e
+                if len(unsent) >= 2:
+                    break
+                continue
+            ok_calls += 1
+            for earlier in unsent:                          # the model is up, so the document before this one failed on its own account
+                asked.extend(earlier)
+            unsent, down = [], None
+            for i, r in ids.items():
+                asked.append(r)
+                if i in got:
+                    out.write(json.dumps({"key": r["key"], "ctx": got[i], "sha1": r["sha1"]}, ensure_ascii=False) + "\n")
+                    answered.add(r["key"])
+    if not ok_calls:                                        # the model can't be reached: nothing is loaded, nothing is marked as tried
+        answers.unlink(missing_ok=True)
+        raise down
     result = arepo(exe, db, "describe", "--import", str(answers))
     m = re.search(r"Descriptions: (\d+) put in, (\d+) already there, (\d+) skipped because the passage is gone, "
                   r"(\d+) skipped because its words changed, (\d+) skipped as malformed", result)
@@ -293,8 +307,11 @@ def run(profile: Path, db: str, limit: int, dry: bool) -> int:
         lines[0] += f" {_n(gone + changed + malformed, 'answer was', 'answers were')} skipped because the page changed, went, or the answer was unusable."
     if more:
         lines.append(more.strip())
+    if down:
+        held = sum(len(p) for p in unsent)
+        lines.append(f"The model stopped answering part-way: {_n(held, 'page was', 'pages were')} left for the next run.")
     print("\n".join(lines))
-    return 0
+    return 1 if down else 0
 
 
 def tidy(work: Path) -> None:

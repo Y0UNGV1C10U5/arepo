@@ -85,7 +85,7 @@ def case(sample_db, emb, tmp_path):
     con.close()
 
 
-def add_pages(c, doc, n, first=1, tag="a"):
+def add_pages(c, doc, n, first=1, tag="a", sync=True):
     """Banked machine-read pages of one made-up document, in word search, and into the meaning index."""
     con = c.con
     if not con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (f"F-{doc}",)).fetchone():
@@ -96,7 +96,8 @@ def add_pages(c, doc, n, first=1, tag="a"):
                     (oid, oid, "Read page " + oid, f"words zqpg{tag}{doc}{i} of the page", f"F-{doc}", i))
         con.execute("INSERT INTO search_index(kind, object_id, title, text) VALUES ('ocr', ?, ?, ?)", (oid, "Read page " + oid, f"words zqpg{tag}{doc}{i} of the page"))
     con.commit()
-    meaning.sync(con)
+    if sync:
+        meaning.sync(con)
 
 
 def seed_one_description(c):
@@ -236,21 +237,60 @@ def test_model_failure_changes_nothing_says_so_plainly_and_the_next_run_works(ca
     assert code == 0 and out.strip() == "Page descriptions: 4 pages of 2 documents described."
 
 
-def test_a_failure_part_way_through_loads_nothing(case, capsys):
+def test_the_model_going_down_part_way_keeps_what_was_answered_and_marks_nothing_as_tried(case, capsys):
     seed_one_description(case)
     add_pages(case, "D1", 1)
     add_pages(case, "D2", 1)
+    add_pages(case, "D3", 1)
     calls = []
 
     def flaky(prompt, n):
         calls.append(1)
-        if len(calls) == 2:
+        if len(calls) >= 2:
             raise _mod.Trouble("Page descriptions: the model could not be reached (OSError). Nothing was changed; the next run tries again.")
         return case.fake(prompt, n)
     case.mod.ask_model = flaky
     code, out = run(case, capsys=capsys)
-    assert code == 1 and len(calls) == 2
-    assert sum(1 for r in rows(case).values() if r["context"]) == 1
+    assert code == 1 and len(calls) == 3                     # D1 answered; D2 and D3 failed in a row: the model is down, stop
+    assert out.strip().splitlines() == ["Page descriptions: 1 page of 1 document described.",
+                                        "The model stopped answering part-way: 2 pages were left for the next run."]
+    r = rows(case)
+    assert r["ocr:D1.1"]["context"] and not r["ocr:D2.1"]["context"] and not r["ocr:D3.1"]["context"]
+    tried = json.loads((case.profile / "cache" / "describe_pages" / "tried.json").read_text())
+    assert tried == {}                                       # an outage is nobody's try
+    case.mod.ask_model = case.fake
+    code, out = run(case, capsys=capsys)
+    assert code == 0 and out.strip() == "Page descriptions: 2 pages of 2 documents described."
+
+
+def test_one_document_the_model_fails_on_does_not_block_the_others_and_is_given_up_after_two_tries(case, capsys):
+    seed_one_description(case)
+    add_pages(case, "D1", 2)
+    add_pages(case, "D2", 1)
+
+    def picky(prompt, n):
+        if "zqpgaD11" in prompt.split("=== PAGES TO DESCRIBE ===")[1]:
+            raise _mod.Trouble("Page descriptions: the model could not be reached (BadRequestError). Nothing was changed; the next run tries again.")
+        return case.fake(prompt, n)
+    case.mod.ask_model = picky
+    code, out = run(case, capsys=capsys)
+    assert code == 0 and out.strip() == "Page descriptions: 1 page of 2 documents described. 2 pages gave no description (will be tried once more)."
+    assert rows(case)["ocr:D2.1"]["context"] and not rows(case)["ocr:D1.1"]["context"]
+    add_pages(case, "D3", 1)                                 # something else to describe, so the model is seen to be up
+    code, out = run(case, capsys=capsys)
+    assert code == 0 and "2 pages gave no description (given up on until its words change)." in out
+    add_pages(case, "D4", 1)
+    code, out = run(case, capsys=capsys)
+    assert code == 0 and out.strip() == "Page descriptions: 1 page of 1 document described."       # D1 is no longer sent
+
+
+def test_a_page_filed_since_the_last_search_is_brought_into_the_index_and_described(case, capsys):
+    seed_one_description(case)
+    add_pages(case, "New", 2, sync=False)                    # in the record's word search, not yet in the meaning index
+    assert "ocr:New.1" not in rows(case)
+    code, out = run(case, capsys=capsys)
+    assert code == 0 and out.strip() == "Page descriptions: 2 pages of 1 document described."
+    assert rows(case)["ocr:New.1"]["context"] and rows(case)["ocr:New.2"]["context"]
 
 
 def test_answers_for_unasked_ids_are_ignored(case, capsys):
