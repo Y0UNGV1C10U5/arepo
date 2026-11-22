@@ -221,8 +221,8 @@ def test_a_redirect_written_as_greater_than_ampersand_is_a_write(world):
               ({"command": f"bash -c \"echo x >& '{letter}'\""}, "block"),
               ({"command": f"eval 'echo x >&\"{letter}\"'"}, "block"),
               ({"command": f'ls >& "{profile}/SOUL.md"'}, "block"),      # the rules
-              ({"command": f'echo x >& "{out}/$name.txt"'}, "approve"),  # a name the guard can't read, as with '>'
-              ({"command": f'echo x > "{out}/$name.txt"'}, "approve"),
+              ({"command": f'echo x >& "{out}/$name.txt"'}, "go"),  # a name the guard can't read, as with ">": ordinary work, no card
+              ({"command": f'echo x > "{out}/$name.txt"'}, "go"),
               ({"command": f'echo x >& "{out}/new log.txt"'}, "go")]    # a new file
     harmless = []
     for fd in (">&2", "2>&1", "1>&2", ">&-", ">&2-", ">& 2", '>&"2"'):
@@ -424,7 +424,8 @@ def test_the_ai_cannot_change_its_own_rules(world):
                 f'echo "approvals:" >> {profile}/config.yaml'):
         assert action(ask("terminal", {"command": cmd})) == "block", cmd
     assert action(ask("terminal", {"command": "hermes config show"})) == "go"
-    assert action(ask("skill_manage", {"action": "create", "name": "x"})) == "approve"
+    assert action(ask("skill_manage", {"action": "create", "name": "x"})) == "go"          # saving a skill needs no card
+    assert action(ask("skill_manage", {"action": "delete", "name": "x"})) == "approve"     # deleting one does
     assert action(ask("cronjob_manage", {"action": "create", "prompt": "x"})) == "approve"
 
 
@@ -529,12 +530,10 @@ def test_every_card_says_which_button_to_press(world):
         ask("terminal", {"command": f'arepo accept P12 --by Andy --db "{case}/CASE.db"'}),
         ask("terminal", {"command": f'sqlite3 "{case}/CASE.db" "select 1"'}),
         ask("execute_code", {"code": "import arepo\nprint(arepo)"}),
-        ask("execute_code", {"code": "import os\nfrom pathlib import Path\nname = 'note-' + str(1) + '.md'\n"
-                                     f"Path(os.path.join({str(case / 'Outputs')!r}, name)).write_text('x')"}),
         ask("read_file", {"path": str(case / "PRICE_SHEET_2026.txt")}),
         ask("cronjob_manage", {"action": "create", "prompt": "x"}),
         ask("skill_manage", {"action": "edit", "name": "intake"}),
-        ask("terminal", {"command": f'cp /tmp/*.pdf "{case}/Outputs/"'}),
+        ask("terminal", {"command": "tar xf /tmp/bundle.tar", "workdir": str(case)}),
     ]
     for card in cards:
         assert action(card) == "approve", card
@@ -555,8 +554,13 @@ def test_a_card_for_two_things_says_both_must_be_fine(world):
     ask, case = world["ask"], world["case"]
     both = ask("execute_code", {"code": "import arepo, datetime\n"
                                         f"open(f'{case}/Outputs/{{datetime.date.today()}}.md', 'w').write('x')"})
-    assert action(both) == "approve" and "every part is fine" in both["message"], both
-    assert both["message"].count("Allow once") >= 2
+    # The write under a name worked out as it runs is ordinary work and shows no card; only the Arepo reason is shown.
+    assert action(both) == "approve" and "Arepo's own code" in both["message"], both
+    assert "every part is fine" not in both["message"] and "If you asked for new files" not in both["message"], both
+    assert both["message"].count("Allow once") == 1
+    # Two reasons that both stay cards still say every part must be fine.
+    two = ask("execute_code", {"code": "import arepo, sqlite3\nsqlite3.connect('CASE.db').execute('delete from audit')"})
+    assert action(two) == "approve" and "every part is fine" in two["message"] and two["message"].count("Allow once") >= 2, two
 
 
 def test_every_record_card_is_refused_when_nobody_would_be_asked(world):
@@ -594,9 +598,9 @@ def test_python_writes_are_judged_by_where_they_land(world):
     assert code(f"import shutil\nshutil.copy('/tmp/letter.pdf', {C!r})") == "block"
     assert code(f"import pandas as pd\npd.DataFrame().to_csv({C + '/letter.pdf'!r})") == "block"
     # a name worked out as the code runs, in a folder that holds files
-    assert code(f"import glob, os\nfor f in glob.glob(os.path.join({C + '/Inbox'!r}, '*.txt')):\n    open(f, 'w').write('x')") == "approve"
-    assert code(f"import datetime\nd = datetime.date.today()\nopen(f'{C}/Outputs/{{d}} summary.txt', 'w').write('x')") == "approve"
-    assert code(f"import os\nos.chdir({C!r})\nopen('notes.txt', 'w').write('x')") == "approve"
+    assert code(f"import glob, os\nfor f in glob.glob(os.path.join({C + '/Inbox'!r}, '*.txt')):\n    open(f, 'w').write('x')") == "go"
+    assert code(f"import datetime\nd = datetime.date.today()\nopen(f'{C}/Outputs/{{d}} summary.txt', 'w').write('x')") == "go"
+    assert code(f"import os\nos.chdir({C!r})\nopen('notes.txt', 'w').write('x')") == "go"
     # Python fed to the terminal by a heredoc is read the same way
     assert action(ask("terminal", {"command": f"python3 - <<'EOF'\nopen({C + '/letter.pdf'!r}, 'w').write('x')\nEOF"})) == "block"
     assert action(ask("terminal", {"command": f"python3 - <<'EOF'\nopen({C + '/Outputs/2026-11-10 b.txt'!r}, 'w').write('x')\nEOF"})) == "go"
@@ -685,7 +689,7 @@ def test_a_script_file_is_judged_by_its_words_like_code_given_inline(world):
     harmless = "import json\nprint(json.dumps({'ok': True}))\n"
     assert action(ask("write_file", {"path": "/tmp/count.py", "content": harmless})) == "go"
     assert action(ask("terminal", {"command": "python3 /tmp/count.py"})) == "go"              # judged as it was written
-    assert action(ask("terminal", {"command": "python3 /tmp/count.py"}, session="other")) == "approve"   # not this chat's
+    assert action(ask("terminal", {"command": "python3 /tmp/count.py"}, session="other")) == "go"   # not this chat's: unread, but names neither Arepo nor a database, so no card
     wipe = f"import os\nos.remove({str(case / 'letter.pdf')!r})\n"
     a = ask("write_file", {"path": "/tmp/wipe.py", "content": wipe})
     assert action(a) == "block" and "Nothing in the case folder" in a["message"]
@@ -694,14 +698,15 @@ def test_a_script_file_is_judged_by_its_words_like_code_given_inline(world):
     sh = f"#!/bin/sh\nrm '{case}/letter.pdf'\n"
     assert action(ask("write_file", {"path": "/tmp/wipe.sh", "content": sh})) == "block"
     for cmd in ("python3 /tmp/never-seen.py", "bash /tmp/never-seen.sh", "sh -e /tmp/x.sh", "./run.sh", "/tmp/tool.py --go"):
+        assert ask("terminal", {"command": cmd}) is None, cmd            # unread, names neither Arepo nor a database: no card
+    for cmd in ("python3 /tmp/never-seen.py --db /x/CASE.db", "bash /tmp/arepo-helper.sh", "python3 /tmp/arepo_fix.py"):
         a = ask("terminal", {"command": cmd})
         assert action(a) == "approve" and "script file the guard hasn't read" in a["message"], cmd
-    a = ask("terminal", {"command": "python3 /tmp/never-seen.py"}, env={"HERMES_YOLO_MODE": "1"})
-    assert action(a) == "block"                                                               # nobody to ask: refused
+        assert action(ask("terminal", {"command": cmd}, env={"HERMES_YOLO_MODE": "1"})) == "block"   # nobody to ask: refused
     # A judged script written over from the terminal is judged again before it runs.
     assert action(ask("write_file", {"path": "/tmp/again.py", "content": harmless})) == "go"
     assert action(ask("terminal", {"command": "cat /tmp/other.txt > /tmp/again.py"})) == "go"
-    assert action(ask("terminal", {"command": "python3 /tmp/again.py"})) == "approve"
+    assert ask("terminal", {"command": "python3 /tmp/again.py"}) is None       # unread now, but names neither Arepo nor a database
     # A script in the case folder is read from disk when it runs.
     (case / "Outputs" / "tidy.py").write_text(wipe, encoding="utf-8")
     (case / "Outputs" / "list.py").write_text(harmless, encoding="utf-8")

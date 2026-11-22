@@ -598,7 +598,10 @@ def test_a_verb_or_program_worked_out_as_it_runs_is_refused_in_another_lane(lw):
 def test_a_script_the_guard_has_not_read_is_refused_in_another_lane(lw):
     a = lw.ask(*term("python3 /tmp/made-up-script.py"), chat=lane_dir(lw, "Strategy"))
     assert a["action"] == "block" and "Strategy lane" in a["message"]
-    assert lw.ask(*term("python3 /tmp/made-up-script.py"), chat=lane_dir(lw, RECORD_LANE))["action"] == "approve"
+    # In the record lane an unread script that names neither Arepo nor a database is ordinary work: no card.
+    assert lw.ask(*term("python3 /tmp/made-up-script.py"), chat=lane_dir(lw, RECORD_LANE)) is None
+    # Named Arepo or a database, it still asks.
+    assert lw.ask(*term("python3 /tmp/made-up-script.py --db /x/CASE.db"), chat=lane_dir(lw, RECORD_LANE))["action"] == "approve"
 
 
 def test_a_script_written_in_a_lane_that_reaches_the_record_is_refused_when_written(lw):

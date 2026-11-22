@@ -15,6 +15,7 @@ Made-up folders and names only. Nothing here opens a real record.
 import json
 import re
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -311,6 +312,10 @@ def test_a_script_written_with_the_file_tool_that_names_the_backfill_is_judged_w
         assert w is not None and w["action"] == "block", (place, w)             # a lane that doesn't change the record can't write it
     else:
         assert w is None or w["action"] == "approve"
+    if place not in REFUSED_IN:
+        # Andy allowed the write, so the file is on disk now. The guard reads it when it is run, sees it names the
+        # backfill, and still asks (an unread script that names nothing is ordinary work and goes through).
+        Path(path).write_text(f"#!/bin/sh\narepo {BACKFILL} {ARGS}\n", encoding="utf-8")
     r = judge(lw, *term(f"bash {path}"), chat)
     assert r is not None and r["action"] == ("approve" if place in ASKS_IN else "block"), (place, r)
 

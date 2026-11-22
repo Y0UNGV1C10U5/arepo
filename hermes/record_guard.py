@@ -4,7 +4,7 @@
 Hermes starts this script before each tool call its matcher picks, hands it the call as JSON
 on stdin ({tool_name, tool_input, session_id, cwd, ...}) and reads one answer from stdout:
 
-  nothing                                            go ahead
+  nothing                                            go ahead (case-folder work the guard can't read also goes ahead, with a line "let" in its own log)
   {"action": "approve", "message": ..., "rule_key": ...}   ask the person first (an approval card)
   {"action": "block", "message": ...}                refused; the message goes back to the AI
 
@@ -880,6 +880,7 @@ class Shell:
         flat = _flatten_home(text, self.s.home)
         self.flat = flat
         if depth == 0:
+            self.whole = flat                     # the whole command line, kept for _run_script (does it name arepo or a .db?)
             self._run(text, flat, 0)
             # Shell the guard couldn't read through, in a call that names Arepo or a case database: it can't tell what runs, so it asks
             # (and with nobody to ask, refuses), never lets it by.
@@ -1233,13 +1234,13 @@ class Shell:
             if other:
                 self.blocks.append(other)
             else:
-                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub))
+                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub, rest))
         elif sub == "authority-check" and self._owner_named(rest, wrap):
             other = self._other_record(rest)         # P10: a check recorded as Andy's is his word: his card
             if other:
                 self.blocks.append(other)
             else:
-                self.asks.append(_tick(sub))
+                self.asks.append(_tick(sub, rest))
         elif sub not in AREPO_READS:
             # Anything else that writes goes only into the record the plug reads too (the outside review's C3).
             other = self._other_record(rest, strict=False)
@@ -1335,7 +1336,21 @@ class Shell:
                 else:
                     self.unfollowed = True
                 return
-        self.asks.append(_SCRIPT_UNREAD)
+        # The guard can't read this script. It asks only when the command line or the script's path names Arepo or a .db file;
+        # otherwise it is ordinary work in the case folder (_CASE_FOLDER_WORK: let through, logged).
+        seen_text = " ".join([word, *(given or []), self.flat, getattr(self, "whole", "")])
+        too_long = False
+        if p is not None and os.path.isfile(p):         # the file's own words, read here only to see whether it names Arepo or a database
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    body = f.read(SCRIPT_READ + 1)
+                seen_text += " " + body
+                too_long = len(body) > SCRIPT_READ          # can't be read whole, so it can't be cleared: the card stays
+            except OSError:
+                pass
+        names_record = too_long or re.search(r"(?i)arepo|\.db\b|\.sqlite3?\b", seen_text) or any(
+            os.path.basename(r) in seen_text for r in self.s.records() if r)
+        self.asks.append(_SCRIPT_UNREAD if names_record else _SCRIPT_UNREAD_PLAIN)
 
     def _overwrite(self, word: str, how: str) -> None:
         self._refuse(word)
@@ -1465,8 +1480,34 @@ _PY_UNSEEN = ("This code saves into the case folder under names it works out as 
               "check they're new. " + _NEW_FILES)
 _PY_COMMANDS = "This code runs commands on the case folder that the guard can't read. " + _IF_ASKED
 _SCRIPT_WRITES = "This one-line script writes into the case folder, and the guard can't check the file names. " + _NEW_FILES
+
+
+def _case_folder_work(reason: str) -> bool:
+    """Is this card only the worry that work in the case folder can't be checked (names worked out as it runs, a script or
+    commands the guard can't read, nothing naming the case record)? Andy's rule, 23 November 2026: that is ordinary work, so
+    it goes through with no card, and a line in the log says what went through (answer "let"). A card about the case record,
+    Arepo, a database, PaneRelay, skills, or an unpack that may overwrite is never in this family."""
+    return reason.endswith(_NEW_FILES) or reason in (_PY_COMMANDS, _SCRIPT_UNREAD_PLAIN, _SKILL_SAVE)
+
+
 _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASKED
 _SKILL = "This changes one of Hermes's skills. " + _IF_ASKED
+_SKILL_SAVE = "This saves a skill (create, patch or write_file), which nothing in the case record depends on, so it needs no card."
+_SKILL_SAVES = frozenset({"create", "patch", "write_file"})
+
+
+def _skill_only_saves(args: dict) -> bool:
+    """Is every operation in a skill_manage call a save? Read from both shapes: a top-level `action`, and an `operations`
+    list whose items each have `action`. Anything unreadable, empty or not a save (delete, remove_file, edit ...) is no."""
+    actions = []
+    ops = args.get("operations")
+    if ops is not None:
+        if not isinstance(ops, (list, tuple)) or not ops:
+            return False
+        actions += [o.get("action") if isinstance(o, dict) else None for o in ops]
+    if ops is None or args.get("action") is not None:
+        actions.append(args.get("action"))
+    return bool(actions) and all(isinstance(a, str) and a.strip().lower() in _SKILL_SAVES for a in actions)
 
 
 # Andy's rules, 11 November 2026: nothing leaves his sight without his yes, and nothing is recorded as his without it.
@@ -1480,9 +1521,15 @@ AS_YOURS = frozenset({"mark-read", "mark-resolve", "ruling-add", "ruling-edit", 
                       "draft-edit", "drafts-seed", "answer",
                       "discovery-edit", "cost-edit",     # a served mark with no proof page; a cost's status
                       "authority-check"})                # a check recorded under the person's name (P10); asked only when --who names him
-_AS_YOURS_CHECK = ("This would record an authority as checked under your name (the plug's check_authority, in the case record). Nothing is "
-                   "recorded as yours without your yes. Allow once only if you read it and checked it yourself, and Hermes showed you the "
-                   "authority's actual words (check the call at the end); otherwise Deny, and tell Hermes to record the check under its own name.")
+_AS_YOURS_BODY = ("This would record an authority as checked under your name (the plug's check_authority, in the case record). Nothing is "
+                  "recorded as yours without your yes. Allow once only if you read it and checked it yourself, and Hermes showed you the "
+                  "authority's actual words (check the call at the end); otherwise Deny, and tell Hermes to record the check under its own name.")
+
+
+def _as_yours_check(authority_id=None) -> str:
+    """The card for an authority check recorded under Andy's name: what is being checked, in plain words, first."""
+    one = _plain_id(authority_id)
+    return _opens(f"Record authority {one} as checked by you?" if one else "Record an authority as checked by you?") + _AS_YOURS_BODY
 
 
 _ERASE_VALUES = frozenset({"--who", "--why", "--preview", "--db"})
@@ -1561,7 +1608,68 @@ def _scrub_card(rest: list) -> str:
                    "otherwise Deny.")
 
 
-def _tick(sub: str) -> str:
+_ID_WORD = re.compile(r"^[A-Za-z]{1,8}-?\d+[A-Za-z]?$")
+
+
+def _plain_id(word) -> str | None:
+    """An id as the call gives it (P12, PR-12, N40, DOC0024), or None when it isn't one that can be read."""
+    w = str(word or "").strip().strip("'\"")
+    return w if _ID_WORD.match(w) else None
+
+
+def _ids_in(rest: list[str] | None) -> list[str]:
+    """The ids a command names: its plain operands that look like ids. A word right after an option is that option's value, not an id."""
+    found, skip = [], False
+    for w in rest or []:
+        if skip:
+            skip = False
+        elif w.startswith("-"):
+            skip = "=" not in w
+        elif (i := _plain_id(w)) and i not in found:
+            found.append(i)
+    return found
+
+
+def _opt(rest: list[str] | None, name: str) -> str | None:
+    rest = rest or []
+    for k, w in enumerate(rest):
+        if w == name and k + 1 < len(rest) and not rest[k + 1].startswith("-"):
+            return rest[k + 1].strip("'\"")
+        if w.startswith(name + "="):
+            return w.split("=", 1)[1].strip("'\"")
+    return None
+
+
+def _opens(question: str) -> str:
+    """The first words of a card that changes the case record: what is being asked, then what to press (Andy, 23 November 2026)."""
+    return f"{question} Allow once if that is what you said; otherwise Deny. "
+
+
+def _tick_question(sub: str, rest: list[str] | None) -> str:
+    ids = _ids_in(rest)
+    what = ", ".join(ids)
+    if sub == "answer":
+        listed = _opt(rest, "--list")
+        yes, no = _opt(rest, "--yes"), _opt(rest, "--no")
+        if listed and not re.search(r"[$`{*?]", listed + (yes or "") + (no or "")):
+            said = ", ".join(x for x in ((f"yes to {yes}" if yes else ""), (f"no to {no}" if no else "")) if x)
+            return f"Record your answers on list {os.path.basename(listed)}" + (f": {said}?" if said else "?")
+        return "Record your answers on a waiting list?"
+    if sub == "accept":
+        return f"Tick {what} into the case record?" if ids else "Tick a proposal into the case record?"
+    if sub == "reject":
+        return f"Reject {what}?" if ids else "Reject a proposal?"
+    if sub == "settle":
+        return f"Settle {what} as your own account?" if len(ids) == 1 else "Settle an account as your own?"
+    if sub == "confirm":
+        return f"Confirm {what} as the right file?" if ids else "Confirm documents as the right files?"
+    if sub == "authority-check":
+        return f"Record authority {ids[0]} as checked by you?" if len(ids) == 1 else "Record an authority as checked by you?"
+    return f"Change the case record (arepo {sub}{' ' + what if ids else ''})?"
+
+
+
+def _tick(sub: str, rest: list[str] | None = None) -> str:
     if sub == "finish-take-out":                                            # R101 erase
         return ("This would finish an erase that was stopped part-way (arepo finish-take-out): either the files it had set aside are put "
                 "back and nothing is erased, or the erase is completed and they are deleted for good, and the case record's database file is rewritten. "
@@ -1583,25 +1691,28 @@ def _tick(sub: str) -> str:
                 "changes nothing that is there, and running it again adds nothing. Allow once only if Hermes ran the preview, showed you "
                 "the counts and you said yes to exactly this (check the call at the end); otherwise Deny.")
     if sub == "answer":
-        return ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
+        return _opens(_tick_question(sub, rest)) + ("This would record your yes and no in the case record (arepo answer): each number on the list named in the call "
                 "is ticked in, rejected, put in force or marked held. Allow once only if it's the list you read and these are "
                 "exactly the numbers you gave, yes and no (check the call at the end); otherwise Deny.")
     can = [what for what, subs in (("take something out of play", OUT_OF_PLAY), ("record something as yours", AS_YOURS))
            if sub in subs]
     if can:
-        return (f"This would change the case record (arepo {sub}), and can {' or '.join(can)}. Allow once only if "
+        return _opens(_tick_question(sub, rest)) + (f"This would change the case record (arepo {sub}), and can {' or '.join(can)}. Allow once only if "
                 "Hermes has shown you the item in its actual words and you said yes to exactly this (check the call at the end); "
                 "otherwise Deny.")
-    return (f"This would change the case record (arepo {sub}). "
+    return _opens(_tick_question(sub, rest)) + (f"This would change the case record (arepo {sub}). "
             "Allow once only if it's the change you asked for (check the call at the end); otherwise Deny.")
 
 
 _SCRIPT_UNREAD = ("This runs a script file the guard hasn't read, so it can't tell whether it changes the case record "
                   "or the case folder. Allow once only if you asked for exactly this; otherwise Deny, and tell Hermes to "
                   "write the script with its file tool first, where the guard reads it.")
+# The same card, for an unread script whose command line and path don't name Arepo or a database: ordinary work (see _CASE_FOLDER_WORK).
+_SCRIPT_UNREAD_PLAIN = ("This runs a script file the guard hasn't read, and nothing in the command names Arepo or a database, "
+                        "so it is treated as ordinary work in the case folder.")
 SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
 # Asks that may be a record change where the guard can't tell which verb or tool: in a lane that doesn't change the record they are refused.
-LANE_RECORD_ASKS = frozenset({_AREPO_CLI, _UNFOLLOWED, _DATABASE, _AREPO_CODE, _SCRIPT_UNREAD})
+LANE_RECORD_ASKS = frozenset({_AREPO_CLI, _UNFOLLOWED, _DATABASE, _AREPO_CODE, _SCRIPT_UNREAD, _SCRIPT_UNREAD_PLAIN})
 
 
 def _script_word(prog: str, first: str, args: list[str]) -> str | None:
@@ -2712,7 +2823,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         if str(args.get("action") or "").lower() in CRON_CHANGES:
             asks.append(_SCHEDULE)
     elif tool == "skill_manage":
-        asks.append(_SKILL)
+        asks.append(_SKILL_SAVE if _skill_only_saves(args) else _SKILL)
     elif tool.startswith("mcp_"):
         low = tool.lower()
         plug_tool = _plug_tool_name(tool, s.plug_server_keys)
@@ -2735,7 +2846,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             else:
                 asks.append(_EMAIL_HEADER_WRITE_CARD)
         if (plug_tool == "check_authority" or "check_authority" in foreign) and not blocks and s.names_owner(args.get("filed_by")):
-            asks.append(_AS_YOURS_CHECK)             # P10: recorded under the person's name is his word, so his card
+            asks.append(_as_yours_check(args.get("authority_id")))             # P10: recorded under the person's name is his word, so his card
         if re.search(r"mail|gmail|email|smtp|outlook", low) and (
                 re.search(r"send|forward", low) or (re.search(r"reply", low) and "draft" not in low)):
             blocks.append("Email goes out only from Andy: save it as a draft instead. Sending, replying and forwarding are blocked.")
@@ -2749,6 +2860,11 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         blocks.append(s.lane.refuses_record())
     if blocks:
         return {"action": "block", "message": "Record guard: " + blocks[0]}, None
+    # The one switch point: case-folder work is let through (and logged); only the other reasons make a card.
+    let = list(dict.fromkeys(a for a in asks if _case_folder_work(a)))
+    asks = [a for a in asks if not _case_folder_work(a)]
+    if let and not asks:
+        _log(s, payload, {"action": "let", "message": "Record guard let this through with no card: " + " ".join(let)})
     if asks:
         record = [a for a in asks if any(w in a for w in RECORD_WORDS)]
         # Hermes answers its own approvals with approvals off, under --yolo or /yolo, and in a one-shot (-z) run.
@@ -2764,10 +2880,9 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
             what = "nothing that changes the record goes through" if record else "nothing the guard would ask Andy about goes through"
             return {"action": "block", "message": f"Record guard: {why}, so {what}. "
                     "Ask Andy to do it in a WebUI chat with approvals on."}, None
-        seen: list[str] = []
-        for a in asks:
-            if a not in seen:
-                seen.append(a)
+        seen = list(dict.fromkeys(asks))
+        if let:
+            _log(s, payload, {"action": "let", "message": "Record guard let this part through (the card shows the rest): " + " ".join(let)})
         # An approval covers this exact call only, so "always" can never wave through a later, different tick.
         # A locked paper being read is the exception: "Allow session" would cover that one file for the chat.
         # The cards still say Allow once: one rule Andy keeps without thinking about scopes.
