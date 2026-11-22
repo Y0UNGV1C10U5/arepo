@@ -132,6 +132,11 @@ def test_saving_a_skill_passes_with_no_card_and_is_logged(world, args):
     assert world["ask"]("skill_manage", args) is None
     lines = _log(world)[before:]
     assert [l["answer"] for l in lines] == ["let"] and lines[0]["tool"] == "skill_manage"
+    # the log says which skill and what was done to it, so the builder can read back what Hillside taught itself
+    for op in args.get("operations", [args]):
+        assert f"{op['action']}" in lines[0]["call"], lines[0]
+    if "operations" in args:
+        assert lines[0]["call"] == "; ".join(f"{o['action']} {o['name']}" for o in args["operations"]), lines[0]
 
 
 @pytest.mark.parametrize("args", KEEP_CARD, ids=lambda a: json.dumps(a)[:60])
@@ -153,6 +158,10 @@ OPENING = [
     ("terminal", "arepo accept PR-12 --who Andy", "Tick PR-12 into the case record?"),
     ("terminal", "arepo accept P12 P13 --who Andy --note 'ok'", "Tick P12, P13 into the case record?"),
     ("terminal", "arepo reject PR-12 --who Andy", "Reject PR-12?"),
+    # the ids as the live record writes them (seen in Hillside's own calls, 18 November 2026)
+    ("terminal", "arepo accept PR-48acf964ac PR-e71822836e --who Andy", "Tick PR-48acf964ac, PR-e71822836e into the case record?"),
+    ("terminal", "arepo reject PR-542d85259e --who Andy", "Reject PR-542d85259e?"),
+    ("terminal", "arepo mark-read HILL002678 --independent --reading 'x' --who Andy", "Change the case record (arepo mark-read HILL002678)?"),
     ("terminal", "arepo settle N40 --who Andy", "Settle N40 as your own account?"),
     ("terminal", "arepo confirm DOC0024 --who Andy", "Confirm DOC0024 as the right file?"),
     ("terminal", "arepo answer --list WL-3.md --yes 2,5 --no 4 --who Andy", "Record your answers on list WL-3.md: yes to 2,5, no to 4?"),

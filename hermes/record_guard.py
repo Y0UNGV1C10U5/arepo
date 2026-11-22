@@ -1608,7 +1608,8 @@ def _scrub_card(rest: list) -> str:
                    "otherwise Deny.")
 
 
-_ID_WORD = re.compile(r"^[A-Za-z]{1,8}-?\d+[A-Za-z]?$")
+# Ids as the record writes them: P12, N40, DOC0024, HILL002678, and a proposal's own id, PR- and a run of hex (PR-48acf964ac).
+_ID_WORD = re.compile(r"^(?:[A-Za-z]{1,8}-?\d+[A-Za-z]?|[A-Za-z]{1,4}-[0-9a-fA-F]{6,16})$")
 
 
 def _plain_id(word) -> str | None:
@@ -2956,6 +2957,9 @@ def _log(s: Settings, payload: dict, answer: dict) -> None:
     try:
         args = payload.get("tool_input") or {}
         what = args.get("command") or args.get("code") or args.get("path") or args.get("data") or args.get("action") or ""
+        ops = args.get("operations")
+        if not what and isinstance(ops, (list, tuple)):      # a skill_manage call: which skills, and what was done to each
+            what = "; ".join(f"{o.get('action')} {o.get('name')}" for o in ops if isinstance(o, dict))
         line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "session": payload.get("session_id"),
                 "tool": payload.get("tool_name"), "answer": answer["action"], "why": answer["message"],
                 "call": str(what)[:400]}
