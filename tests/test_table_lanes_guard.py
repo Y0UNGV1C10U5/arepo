@@ -59,7 +59,7 @@ def is_table_block(a, lane, table):
     return (a is not None and a["action"] == "block" and a["message"].startswith(f"Record guard: this is the {lane} lane; ")
             and f"{PLAIN[table]} is changed by " in a["message"]
             and all(o in a["message"] for o in owners(table))
-            and "Hand it over in one line: what it is and why." in a["message"])
+            and "Hand it over with hand_over: what it is and why." in a["message"])
 
 
 def is_unknown_block(a, table):
@@ -186,10 +186,10 @@ def test_authorities_belong_to_both_strategy_and_drafting_and_filing_and_to_nobo
 def test_the_message_says_who_changes_it(lw):
     a = tool_ask(lw, "mcp__arepo__", "add_docket_entry", lane_dir(lw, "Strategy"))
     assert a["message"] == ("Record guard: this is the Strategy lane; the docket is changed by Record and court. "
-                            "Hand it over in one line: what it is and why.")
+                            "Hand it over with hand_over: what it is and why.")
     a = tool_ask(lw, "mcp__arepo__", "add_authority", lane_dir(lw, "Settlement"))
     assert a["message"] == ("Record guard: this is the Settlement lane; the authorities table is changed by Strategy or Drafting and "
-                            "filing. Hand it over in one line: what it is and why.")
+                            "filing. Hand it over with hand_over: what it is and why.")
     a = tool_ask(lw, "mcp__arepo__", "add_cost", lane_dir(lw, RECORD_LANE))
     assert a["message"].startswith("Record guard: this is the Record and court lane; the costs table is changed by Settlement.")
 
@@ -223,7 +223,7 @@ def test_table_proposals_respect_may_propose(lw, tool, form):
     s = lw.write("nopropose.json", may_propose=False)
     a = tool_ask(lw, form, tool, lane_dir(lw, "Discovery"), settings=s)
     assert a["action"] == "block" and "this is the Discovery lane" in a["message"] and "propos" in a["message"]
-    assert f"Hand it to the {RECORD_LANE} lane in one line" in a["message"]
+    assert f"Hand it to the {RECORD_LANE} lane with hand_over" in a["message"]
     # the table check comes first: another lane is told whose table it is
     assert is_table_block(tool_ask(lw, form, tool, lane_dir(lw, "Strategy"), settings=s), "Strategy", "discovery")
     # the other discovery tools are not proposals: they pass in the Discovery lane

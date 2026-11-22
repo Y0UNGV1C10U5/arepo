@@ -267,7 +267,7 @@ class Lane:
             who = "this chat is in the lanes folder but not in a lane"
         if not owners:
             return f"{who}; no lane changes {plain} just now (the settings name none)."
-        return f"{who}; {plain} is changed by {' or '.join(owners)}. Hand it over in one line: what it is and why."
+        return f"{who}; {plain} is changed by {' or '.join(owners)}. Hand it over with hand_over: what it is and why."
 
     def _who(self) -> str:
         if self.kind == "unknown":
@@ -277,7 +277,7 @@ class Lane:
         return "this chat is in the lanes folder but not in a lane, and only the " + self.record_lane + " lane changes the record"
 
     def _hand(self) -> str:
-        return f" Hand it to the {self.record_lane} lane in one line: what it is and why."
+        return f" Hand it to the {self.record_lane} lane with hand_over: what it is and why."
 
     def refuses_record(self) -> str:
         return self._who() + "." + self._hand()

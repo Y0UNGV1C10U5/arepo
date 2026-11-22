@@ -260,7 +260,7 @@ def wrappers(verb):
 def is_lane_block(a, lane):
     return (a is not None and a["action"] == "block"
             and a["message"].startswith(f"Record guard: this is the {lane} lane, which doesn't change the record.")
-            and f"Hand it to the {RECORD_LANE} lane in one line: what it is and why." in a["message"])
+            and f"Hand it to the {RECORD_LANE} lane with hand_over: what it is and why." in a["message"])
 
 
 @pytest.mark.parametrize("lane", NON_RECORD_LANES)
@@ -373,7 +373,7 @@ def test_proposals_are_refused_when_may_propose_is_false(lw, lane):
     for t in sorted(core.PLUG_PROPOSE):
         a = lw.ask(f"mcp_arepo_{t}", {}, chat=lane_dir(lw, lane), settings=s)
         assert a["action"] == "block" and f"this is the {lane} lane" in a["message"], t
-        assert "propos" in a["message"] and f"Hand it to the {RECORD_LANE} lane in one line" in a["message"], t
+        assert "propos" in a["message"] and f"Hand it to the {RECORD_LANE} lane with hand_over" in a["message"], t
     # the record lane still proposes; the lock on record changes is unchanged
     assert lw.ask("mcp_arepo_propose_fact", {}, chat=lane_dir(lw, RECORD_LANE), settings=s) is None
     assert lw.ask("mcp_arepo_propose_fact", {}, chat=lw.case, settings=s) is None
