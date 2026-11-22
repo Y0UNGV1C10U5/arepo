@@ -210,7 +210,8 @@ def _lanes(con) -> list:
                  [f"A mark on {where} was read two ways, {_q(r['mark_read_primary'])} and {_q(r['mark_read_independent'])}: "
                   "which stands is your call, after comparing it with another instance of the same mark."])
         out.append(_item("marks", "mark", r["stamp"], r["review_id"], lines))
-    for r in con.execute("SELECT * FROM open_items WHERE status = 'open' AND " + not_hidden("item_id") + " ORDER BY raised_at, item_id"):
+    from .handovers import NOT_HANDOVER_SQL          # R143: a hand-over waits for a lane, not for the person
+    for r in con.execute("SELECT * FROM open_items WHERE status = 'open' AND " + NOT_HANDOVER_SQL + " AND " + not_hidden("item_id") + " ORDER BY raised_at, item_id"):
         out.append(_item("open items", "open item", r["item_id"], None,
                          [f"{r['text']}" + (f" ({r['area']})" if r["area"] else "")], r["raised_at"], r["raised_by"]))
     from .labels import label_of

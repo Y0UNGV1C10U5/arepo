@@ -75,7 +75,9 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
     courts = open_by_side("side = 'the court''s papers'")
     soon = upcoming(con, within_days=clock_days, as_of=as_of)
     nxt = upcoming(con, as_of=as_of)["clocks"][:1]
-    items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' AND " + not_hidden("item_id") + " ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
+    from . import handovers as ho          # R143: hand-overs wait for a lane, so they are not among the things with the person
+    _NOT_HANDOVER = ho.NOT_HANDOVER_SQL
+    items = [dict(r) for r in con.execute("SELECT item_id, area, text FROM open_items WHERE status = 'open' AND " + _NOT_HANDOVER + " AND " + not_hidden("item_id") + " ORDER BY CAST(substr(item_id, 3) AS INTEGER)")]
     marks = _marks_waiting(con)
     with_you = len(items) + len(marks)
     fields = []
@@ -124,7 +126,8 @@ def open_register(con: sqlite3.Connection, *, as_of=None, clock_days: int = 14, 
                            "from": f"live clocks whose day passed in the last {OVERDUE_DAYS} days with no tick saying met, moved or vacated"},
         "with_you": {"count": with_you, "open_items": cut(items, "list_open_items lists them all"),
                      "marks_waiting_for_your_reading": cut(marks, "mark_candidates lists them"),
-                     "from": "open items, and marks waiting for your reading"},
+                     "from": "open items, and marks waiting for your reading (hand-overs wait for a lane, not for you: they are counted beside this)"},
+        "handovers_waiting": ho.waiting_by_lane(con),
         "what_this_is": ("The open register, counted from the record now. It states the state: no instructions, no deadline pressure, "
                          "no pressure to send. The footer is its one-line summary."),
     }
@@ -309,11 +312,12 @@ def progress(con: sqlite3.Connection, *, who: str, mark: bool = True, as_of=None
 
     b = behind(con)
     arrived = [d for d in pick("documents", "doc_id", "file_name, source_location, status", m["arrived"]) if d["status"] == "received"]
+    from .handovers import NOT_HANDOVER_SQL as _NOT_HANDOVER
     pending = {
         "record_behind": b["line"], "in_tray": b["in_tray"], "being_taken_in": b["being_taken_in"], "proposals_waiting": b["proposals_waiting"],
         "proposals_rejected_since": m["rejected"],
         "arrived_since": listing(arrived),
-        "open_items": con.execute("SELECT count(*) FROM open_items WHERE status = 'open' AND " + not_hidden("item_id")).fetchone()[0],
+        "open_items": con.execute("SELECT count(*) FROM open_items WHERE status = 'open' AND " + _NOT_HANDOVER + " AND " + not_hidden("item_id")).fetchone()[0],
         "open_items_raised_since": listing(pick("open_items", "item_id", "text, status", m["raised"])),
         "open_items_closed_since": listing(pick("open_items", "item_id", "text", m["closed"])),
         "marks_waiting_for_your_reading": listing(_marks_waiting(con)),

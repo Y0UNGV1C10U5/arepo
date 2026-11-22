@@ -140,7 +140,7 @@ def table_verbs():
 
 
 def unclassed_tools(source):
-    known = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS | table_tools()
+    known = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS | core.PLUG_HANDOVER | table_tools()
     return [t for t in _plug_tools(source) if t not in known]
 
 
@@ -170,7 +170,7 @@ def test_every_arepo_verb_is_in_a_class():
 
 def test_each_thing_is_in_exactly_one_class_and_nothing_stale():
     tools = set(_plug_tools((ROOT / "arepo" / "plug.py").read_text(encoding="utf-8")))
-    classes = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS, table_tools()]
+    classes = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS, core.PLUG_HANDOVER, table_tools()]
     assert sum(len(c) for c in classes) == len(set().union(*classes))        # no tool in two classes
     assert sum(len(v) for v in core.PLUG_TABLES.values()) == len(table_tools())   # nor in two tables
     # Nothing is stale: every tool the plug has is classed, and every classed name is a tool of the plug, except the names of a table
@@ -332,7 +332,7 @@ def test_workbench_edits_still_ask_on_their_card_in_every_lane(lw, lane):
             assert action(mine) != "block" or "lane" not in mine["message"], (verb, how)
     for verb in ("note-edit", "front-edit", "ruling-add", "draft-add"):
         assert lw.ask(*term(f"arepo {verb} X1 --who Hillside"), chat=chat)["action"] == "approve"
-    for t in sorted(core.PLUG_WORKBENCH):
+    for t in sorted(core.PLUG_WORKBENCH | core.PLUG_HANDOVER):          # R143: the hand-over tray passes in every lane, as the workbench does
         assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
 
 
@@ -639,7 +639,7 @@ def test_unclassed_tool_under_the_real_name_is_refused_in_a_lane(lw):
 @pytest.mark.parametrize("lane", NON_RECORD_LANES)
 def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
     chat = lane_dir(lw, lane)
-    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE):
+    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE | core.PLUG_HANDOVER):
         assert lw.ask(REAL_PREFIX + t, {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false for the bookmark tools
 
 
@@ -675,7 +675,7 @@ def test_lane_lock_matches_hermes_own_tool_naming(lw):
     chat = lane_dir(lw, "Strategy")
     for t in sorted(core.PLUG_RECORD):
         assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
-    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH):
+    for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_HANDOVER):
         assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {"mark": False}, chat=chat) is None, t   # round 3 (P6)
 
 

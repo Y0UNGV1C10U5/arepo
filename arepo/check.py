@@ -678,9 +678,13 @@ def run_check(con: sqlite3.Connection, files: bool = True):
     reported["marks_unresolved"] = unresolved
     if unresolved:
         say(f"  • MARK CHECK: {unresolved} contested marks on pages being taken in aren't resolved yet.")
-    n_items = q("SELECT count(*) FROM open_items WHERE status = 'open'")
+    n_hand = q("SELECT count(*) FROM open_items WHERE status = 'open' AND area LIKE 'hand-over: %'")          # R143: they wait for a lane, not a person
+    n_items = q("SELECT count(*) FROM open_items WHERE status = 'open'") - n_hand
     reported["open_items"] = n_items
+    reported["handovers_open"] = n_hand
     say(f"  • {n_items} open items need a person ('arepo items' lists them).")
+    if n_hand:
+        say(f"  • {n_hand} hand-overs are waiting for a lane (the other lanes see them when their chats start; list_handovers lists them).")
     reported["settled_statements"] = n_st
     if n_st:
         say(f"  • {n_st} settled statements (someone's own account, in their words) are in the record.")

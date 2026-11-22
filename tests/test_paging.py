@@ -5,6 +5,7 @@ too long for one answer comes in pages of whole rows and says where the next one
 read. A list that fits comes exactly as before. Made-up data only."""
 import asyncio
 import json
+import os
 
 import pytest
 
@@ -13,7 +14,8 @@ import pytest
 PAGED = (("contradictions", {}, None), ("correspondence", {}, None), ("clocks", {}, None),
          ("list_open_items", {"status": "all"}, None), ("list_proposals", {}, None),
          ("list_rulings", {}, "items"), ("list_decisions", {"status": "all"}, "items"),
-         ("list_dependencies", {}, "items"), ("list_drafts", {}, "drafts"), ("list_evidence_wanted", {}, "items"))
+         ("list_dependencies", {}, "items"), ("list_drafts", {}, "drafts"), ("list_evidence_wanted", {}, "items"),
+         ("list_handovers", {"status": "all"}, "handovers"))
 
 
 def _raw(srv, tool, **args):
@@ -48,6 +50,10 @@ def busy_db(sample_db):
             assert "result" in answer, (tool, answer)
     for a, b in (("Q2", "Q1"), ("Q3", "Q2")):
         answer = _call(srv, "add_dependency", from_id=a, kind="waits on", on_id=b, why="a test", filed_by="test")
+        assert "result" in answer, answer
+    os.makedirs(os.path.join(os.path.dirname(db), "Lanes", "Strategy"), exist_ok=True)        # R143: the hand-over tray needs a lane to hand to
+    for i in range(3):
+        answer = _call(srv, "hand_over", to_lane="strategy", what=f"Made-up hand-over {i}", handed_by="Hermes, Discovery lane")
         assert "result" in answer, answer
     con = connect(db)
     for i in range(3):

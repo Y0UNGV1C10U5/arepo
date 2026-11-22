@@ -82,7 +82,7 @@ def test_the_two_read_tools_are_reads_and_no_plug_tool_writes_headers():
     for t in READ_TOOLS:
         assert t in core.PLUG_READS, t
         assert t not in core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_BOOKMARK | set(core.TABLE_OF_TOOL), t
-    classed = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS | set(core.TABLE_OF_TOOL)
+    classed = core.PLUG_RECORD | core.PLUG_PROPOSE | core.PLUG_WORKBENCH | core.PLUG_READS | core.PLUG_HANDOVER | set(core.TABLE_OF_TOOL)
     assert sorted(t for t in classed if re.search(r"header|thread", t)) == sorted(READ_TOOLS)     # the only such names, and they read
 
 
@@ -90,7 +90,7 @@ def test_the_names_are_in_exactly_one_class_each():
     vclasses = [core.CLI_RECORD, core.CLI_WORKBENCH, core.CLI_READS, set().union(*core.CLI_TABLES.values())]
     for v in [BACKFILL] + READ_VERBS:
         assert sum(v in c for c in vclasses) == 1, v
-    tclasses = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS, set(core.TABLE_OF_TOOL)]
+    tclasses = [core.PLUG_RECORD, core.PLUG_PROPOSE, core.PLUG_WORKBENCH, core.PLUG_READS, core.PLUG_HANDOVER, set(core.TABLE_OF_TOOL)]
     for t in READ_TOOLS:
         assert sum(t in c for c in tclasses) == 1, t
 

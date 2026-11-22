@@ -23,6 +23,7 @@ def _row(r):
 
 def case_info(con: sqlite3.Connection) -> dict:
     from . import tables
+    from .handovers import HANDOVER_SQL, NOT_HANDOVER_SQL          # R143: hand-overs wait for a lane, so open_items counts only the ones with the person
     c = con.execute("SELECT * FROM cases LIMIT 1").fetchone()
     q = lambda sql: con.execute(sql).fetchone()[0]
     out_of_view = q("SELECT count(*) FROM taken_out_now")
@@ -44,7 +45,8 @@ def case_info(con: sqlite3.Connection) -> dict:
             "pending_proposals_by_kind": {r[0]: r[1] for r in con.execute(f"SELECT kind, count(*) FROM proposals WHERE status = 'pending' AND {not_hidden('proposal_id')} GROUP BY kind")},
             "ocr_pages_machine_read": q(f"SELECT count(*) FROM bank WHERE kind = 'ocr_page' AND {not_hidden('bank_id')}"),
             "documents_received_not_yet_looked_at": q(f"SELECT count(*) FROM documents WHERE status = 'received' AND {not_hidden('doc_id')}"),
-            "open_items": q(f"SELECT count(*) FROM open_items WHERE status = 'open' AND {not_hidden('item_id')}"),
+            "open_items": q(f"SELECT count(*) FROM open_items WHERE status = 'open' AND {NOT_HANDOVER_SQL} AND {not_hidden('item_id')}"),
+            "handovers_waiting": q(f"SELECT count(*) FROM open_items WHERE status = 'open' AND {HANDOVER_SQL} AND {not_hidden('item_id')}"),
             "settled_statements": q(f"SELECT count(*) FROM statements WHERE {not_hidden('statement_id')}"),
             "working_notes": q(f"SELECT count(*) FROM notes WHERE {not_hidden('note_id')}"),
             "working_notes_open": q(f"SELECT count(*) FROM notes WHERE status IN ('open','working') AND {not_hidden('note_id')}"),

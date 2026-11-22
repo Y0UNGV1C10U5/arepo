@@ -237,6 +237,14 @@ Intake tools (stage B): `intake_tray`, `add_document`, `add_arrival` (stage D), 
 
 Phase 2 adds the machine-read OCR text to what `open_page` and `search` return. Phase 3 (the screen) adds `open_document`, page images, and people and issue filters.
 
+#### R143 (one place to work: the hand-over tray)
+
+A hand-over is a request one lane leaves in the record for another lane, so the person doesn't paste a line from one chat into the other. It is stored as an ordinary open item (no new table, no new column, no change to the record's format) whose area is exactly `hand-over: <Lane name>`, the lane it is for. The lanes are the sub-folders of `<case folder>/Lanes/`, matched in any case and stored as the folder spells them. Who handed it over goes in `raised_by`; what is wanted and why in `text`; the record numbers it concerns in `note` as `about: K13, DOC0966`. Closing it adds `done: ...` or `not done: ...` and the words to `note`.
+
+Three plug tools: `hand_over(to_lane, what, handed_by, because, about)`, `list_handovers(lane, status, offset)` and `close_handover(item_id, closed_by, outcome, what_was_done)`. An unknown lane, an empty request, an unknown or out-of-view record number, the same request already waiting for that lane, the person's own name as the signer, a bad outcome, an item that is not a hand-over, and a hand-over already closed are each refused in plain words. Every lane may call all three, the front desk too: a lane that may not change the record can still hand a request over.
+
+`session_start` carries a `handovers` part: what waits for each lane (first 10 per lane, with a count of the rest), and what was closed in the last 14 days. Hand-overs wait for a lane, not for the person: they are left out of the person's own counts (`with_you` in the open register, `open_items` in case info, progress, `arepo check` and waiting on you) and counted beside them (`handovers_waiting`, `handovers_open`). `list_open_items` and `arepo items` still list every open item, hand-overs included.
+
 ### B5. The BUILD39 import (the first case)
 
 Source files (held outside the repo): `HILLSIDE_MASTER_TIMELINE_BUILD39.md`, `HILLSIDE_MASTER_APPENDIX_BUILD39.md`, `HILLSIDE_PAGE_STATUS_LEDGER_BUILD39.csv`, `HILLSIDE_CORRESPONDENCE_LEDGER_BUILD39.csv`. The money ledger is not imported (module 5, locked).

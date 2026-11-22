@@ -47,7 +47,7 @@ def test_session_start_leaves_out_whole_parts_to_arrive_whole_and_says_which(sam
     monkeypatch.setattr(plug, "ANSWER_CHARS", 1_000)
     srv = plug.build_server(db)
     small = _call(srv, "session_start", given_to="Andy", mark=False)["result"]
-    assert small["left_out"] == ["brief", "open_register", "review", "progress", "clocks"]
+    assert small["left_out"] == ["brief", "open_register", "review", "progress", "clocks", "handovers"]
     assert "Read it with clocks" in small["clocks"]["left_out"] and small["case_info"] == full["case_info"]
     _call(srv, "open_fact", fact_id="F0001")
     refused = _call(srv, "propose_clock", label="Hearing", due_date="2026-12-03", sources=["K1", "F0001"], proposed_by="Hermes")

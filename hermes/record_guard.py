@@ -135,12 +135,15 @@ PLUG_WORKBENCH = frozenset({
     "add_ruling", "add_rulings", "update_ruling", "add_decision", "update_decision", "add_dependency", "add_dependencies",
     "end_dependency", "add_draft", "update_draft", "report_to_file",
 })
+# R143: the hand-over tray. Every lane may leave a request for another lane and close one addressed to it, whatever else the lane may change:
+# a hand-over is an ordinary open item in the record, never a fact or a table row. The tools themselves refuse the person's own name.
+PLUG_HANDOVER = frozenset({"hand_over", "close_handover"})
 PLUG_READS = frozenset({
     "case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions", "correspondence",
     "open_statement", "check", "waiting_on_you", "list_open_items", "list_proposals", "progress", "session_start", "fronts_now",
     "open_by_number", "open_many", "brief", "list_rulings", "list_decisions", "list_dependencies", "open_register", "review",
     "list_notes", "open_note", "list_fronts", "open_front", "list_evidence_wanted", "open_evidence", "intake_tray", "mark_candidates",
-    "intake_status", "inbox_left", "list_drafts", "open_draft",
+    "intake_status", "inbox_left", "list_drafts", "open_draft", "list_handovers",
     "list_docket", "open_docket_entry", "list_discovery", "open_discovery", "list_authorities", "open_authority", "list_costs", "open_cost",
     "court_docket",      # the court's live docket, fetched from one fixed public address; nothing is written
     "email_headers", "email_thread",      # R119: what an email's headers and its thread say, from the record; nothing is written. NO plug tool writes headers (only the arrival step and the backfill command do)
@@ -2526,7 +2529,7 @@ def _lane_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
         if _mark_false((args or {}).get("mark")) or "mark" not in (args or {}):    # left out: the plug's default is false, nothing moves
             return []
         return [lane.refuses_bookmark(f"Call {name} again with mark set to false.")]
-    if name in PLUG_READS or name in PLUG_WORKBENCH:
+    if name in PLUG_READS or name in PLUG_WORKBENCH or name in PLUG_HANDOVER:
         return []
     if name in PLUG_PROPOSE:
         return [] if lane.may_propose else [lane.refuses_proposal()]
