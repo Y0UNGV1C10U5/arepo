@@ -1099,6 +1099,17 @@ def cmd_meaning(a):
     elif a.what == "build":
         r = meaning.build(con)
         print(f"Built: {r['things']} things from word search, as {r['passages']} passages, in {r['dir']}.")
+    elif a.what == "describe":
+        if sum(bool(x) for x in (a.import_file, a.export_file, a.todo_file)) != 1:
+            raise ArepoError("Give exactly one of --import FILE, --export FILE or --todo FILE.")
+        if a.import_file:
+            r = meaning.describe_import(con, a.import_file)
+            print(f"Descriptions: {r['applied']} put in, {r['already_there']} already there, {r['gone']} skipped because the passage is gone, "
+                  f"{r['words_changed']} skipped because its words changed, {r['malformed']} skipped as malformed.")
+        elif a.export_file:
+            print(f"Wrote {meaning.describe_export(con, a.export_file)} descriptions to {a.export_file}.")
+        else:
+            print(f"Wrote {meaning.describe_todo(con, a.todo_file, a.kind)} {a.kind} passages with no description to {a.todo_file}.")
     elif a.what == "sync":
         r = meaning.sync(con)
         print(f"Up to date: {r['removed']} taken out, {r['added']} put in.")
@@ -1111,6 +1122,10 @@ def cmd_meaning(a):
         print(f"  things in word search: {st['things_in_word_search']}   things in the index: {st['things_in_index']}   behind: {st['behind']}")
         rr = st.get("rerank")
         print(f"  reranker: model {rr['model']} at {rr['address']}, top {rr['top']}" if rr else "  reranker: none set")
+        if "descriptions" in st:
+            dd = st["descriptions"]
+            print("  descriptions: the index has none yet" if dd is None else
+                  f"  descriptions: {dd['described']} of {dd['of']} machine-read pages (counted by passage) have one")
         if st.get("health"):
             h = st["health"]
             print(f"  passages: {st['passages']}   only marked as removed: {h['marked_removed']}   removal files: {h['removal_files']}   versions: {h['versions']}")
@@ -1731,10 +1746,11 @@ def main(argv=None):
     s.set_defaults(fn=cmd_clocks)
 
     s = sub.add_parser("meaning", help="Meaning search beside the record: a copy of what word search holds, kept by LanceDB, so a question "
-                                       "in your own words finds the page. setup, rerank, build, sync, status, off.")
+                                       "in your own words finds the page. setup, rerank, build, describe, sync, status, off.")
     ms = s.add_subparsers(dest="what", required=True)
     for what, text in (("setup", "Switch it on for this case and say where its embedding model is. Builds nothing."),
                        ("build", "Throw the index away and make it again from the record."),
+                       ("describe", "Page descriptions: --import a JSON-lines file of them, --export them, or --todo list the pages that have none."),
                        ("sync", "Bring the index up to date with the record."),
                        ("rerank", "Set (or with --off remove) a second model that re-orders the top results. Checked with one live call first."),
                        ("status", "Whether it is on, and whether the index is up to date and clean."),
@@ -1743,6 +1759,11 @@ def main(argv=None):
         _db_arg(m)
         if what in ("setup", "off", "rerank"):
             m.add_argument("--who", default="")
+        if what == "describe":
+            m.add_argument("--import", dest="import_file", default=None, metavar="FILE", help="JSON lines of {key, ctx, sha1}; changes the index only.")
+            m.add_argument("--export", dest="export_file", default=None, metavar="FILE", help="Write every description as {key, ctx, sha1}. Won't overwrite a file.")
+            m.add_argument("--todo", dest="todo_file", default=None, metavar="FILE", help="Write the passages with no description, for a describing job. Won't overwrite a file.")
+            m.add_argument("--kind", default="ocr", help="With --todo: which kind of passage (default ocr, the machine-read pages).")
         if what == "rerank":
             m.add_argument("--base-url", default=None, help="An address with /rerank under it, e.g. http://127.0.0.1:11438/v1")
             m.add_argument("--model", default=None)

@@ -75,6 +75,7 @@ class Passage:
     stamp: str = ""
     group: str = ""          # the thing this passage is a part of, when a long thing is cut into several passages
     fingerprint: str = ""    # the source's own mark for the group's words, so a sync can tell what changed
+    context: str = ""        # an optional short description of this passage (AI-written, so never a source): searched with the words, never shown as them
 
     @property
     def key(self) -> str:
@@ -154,6 +155,21 @@ def embedder_from(settings: Settings) -> Embedder:
                         query_prefix=settings.embed_query_prefix)
 
 
+def words_sha1(text: str) -> str:
+    """The mark that ties a description to the exact words it described."""
+    return hashlib.sha1((text or "").encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def search_text(context: str, text: str) -> str:
+    """What word search reads for a passage: its description and its words, or just its words."""
+    return f"{context}\n\n{text}" if context else text
+
+
+def embed_input(title: str, context: str, text: str) -> str:
+    """What the embedder reads for a passage. Without a description it is exactly what it always was."""
+    return f"{title}\n{context}\n\n{text}" if context else f"{title}\n{text}"
+
+
 def _q(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
@@ -169,11 +185,15 @@ class Index:
 
     # ---- building -------------------------------------------------------------------------------------------------------------
     def build(self, passages: Iterable[Passage]) -> dict:
-        """Throw the index away and make it again from the passages given. This is the only way it is ever filled from scratch."""
-        rows = self._rows(passages)
+        """Throw the index away and make it again from the passages given. This is the only way it is ever filled from scratch.
+        A description already in the index is carried over to a passage with the same key and exactly the same words (and to
+        no other); a passage the caller gave its own description keeps that one."""
+        passages = self._carry_descriptions(list(passages))
+        rows = self._rows(passages, True)
         schema = pa.schema([("key", pa.string()), ("kind", pa.string()), ("item_id", pa.string()), ("document", pa.string()),
                             ("page", pa.int32()), ("stamp", pa.string()), ("title", pa.string()), ("text", pa.string()),
-                            ("group", pa.string()), ("fingerprint", pa.string()), ("vector", pa.list_(pa.float32(), self.e.dim))])
+                            ("group", pa.string()), ("fingerprint", pa.string()), ("context", pa.string()), ("stext", pa.string()),
+                            ("vector", pa.list_(pa.float32(), self.e.dim))])
         tbl = self.db.create_table(self.s.table, data=rows or None, schema=schema, mode="overwrite")
         if rows:
             self._word_index(tbl)
@@ -183,23 +203,39 @@ class Index:
             json.dump(meta, f)
         return meta
 
-    def _rows(self, passages: Iterable[Passage]) -> list[dict]:
+    def _carry_descriptions(self, passages: list) -> list:
+        """Give each passage the description the old table holds for the same key, only where the words are identical."""
+        try:
+            old = self.contexts()
+        except Exception:                                  # no table yet, or one that can't be read: nothing to carry
+            return passages
+        return [dataclasses.replace(p, context=old[p.key][1]) if not p.context and p.key in old and old[p.key][0] == words_sha1(p.text) else p
+                for p in passages]
+
+    def _rows(self, passages: Iterable[Passage], with_context: bool = True) -> list[dict]:
+        """with_context False is for a table made before descriptions existed: no description is used and its columns are not written."""
         ps = [p for p in passages if (p.text or "").strip()]
+        if not with_context:
+            ps = [dataclasses.replace(p, context="") for p in ps]
         keys = [p.key for p in ps]
         if len(set(keys)) != len(keys):
             raise IndexError_("Two passages have the same kind and id. Nothing was changed.")
-        vecs = self.e.embed([f"{p.title}\n{p.text}" for p in ps]) if ps else []
+        vecs = self.e.embed([embed_input(p.title, p.context, p.text) for p in ps]) if ps else []
         if len(vecs) != len(ps):
             raise IndexError_(f"The embeddings endpoint gave {len(vecs)} answers for {len(ps)} texts. Nothing was changed.")
-        return [{"key": p.key, "kind": p.kind, "item_id": p.item_id, "document": p.document, "page": p.page, "stamp": p.stamp,
+        rows = [{"key": p.key, "kind": p.kind, "item_id": p.item_id, "document": p.document, "page": p.page, "stamp": p.stamp,
                  "title": p.title, "text": p.text, "group": p.group or p.key, "fingerprint": p.fingerprint, "vector": v}
                 for p, v in zip(ps, vecs)]
+        if with_context:
+            for r, p in zip(rows, ps):
+                r["context"], r["stext"] = p.context, search_text(p.context, p.text)
+        return rows
 
     def change(self, add: Iterable[Passage] = (), remove_groups: Sequence[str] = ()) -> dict:
         """Bring the index up to date in one go: take whole groups out (and off the disk), then put passages in. The new
         passages are turned into numbers BEFORE anything is touched, so an endpoint that is down changes nothing."""
-        rows = self._rows(add)
         tbl = self._table()
+        rows = self._rows(add, self._has_context(tbl))
         before = tbl.count_rows()
         gone = 0
         groups = list(dict.fromkeys(remove_groups))
@@ -234,10 +270,92 @@ class Index:
             raise IndexError_(f"The index was built with '{m['embedder']}' and this search is set to '{self.e.name}'. Rebuild the index.")
         return self.db.open_table(self.s.table)
 
+    @staticmethod
+    def _has_context(tbl) -> bool:
+        """True when the table has the description columns. A table made before descriptions existed has neither."""
+        names = set(tbl.schema.names)
+        return "context" in names and "stext" in names
+
     def _word_index(self, tbl) -> None:
-        """(Re)make the word index over the text, with LanceDB's own settings for English."""
+        """(Re)make the word index with LanceDB's own settings for English: over `stext` (description and words) when the table
+        has it, else over `text`. Any word index on the other column is dropped, so no old one is left holding old words."""
         from lancedb.index import FTS
-        tbl.create_index("text", config=FTS(), replace=True)
+        col = "stext" if self._has_context(tbl) else "text"
+        tbl.create_index(col, config=FTS(), replace=True)
+        for i in tbl.list_indices():
+            if i.index_type == "FTS" and list(i.columns) != [col]:
+                tbl.drop_index(i.name)
+
+    # ---- descriptions ---------------------------------------------------------------------------------------------------------
+    def has_context(self) -> bool:
+        return self._has_context(self._table())
+
+    def upgrade(self) -> bool:
+        """Add the description columns to a table made before they existed (every row starts with no description), and move the
+        word index onto them. Vectors are not touched. Returns True if it changed anything."""
+        tbl = self._table()
+        if self._has_context(tbl):
+            return False
+        tbl.add_columns({"context": "cast('' as string)", "stext": "text"})
+        self._word_index(tbl)
+        self._tidy(tbl)
+        return True
+
+    def contexts(self) -> dict:
+        """key -> (sha1 of the passage's words, its description) for every passage of the table. Empty description: ''."""
+        tbl = self.db.open_table(self.s.table)
+        cols = ["key", "text"] + (["context"] if self._has_context(tbl) else [])
+        t = tbl.search().select(cols).limit(10_000_000).to_arrow()
+        keys, texts = t.column("key").to_pylist(), t.column("text").to_pylist()
+        ctx = t.column("context").to_pylist() if "context" in cols else [""] * len(keys)
+        return {k: (words_sha1(x), c or "") for k, x, c in zip(keys, texts, ctx)}
+
+    def set_contexts(self, wanted: dict) -> int:
+        """Give each key in `wanted` (key -> description) that description and re-read it into the index: its meaning vector, made
+        from title, description and words, and its word-search text. The words themselves are never changed. One batch, one write.
+        Needs the description columns (upgrade first)."""
+        tbl = self._table()
+        if not self._has_context(tbl):
+            raise IndexError_("The index has no place for descriptions yet.")
+        if not wanted:
+            return 0
+        rows = tbl.search().where("key IN (" + ",".join(_q(k) for k in wanted) + ")", prefilter=True).limit(len(wanted) + 10).to_list()
+        rows = [r for r in rows if r["key"] in wanted]
+        vecs = self.e.embed([embed_input(r["title"], wanted[r["key"]], r["text"]) for r in rows]) if rows else []
+        if len(vecs) != len(rows):
+            raise IndexError_(f"The embeddings endpoint gave {len(vecs)} answers for {len(rows)} texts. Nothing was changed.")
+        out = []
+        for r, v in zip(rows, vecs):
+            c = wanted[r["key"]]
+            out.append({**{k: r[k] for k in self.FIELDS}, "context": c, "stext": search_text(c, r["text"]), "vector": v})
+        tbl.merge_insert("key").when_matched_update_all().execute(pa.Table.from_pylist(out, schema=tbl.schema))
+        return len(out)
+
+    def finish(self) -> None:
+        """After a run of writes: remake the word index and clean the files, so nothing that was replaced is left lying."""
+        tbl = self._table()
+        self._word_index(tbl)
+        self._tidy(tbl)
+
+    def passages(self, kind: Optional[str] = None) -> list[dict]:
+        """Every passage (optionally of one kind) with its description, in key order, for export and for the describing job."""
+        tbl = self._table()
+        cols = list(self.FIELDS) + (["context"] if self._has_context(tbl) else [])
+        t = tbl.search().select(cols).limit(10_000_000)
+        if kind:
+            t = t.where("kind = " + _q(kind), prefilter=True)
+        rows = t.to_arrow().to_pylist()
+        for r in rows:
+            r["context"] = r.get("context") or ""
+        return sorted(rows, key=lambda r: r["key"])
+
+    def description_counts(self, kind: str = "ocr") -> Optional[tuple]:
+        """(passages of this kind with a description, passages of this kind), or None when no passage has a description yet."""
+        rows = self.passages()
+        if not any(r["context"] for r in rows):
+            return None
+        of_kind = [r for r in rows if r["kind"] == kind]
+        return sum(1 for r in of_kind if r["context"]), len(of_kind)
 
     def _tidy(self, tbl) -> None:
         """Rewrite any file that still holds a removed row, then drop every older version of the table from disk, so text
@@ -274,7 +392,8 @@ class Index:
         out = []
         for r in b.limit(max(1, min(int(limit), 100))).to_list():
             score = r.get("_relevance_score", r.get("_score", r.get("_distance")))
-            out.append({**{k: r[k] for k in self.FIELDS if k != "text"}, "passage": r["text"], "score": None if score is None else round(float(score), 4)})
+            out.append({**{k: r[k] for k in self.FIELDS if k != "text"}, "passage": r["text"], "context": r.get("context") or "",
+                        "score": None if score is None else round(float(score), 4)})
         return out
 
     # ---- removing -------------------------------------------------------------------------------------------------------------
