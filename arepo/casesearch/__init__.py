@@ -45,6 +45,8 @@ class Settings:
     #  * 22 November 2026, a copy of the real record, 14 questions worded without the answer page's key words, right page in the
     #    top 5: linear 0.7 = 8/14; rank fusion = 10/14. The real record holds several copies of the same papers, which crowd
     #    the top. That reversed it, so rank fusion ("rrf") is the default.
+    #  * Same day, the same 14 questions through meaning.find on every kind of thing (what a search really returns), a hit
+    #    being the pinned words under any kind: linear 9/14, rank fusion 12/14; with the reranker on, both 12/14 and 11 first.
     # "linear" (LinearCombinationReranker, weight blend_meaning_weight) stays reachable so the two can be compared again.
     blend: str = "rrf"
     blend_meaning_weight: float = 0.7

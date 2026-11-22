@@ -374,7 +374,7 @@ def test_a_shortcut_into_the_case_folder_is_refused(world):
     a = ask("terminal", {"command": f"python3 - <<'EOF'\nimport os\nos.symlink({str(case)!r}, '/tmp/c')\nEOF"})
     assert action(a) == "block" and "shortcut" in a["message"]
     # Shortcuts that lead anywhere else go ahead.
-    for cmd in ("ln -s /tmp/a /tmp/b", "ln -sf /tmp/a /tmp/b", "ln -s a b", "ln -s ../a /tmp/b/c", "cd /tmp/work && ln -s .. up",
+    for cmd in ("ln -s /tmp/a /tmp/b", "ln -sf /tmp/a /tmp/b", "ln -s a b", "ln -s ../a /tmp/b/c", "cd /usr/share/doc && ln -s .. up",
                 "cp -s /tmp/a /tmp/b", "cp -r /tmp/a /tmp/b", "ln /tmp/a /tmp/b", f'cp "{case}/letter.pdf" /tmp/copy.pdf',
                 f'rsync -as "{case}/Outputs/" /tmp/out/', "install -s /tmp/a /tmp/b"):    # their -s and -l mean other things
         assert action(ask("terminal", {"command": cmd}, session="fresh")) == "go", cmd
