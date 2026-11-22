@@ -328,7 +328,36 @@ def test_the_guard_lets_the_tray_through_in_every_lane_and_at_the_front_desk(lw,
     for chat in (lane_dir(lw, lane), lw.case):
         for t in ("hand_over", "close_handover", "list_handovers"):
             for form in ("mcp_arepo_", "mcp__arepo__"):
-                assert lw.ask(form + t, {"to_lane": "Strategy", "what": "x", "handed_by": "Hermes", "mark": False}, chat=chat) is None, (lane, t)
+                assert lw.ask(form + t, {"to_lane": "Strategy", "what": "x", "handed_by": "Hermes", "mark": False, "for_lane": lane.upper()}, chat=chat) is None, (lane, t)
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_a_lane_closes_only_the_handovers_addressed_to_it_and_the_front_desk_any(lw, lane):
+    other = next(n for n in LANES if n != lane)
+    for form in ("mcp_arepo_", "mcp__arepo__"):
+        for args in ({"item_id": "OI1", "for_lane": other}, {"item_id": "OI1"}, {"item_id": "OI1", "for_lane": ""}):
+            a = lw.ask(form + "close_handover", args, chat=lane_dir(lw, lane))
+            assert a is not None and a["action"] == "block" and f"this is the {lane} lane" in a["message"] and "for_lane" in a["message"], (lane, args)
+            assert lw.ask(form + "close_handover", args, chat=lw.case) is None                      # the front desk is in no lane
+        assert lw.ask(form + "hand_over", {"to_lane": other, "what": "x", "handed_by": "Hermes"}, chat=lane_dir(lw, lane)) is None
+
+
+def test_the_plug_refuses_a_close_that_names_the_wrong_lane_so_the_guards_check_can_be_trusted(world):
+    db, srv = world
+    a = ok(put(srv, what="Zqtray wrong lane one"))["item_id"]                                            # for Record and court
+    msg = refused(call(srv, "close_handover", item_id=a, outcome="done", what_was_done="x", closed_by=ME, for_lane="Strategy"))
+    assert "is for the Record and court lane, not Strategy" in msg and "Nothing was closed" in msg
+    assert [x["item_id"] for x in rows(srv)] == [a]
+    ok(call(srv, "close_handover", item_id=a, outcome="done", what_was_done="x", closed_by=THEM, for_lane="record and COURT"))
+    assert rows(srv) == []
+
+
+def test_because_is_joined_to_what_as_a_sentence(world):
+    db, srv = world
+    ok(put(srv, what="Zqtray join one", because="first why"))
+    ok(put(srv, what="Zqtray join two.", because="second why"))
+    ok(put(srv, what="Zqtray join three"))
+    assert [x["what"] for x in rows(srv)] == ["Zqtray join one. Because: first why", "Zqtray join two. Because: second why", "Zqtray join three"]
 
 
 def test_the_guard_still_refuses_a_record_tool_in_the_strategy_lane(lw):

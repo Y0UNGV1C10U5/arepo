@@ -332,7 +332,7 @@ def test_workbench_edits_still_ask_on_their_card_in_every_lane(lw, lane):
             assert action(mine) != "block" or "lane" not in mine["message"], (verb, how)
     for verb in ("note-edit", "front-edit", "ruling-add", "draft-add"):
         assert lw.ask(*term(f"arepo {verb} X1 --who Hillside"), chat=chat)["action"] == "approve"
-    for t in sorted(core.PLUG_WORKBENCH | core.PLUG_HANDOVER):          # R143: the hand-over tray passes in every lane, as the workbench does
+    for t in sorted(core.PLUG_WORKBENCH | {"hand_over"}):          # R143: leaving a hand-over passes in every lane, as the workbench does (closing one: test_handovers.py)
         assert lw.ask(f"mcp_arepo_{t}", {}, chat=chat) is None, t
 
 
@@ -640,7 +640,7 @@ def test_unclassed_tool_under_the_real_name_is_refused_in_a_lane(lw):
 def test_reads_and_workbench_under_the_real_names_pass(lw, lane):
     chat = lane_dir(lw, lane)
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_PROPOSE | core.PLUG_HANDOVER):
-        assert lw.ask(REAL_PREFIX + t, {"mark": False}, chat=chat) is None, t   # round 3 (P6): mark false for the bookmark tools
+        assert lw.ask(REAL_PREFIX + t, {"mark": False, "for_lane": lane}, chat=chat) is None, t   # round 3 (P6): mark false for the bookmark tools; R143: a lane closes its own hand-overs
 
 
 def test_proposals_under_the_real_names_follow_may_propose(lw):
@@ -676,7 +676,7 @@ def test_lane_lock_matches_hermes_own_tool_naming(lw):
     for t in sorted(core.PLUG_RECORD):
         assert is_lane_block(lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {}, chat=chat), "Strategy"), t
     for t in sorted(core.PLUG_READS | core.PLUG_WORKBENCH | core.PLUG_HANDOVER):
-        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {"mark": False}, chat=chat) is None, t   # round 3 (P6)
+        assert lw.ask(mod.mcp_prefixed_tool_name("arepo", t), {"mark": False, "for_lane": "Strategy"}, chat=chat) is None, t   # round 3 (P6)
 
 
 # ---------------------------------------------------------------- round 3, P1: a WebUI turn with no folder is unknown, never the terminal's folder

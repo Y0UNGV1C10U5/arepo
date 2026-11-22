@@ -84,7 +84,8 @@ def hand_over(con: sqlite3.Connection, to_lane: str, what: str, handed_by: str, 
     if not wanted:
         raise ArepoError("Say what you want the other lane to do, with its record number or file name.")
     ids = _about(con, about)
-    text = wanted + (f" Because: {str(because).strip()}" if str(because or "").strip() else "")
+    why = str(because or "").strip()
+    text = wanted + ((" " if wanted[-1] in ".!?" else ". ") + f"Because: {why}" if why else "")
     area = PREFIX + lane
     dup = con.execute("SELECT item_id FROM open_items WHERE status = 'open' AND area = ? AND text = ? ORDER BY item_id", (area, text)).fetchone()
     if dup:
@@ -134,7 +135,7 @@ def list_handovers(con: sqlite3.Connection, lane: str = "", status: str = "open"
     return {"handovers": rows, "count_by_lane": counts, "count": len(rows)}
 
 
-def close_handover(con: sqlite3.Connection, item_id: str, closed_by: str, outcome: str, what_was_done: str) -> dict:
+def close_handover(con: sqlite3.Connection, item_id: str, closed_by: str, outcome: str, what_was_done: str, for_lane: str = "") -> dict:
     who = _signed(con, closed_by, "is closing")
     o = str(outcome or "").strip().lower()
     if o not in OUTCOMES:
@@ -149,6 +150,9 @@ def close_handover(con: sqlite3.Connection, item_id: str, closed_by: str, outcom
         raise ArepoError(f"There is no hand-over {iid}.")
     if not is_handover(r["area"]):
         raise ArepoError(f"{iid} is an ordinary open item, not a hand-over: it is the person's to close, not this tool's.")
+    its_lane = r["area"][len(PREFIX):]
+    if str(for_lane or "").strip() and str(for_lane).strip().lower() != its_lane.lower():      # the guard holds a lane chat to its own lane by this name, so it must be the truth
+        raise ArepoError(f"{iid} is for the {its_lane} lane, not {str(for_lane).strip()}: it is that lane's to close. Nothing was closed.")
     record.close_item(con, iid, who=who, note=f"{o}: {words}")          # refuses it if it is already closed
     con.commit()
     return {"item_id": iid, "for_lane": r["area"][len(PREFIX):], "outcome": o,

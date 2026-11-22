@@ -137,6 +137,7 @@ PLUG_WORKBENCH = frozenset({
 })
 # R143: the hand-over tray. Every lane may leave a request for another lane and close one addressed to it, whatever else the lane may change:
 # a hand-over is an ordinary open item in the record, never a fact or a table row. The tools themselves refuse the person's own name.
+# Closing is judged by _handover_tool: in a lane chat, only a hand-over addressed to that lane.
 PLUG_HANDOVER = frozenset({"hand_over", "close_handover"})
 PLUG_READS = frozenset({
     "case_info", "search", "open_fact", "open_bank", "open_page", "timeline", "clocks", "contradictions", "correspondence",
@@ -2485,7 +2486,7 @@ def _plug_tool_name(tool: str, keys=("arepo",)) -> str | None:
 
 # Every tool name the plug has, as far as the guard classes them: a tool of one of these names under a server key nobody listed
 # is taken for the plug's (for the ones that change the record, a table, or a bookmark).
-PLUG_KNOWN_CHANGES = PLUG_RECORD | PLUG_PROPOSE | PLUG_BOOKMARK | frozenset(TABLE_OF_TOOL)
+PLUG_KNOWN_CHANGES = PLUG_RECORD | PLUG_PROPOSE | PLUG_BOOKMARK | PLUG_HANDOVER | frozenset(TABLE_OF_TOOL)
 
 
 def _foreign_plug_tool(tool: str) -> list[str]:
@@ -2529,13 +2530,35 @@ def _lane_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
         if _mark_false((args or {}).get("mark")) or "mark" not in (args or {}):    # left out: the plug's default is false, nothing moves
             return []
         return [lane.refuses_bookmark(f"Call {name} again with mark set to false.")]
-    if name in PLUG_READS or name in PLUG_WORKBENCH or name in PLUG_HANDOVER:
+    if name in PLUG_HANDOVER:
+        return _handover_tool(lane, name, args)
+    if name in PLUG_READS or name in PLUG_WORKBENCH:
         return []
     if name in PLUG_PROPOSE:
         return [] if lane.may_propose else [lane.refuses_proposal()]
     if name in TABLE_OF_TOOL:
         return _table_tool(lane, name)
     return [lane.refuses_record()]            # a record tool, or one in no class: never let it by unclassed
+
+
+def _handover_tool(lane: Lane, name: str, args: dict | None = None) -> list[str]:
+    """R143, the hand-over tray: the refusal (as a list of one) for a tray tool, [] if it may go ahead. Any lane may LEAVE a hand-over.
+    CLOSING one belongs to the lane it is for: close_handover names that lane in for_lane (the plug checks the name against the
+    hand-over itself, so a wrong name closes nothing), and in a lane chat it must be the chat's own lane. The front desk is in no
+    lane and is not judged here."""
+    if name != "close_handover" or lane.kind not in ("record", "lane", "unknown"):
+        return []
+    want = str((args or {}).get("for_lane") or "").strip().lower()
+    if lane.kind != "unknown" and lane.name and want == lane.name.lower():
+        return []
+    if lane.kind == "unknown":
+        who = "the guard can't tell which lane this chat is in, so it closes no hand-over"
+    elif lane.name:
+        who = f"this is the {lane.name} lane, and a hand-over is closed by the lane it is for"
+    else:
+        who = "this chat is in the lanes folder but not in a lane, and a hand-over is closed by the lane it is for"
+    return [who + ". For one addressed to this lane, call close_handover again with for_lane set to this lane's name; leave the others "
+            "for their own lanes (the front desk can close any)."]
 
 
 def _table_tool(lane: Lane, name: str) -> list[str]:
@@ -2701,11 +2724,11 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
                 if s.lane.locked:
                     blocks += _lane_tool(s.lane, name, args)
                 elif s.lane.judges_tables:
-                    blocks += _table_tool(s.lane, name)
+                    blocks += _table_tool(s.lane, name) + _handover_tool(s.lane, name, args)
         if s.lane.locked and plug_tool is not None:
             blocks += _lane_tool(s.lane, plug_tool, args)
         elif s.lane.judges_tables and plug_tool is not None:
-            blocks += _table_tool(s.lane, plug_tool)
+            blocks += _table_tool(s.lane, plug_tool) + _handover_tool(s.lane, plug_tool, args)      # the record lane: its tables, and whose hand-over it closes
         if _email_header_write(tool, plug_tool):
             if s.lane.locked:
                 blocks.append(s.lane.refuses_record())
