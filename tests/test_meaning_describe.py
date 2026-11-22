@@ -305,6 +305,21 @@ def test_sync_drops_the_description_of_a_changed_group_and_keeps_the_others(on):
     assert a not in _ids(search(con, "zqdescaw")) and b in _ids(search(con, "zqdescbw"))
 
 
+def test_sync_keeps_the_description_when_only_the_title_changed(on, emb):
+    db, con = on
+    a = _note(con, "zqtitleaw")
+    meaning.sync(con)
+    meaning.describe_import(con, _write(con, [_line(con, f"note:{a}", "About a zqtitledescw.")]))
+    con.execute("UPDATE search_index SET title = 'A new zqnewtitlew name' WHERE object_id = ?", (a,))
+    con.commit()
+    emb.texts.clear()
+    assert meaning.sync(con)["added"] == 1
+    row = _row(con, f"note:{a}")
+    assert row["context"] == "About a zqtitledescw." and "zqnewtitlew" in row["title"]
+    assert any("zqnewtitlew" in t and "About a zqtitledescw.\n\n" in t for t in emb.texts)      # embedded again with the description
+    assert a in _ids(search(con, "zqtitledescw"))                                              # and word search still finds it by it
+
+
 def test_build_carries_descriptions_for_identical_text_and_drops_them_for_changed_text(on):
     db, con = on
     a, b = _note(con, "zqbuildaw"), _note(con, "zqbuildbw")

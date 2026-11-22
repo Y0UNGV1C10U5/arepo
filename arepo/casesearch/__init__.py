@@ -235,6 +235,17 @@ class Index:
         """Bring the index up to date in one go: take whole groups out (and off the disk), then put passages in. The new
         passages are turned into numbers BEFORE anything is touched, so an endpoint that is down changes nothing."""
         tbl = self._table()
+        add = list(add)
+        if add and self._has_context(tbl):
+            # a thing whose TITLE changed is taken out and put back with the same words: its pages keep their descriptions
+            # (same key, exactly the same words). A page whose words changed gets none.
+            keys, old = [p.key for p in add if not p.context], {}
+            for i in range(0, len(keys), 500):
+                for r in tbl.search().where("key IN (" + ",".join(_q(k) for k in keys[i:i + 500]) + ")", prefilter=True) \
+                        .select(["key", "text", "context"]).limit(600).to_list():
+                    if r.get("context"):
+                        old[r["key"]] = (words_sha1(r["text"]), r["context"])
+            add = [dataclasses.replace(p, context=old[p.key][1]) if p.key in old and old[p.key][0] == words_sha1(p.text) else p for p in add]
         rows = self._rows(add, self._has_context(tbl))
         before = tbl.count_rows()
         gone = 0
