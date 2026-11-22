@@ -38,10 +38,15 @@ class Settings:
     embed_api_key_env: Optional[str] = None   # the NAME of an environment variable, never the key itself
     embed_batch: int = 32
     embed_query_prefix: str = ""              # some models want an instruction in front of each QUESTION (never each passage)
-    # How the blend weighs meaning against words (LanceDB's LinearCombinationReranker; 0.7 is its own default). Measured on
-    # 1,560 made-up pages, 20 November 2026: LanceDB's default blend (rank fusion) put the right page in the top 3 for 5 of 13
-    # reworded questions when 70 hits were asked for, and its order changed with the number asked for; this one gave 11 of 13
-    # at every number asked for, the same as meaning alone, and kept every name and code first.
+    # How 'blend' joins the word half and the meaning half. Two measurements point opposite ways, so both are kept here:
+    #  * 20 November 2026, 1,560 made-up pages, 13 reworded questions: LanceDB's rank fusion put the right page in the top 3 for
+    #    5 of 13 when 70 hits were asked for, and its order changed with the number asked for; the linear blend (weight 0.7, its
+    #    own default) gave 11 of 13 at every number asked for, and kept every name and code first. That favoured linear.
+    #  * 22 November 2026, a copy of the real record, 14 questions worded without the answer page's key words, right page in the
+    #    top 5: linear 0.7 = 8/14; rank fusion = 10/14. The real record holds several copies of the same papers, which crowd
+    #    the top. That reversed it, so rank fusion ("rrf") is the default.
+    # "linear" (LinearCombinationReranker, weight blend_meaning_weight) stays reachable so the two can be compared again.
+    blend: str = "rrf"
     blend_meaning_weight: float = 0.7
 
     @classmethod
@@ -52,6 +57,7 @@ class Settings:
         return cls(index_dir=g("INDEX_DIR"), table=g("TABLE", "passages"), embed_base_url=g("EMBED_BASE_URL"),
                    embed_model=g("EMBED_MODEL"), embed_api_key_env=g("EMBED_API_KEY_ENV"), embed_batch=int(g("EMBED_BATCH", "32")),
                    embed_query_prefix=g("EMBED_QUERY_PREFIX", "").replace("\\n", "\n"),
+                   blend=g("BLEND", "rrf").strip().lower(),
                    blend_meaning_weight=float(g("BLEND_MEANING_WEIGHT", "0.7")))
 
 
@@ -254,9 +260,11 @@ class Index:
         elif mode == "meaning":
             b = tbl.search(self._qvec(q))
         elif mode == "blend":
-            from lancedb.rerankers import LinearCombinationReranker
-            b = (tbl.search(query_type="hybrid").vector(self._qvec(q)).text(q)
-                 .rerank(LinearCombinationReranker(weight=self.s.blend_meaning_weight)))
+            from lancedb.rerankers import LinearCombinationReranker, RRFReranker
+            if self.s.blend not in ("rrf", "linear"):
+                raise IndexError_("blend is 'rrf' or 'linear'.")
+            rr = LinearCombinationReranker(weight=self.s.blend_meaning_weight) if self.s.blend == "linear" else RRFReranker()
+            b = tbl.search(query_type="hybrid").vector(self._qvec(q)).text(q).rerank(rr)
         else:
             raise IndexError_("mode is 'blend', 'words' or 'meaning'.")
         if kinds:

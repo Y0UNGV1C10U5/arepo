@@ -1082,6 +1082,20 @@ def cmd_meaning(a):
     elif a.what == "off":
         meaning.switch_off(con, who=a.who)
         print("Meaning search is off. Search is exact words again. The index folder was left where it is.")
+    elif a.what == "rerank":
+        if a.off:
+            meaning.clear_rerank(con, who=a.who)
+            print("The reranker is off. Meaning search still works; results are in the ordinary order.")
+        else:
+            if not a.base_url or not a.model:
+                raise ArepoError("Give the reranker's address (--base-url) and model name (--model), or --off to remove it.")
+            if not 1 <= a.top <= 100:
+                raise ArepoError("--top must be a whole number from 1 to 100.")
+            if not 200 <= a.chars <= 8000:
+                raise ArepoError("--chars must be a whole number from 200 to 8000.")
+            cfg = meaning.set_rerank(con, who=a.who, base_url=a.base_url, model=a.model, top=a.top, chars=a.chars)
+            rc = cfg["rerank"]
+            print(f"The reranker is set: model {rc['model']} at {rc['base_url']}, looks again at the top {rc['top']} (first {rc['chars']} characters of each).")
     elif a.what == "build":
         r = meaning.build(con)
         print(f"Built: {r['things']} things from word search, as {r['passages']} passages, in {r['dir']}.")
@@ -1095,6 +1109,8 @@ def cmd_meaning(a):
             return 0
         print(f"Meaning search: on. Model {st['model']} at {st['address']}. Index folder: {st['dir']}")
         print(f"  things in word search: {st['things_in_word_search']}   things in the index: {st['things_in_index']}   behind: {st['behind']}")
+        rr = st.get("rerank")
+        print(f"  reranker: model {rr['model']} at {rr['address']}, top {rr['top']}" if rr else "  reranker: none set")
         if st.get("health"):
             h = st["health"]
             print(f"  passages: {st['passages']}   only marked as removed: {h['marked_removed']}   removal files: {h['removal_files']}   versions: {h['versions']}")
@@ -1715,17 +1731,24 @@ def main(argv=None):
     s.set_defaults(fn=cmd_clocks)
 
     s = sub.add_parser("meaning", help="Meaning search beside the record: a copy of what word search holds, kept by LanceDB, so a question "
-                                       "in your own words finds the page. setup, build, sync, status, off.")
+                                       "in your own words finds the page. setup, rerank, build, sync, status, off.")
     ms = s.add_subparsers(dest="what", required=True)
     for what, text in (("setup", "Switch it on for this case and say where its embedding model is. Builds nothing."),
                        ("build", "Throw the index away and make it again from the record."),
                        ("sync", "Bring the index up to date with the record."),
+                       ("rerank", "Set (or with --off remove) a second model that re-orders the top results. Checked with one live call first."),
                        ("status", "Whether it is on, and whether the index is up to date and clean."),
                        ("off", "Switch it off. Search goes back to exact words; the index folder is left.")):
         m = ms.add_parser(what, help=text)
         _db_arg(m)
-        if what in ("setup", "off"):
+        if what in ("setup", "off", "rerank"):
             m.add_argument("--who", default="")
+        if what == "rerank":
+            m.add_argument("--base-url", default=None, help="An address with /rerank under it, e.g. http://127.0.0.1:11438/v1")
+            m.add_argument("--model", default=None)
+            m.add_argument("--top", type=int, default=30, help="How many of the best results it looks again at (1-100).")
+            m.add_argument("--chars", type=int, default=2000, help="How much of each passage it reads (200-8000).")
+            m.add_argument("--off", action="store_true", help="Remove the reranker.")
         if what == "setup":
             m.add_argument("--base-url", required=True, help="An OpenAI-compatible embeddings address, e.g. http://127.0.0.1:11436/v1")
             m.add_argument("--model", required=True)

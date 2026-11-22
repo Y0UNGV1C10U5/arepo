@@ -26,6 +26,8 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
+import urllib.request
 
 from .db import ArepoError, audit, begin_write
 
@@ -100,6 +102,34 @@ def switch_off(con: sqlite3.Connection, *, who: str) -> None:
     """Switch meaning search off. The index folder is left where it is; search goes back to exact words."""
     cfg = _settings(con)[1].get(SETTING)
     _write_setting(con, who, {**cfg, "on": False} if isinstance(cfg, dict) else {"on": False})
+
+
+def set_rerank(con: sqlite3.Connection, *, who: str, base_url: str, model: str, top: int = 30, chars: int = 2000) -> dict:
+    """Add (or replace) the reranker block of the case's meaning-search setting, after one live probe. Every other key stays."""
+    cfg = _need(con)
+    if not (who or "").strip():
+        raise ArepoError("Say who is changing the setting.")
+    try:
+        block = _rerank_settings({"base_url": base_url, "model": model, "top": top, "chars": chars})
+    except ValueError as e:
+        raise ArepoError(f"Nothing was changed: {e}.") from e
+    try:
+        scores = _rerank_scores(block["base_url"], block["model"], "a leaking tap in the kitchen",
+                                ["The kitchen tap has been dripping for a week.", "The garden fence was painted green."])
+    except Exception as e:
+        raise ArepoError(f"The reranker didn't answer with two scores, so nothing was changed. ({type(e).__name__}: {e})") from e
+    if len(scores) != 2:
+        raise ArepoError("The reranker didn't answer with two scores, so nothing was changed.")
+    raw = _settings(con)[1].get(SETTING)
+    _write_setting(con, who, {**raw, "rerank": block})
+    return config(con)
+
+
+def clear_rerank(con: sqlite3.Connection, *, who: str) -> None:
+    """Remove the reranker block. Every other key of the setting stays."""
+    _need(con)
+    raw = _settings(con)[1].get(SETTING)
+    _write_setting(con, who, {k: v for k, v in raw.items() if k != "rerank"})
 
 
 # ---- the engine -----------------------------------------------------------------------------------------------------------------
@@ -255,6 +285,9 @@ def status(con: sqlite3.Connection) -> dict:
         return {"on": False}
     things = _things(con)
     out = {"on": True, "dir": cfg["dir"], "model": cfg["model"], "address": cfg["base_url"], "things_in_word_search": len(things)}
+    rc = cfg.get("rerank")
+    out["rerank"] = (({"address": rc.get("base_url"), "model": rc.get("model"), "top": rc.get("top", 30)} if isinstance(rc, dict) else {"address": "?", "model": "?", "top": "?"})
+                     if rc is not None else None)
     try:
         ix = _index(cfg)
         have = ix.groups()
@@ -370,7 +403,8 @@ def find(con: sqlite3.Connection, query: str, kinds, limit: int, state: dict, la
             if note:
                 state.update(behind=behind, note=note)
         want = max(1, min(int(limit), 100))
-        fetch = min(100, want * 3 + 10)
+        rcfg = cfg.get("rerank")
+        fetch = 100 if rcfg is not None else min(100, want * 3 + 10)
         try:
             rows = ix.search(query, limit=fetch, mode="blend", kinds=kinds)
         except cs.IndexError_:
@@ -383,20 +417,111 @@ def find(con: sqlite3.Connection, query: str, kinds, limit: int, state: dict, la
         return cant(f"({type(e).__name__}: {e})")
 
     from .hidden import is_hidden
-    out, seen = [], set()
+    cands, seen, same = [], set(), {}       # cands: (hit, passage text); same: words key -> the kept hit's list of other copies
     for r in rows:
         g = r["group"]
         t = things.get(g)
         if g in seen or t is None or t[4] != r["fingerprint"] or is_hidden(con, t[1]):
             continue                                                 # shown only if word search holds it, with these words, now
         seen.add(g)
+        key = _same_words_key(r["passage"])
+        if key and key in same:                                      # the same words as a better-ranked hit: say so there, don't repeat it
+            if len(same[key]) < SAME_WORDS_MAX:
+                other = {"id": t[1]}
+                if r.get("document"):
+                    other["document"] = r["document"]
+                same[key].append(other)
+            continue
         hit = {"kind": t[0], "id": t[1], "title": t[2], "snippet": _snippet(r["passage"], query), "note": labels.get(t[0], default_label)}
         if r.get("document"):
             hit["document"] = r["document"]
         if r.get("page"):
             hit["page"] = r["page"]
-        out.append(hit)
-        if len(out) >= want:
-            break
+        if key:
+            same[key] = hit.setdefault("same_words_in", [])
+        cands.append((hit, r["passage"]))
+    for hit, _ in cands:                                             # no empty lists: the key is there only when other copies exist
+        if not hit.get("same_words_in"):
+            hit.pop("same_words_in", None)
+    if rcfg is not None and cands:
+        cands = _rerank_candidates(rcfg, query, cands, state)
     state["mode"] = MODE_BOTH
-    return out
+    return [h for h, _ in cands[:want]]
+
+
+# ---- duplicates and the optional reranker ---------------------------------------------------------------------------------------
+
+SAME_WORDS_MAX = 5
+SAME_WORDS_CHARS = 400
+RERANK_TIMEOUT = 15              # seconds; a module setting so a test can shorten it
+RERANK_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _same_words_key(passage: str) -> str:
+    """Two passages are the same words when this is equal: lower case, a-z only, the first 400 characters of that."""
+    return re.sub(r"[^a-z]", "", (passage or "").lower())[:SAME_WORDS_CHARS]
+
+
+def _rerank_settings(rc) -> dict:
+    """The case's rerank block, checked. Raises ValueError saying what is wrong."""
+    if not isinstance(rc, dict):
+        raise ValueError("its setting isn't a block")
+    base, model = rc.get("base_url"), rc.get("model")
+    top, chars = rc.get("top", 30), rc.get("chars", 2000)
+    if not isinstance(base, str) or urllib.parse.urlsplit(base.strip()).scheme not in ("http", "https") or not urllib.parse.urlsplit(base.strip()).netloc:
+        raise ValueError("its address isn't an http or https address")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("it has no model name")
+    if isinstance(top, bool) or not isinstance(top, int) or not 1 <= top <= 100:
+        raise ValueError("'top' isn't a whole number from 1 to 100")
+    if isinstance(chars, bool) or not isinstance(chars, int) or not 200 <= chars <= 8000:
+        raise ValueError("'chars' isn't a whole number from 200 to 8000")
+    return {"base_url": base.strip().rstrip("/"), "model": model.strip(), "top": top, "chars": chars}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                                                  # a redirect is refused, never followed
+
+
+def _rerank_scores(base_url: str, model: str, query: str, docs: list, timeout=None) -> list:
+    """One score per document, in the documents' own order. Raises on any failure or any answer of the wrong shape."""
+    body = json.dumps({"model": model, "query": query, "documents": docs}).encode("utf-8")
+    req = urllib.request.Request(base_url + "/rerank", data=body, headers={"Content-Type": "application/json"}, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    with opener.open(req, timeout=RERANK_TIMEOUT if timeout is None else timeout) as resp:
+        raw = resp.read(RERANK_MAX_BYTES + 1)
+    if len(raw) > RERANK_MAX_BYTES:
+        raise ValueError("the answer was too large")
+    data = json.loads(raw.decode("utf-8"))
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list) or len(results) != len(docs):
+        raise ValueError("the answer had the wrong shape")
+    scores = [None] * len(docs)
+    for item in results:
+        if not isinstance(item, dict):
+            raise ValueError("the answer had the wrong shape")
+        i, sc = item.get("index"), item.get("relevance_score")
+        if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(docs) or scores[i] is not None:
+            raise ValueError("the answer had a bad index")
+        if isinstance(sc, bool) or not isinstance(sc, (int, float)) or sc != sc or sc in (float("inf"), float("-inf")):
+            raise ValueError("the answer had a bad score")
+        scores[i] = float(sc)
+    return scores
+
+
+def _rerank_candidates(rcfg, query: str, cands: list, state: dict) -> list:
+    """Re-order the first `top` candidates by the reranker's score; the rest stay after them in fused order. Never raises:
+    on any failure the fused order stands and state says so."""
+    try:
+        rs = _rerank_settings(rcfg)
+        head, tail = cands[:rs["top"]], cands[rs["top"]:]
+        scores = _rerank_scores(rs["base_url"], rs["model"], query, [p[:rs["chars"]] for _, p in head])
+        order = sorted(range(len(head)), key=lambda i: (-scores[i], i))      # highest first; ties keep fused order
+        state["rerank"] = "used"
+        return [head[i] for i in order] + tail
+    except Exception:
+        state["rerank"] = "failed"
+        sentence = "The reranker didn't answer, so these results are in the ordinary order."
+        state["note"] = (state["note"] + " " + sentence) if state.get("note") else sentence
+        return cands
