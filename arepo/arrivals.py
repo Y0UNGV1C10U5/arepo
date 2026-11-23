@@ -987,10 +987,10 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         rows, remembered, state = [], _failed_before(memory), {"unexpected": 0, "tried": 0, "clock": time.time()}
         remember = dict(remembered)
 
-        def row(rel, outcome, ids="", reason=""):
+        def row(rel, outcome, ids="", reason="", group=""):
             if graded.get(rel) and outcome != "held back":          # a file the hold list grades short of strong is tried; its grade is said
                 reason = (reason + "; " if reason else "") + f"match grade: {graded[rel]}"
-            rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason})
+            rows.append({"file": rel, "outcome": outcome, "document ids": ids, "reason": reason, "group": group})
 
         def fail(rel, why):
             try:
@@ -1007,8 +1007,9 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
         def dry(rel, ext):
             """A dry run's answer for one file: it is read, and what a real run would do is worked out; nothing is written."""
             if ext in OFFICE_EXT or ext in SOUND_EXT or ext not in AS_IS + TEXT_EXT + DATA_EXT + WEB_EXT + MAIL_EXT + SOUND_EXT:
-                counts["office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"] += 1
-                return row(rel, "would refuse", reason=("an office file: save it as a PDF first" if ext in OFFICE_EXT else
+                group = "office_file" if ext in OFFICE_EXT else "recording" if ext in SOUND_EXT else "unreadable_kind"
+                counts[group] += 1
+                return row(rel, "would refuse", group=group, reason=("an office file: save it as a PDF first" if ext in OFFICE_EXT else
                            "a recording: it goes in as its transcript" if ext in SOUND_EXT else "a kind of file intake can't read"))
             counts["would_try"] += 1
             try:
@@ -1098,7 +1099,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                 counts[_group(str(e))] += 1
                 if _group(str(e)) == "no_maker":
                     fail(rel, str(e))
-                return row(rel, "refused", reason=str(e))
+                return row(rel, "refused", reason=str(e), group=_group(str(e)))
             except Exception as e:                  # not something Arepo expected: undo any half-written arrival and carry on
                 if con.in_transaction:
                     con.rollback()
@@ -1130,7 +1131,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                            else "; ".join(n["why"] for n in res["not_taken"]))
             why = "; ".join(n["why"] for n in res["not_taken"]) or "nothing could go in the tray"
             counts[_group(why)] += 1
-            row(rel, "refused", reason=f"nothing could go in: {why}")
+            row(rel, "refused", reason=f"nothing could go in: {why}", group=_group(why))
 
         try:
             for n, rel in enumerate(files, 1):
@@ -1159,7 +1160,7 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
             confined(con, os.path.join(out, "x"))
             os.makedirs(out, exist_ok=True)
             buf = io.StringIO()
-            w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n")
+            w = csv.DictWriter(buf, fieldnames=COLUMNS, lineterminator="\n", extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
             path = os.path.relpath(_new_file(os.path.join(out, f"arrive-inbox {stamp.strftime('%Y-%m-%d %H%M')}.csv"),
@@ -1198,4 +1199,4 @@ def arrive_inbox(con, *, who: str, source: str = None, limit: int = None, dry_ru
                   f"{counts['documents_after']}, but {counts['documents']} were put in the tray. Check the record before going on."))
     return {"counts": counts, "report": path, "stopped_early": counts["stopped_early"], "dry_run": dry_run, "message": msg,
             "adds_up": counts.get("adds_up", True), "note": note,
-            **({"rows": [{"file": r["file"], "outcome": r["outcome"], "reason": r["reason"]} for r in rows]} if dry_run else {})}
+            "rows": [{"file": r["file"], "outcome": r["outcome"], "reason": r["reason"], "document_ids": r["document ids"], "group": r["group"]} for r in rows]}

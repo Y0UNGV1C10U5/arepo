@@ -607,8 +607,11 @@ def cmd_intake_by_machine(a):
     from .machine_intake import LOW_MATCH, WHO, machine_intake
     arrivals.PICTURES = arrivals.PICTURES or a.pictures
     res = machine_intake(connect(a.db), who=a.who or WHO, limit=a.limit, dry_run=a.dry_run, retry=a.retry,
-                         progress=None if a.dry_run else (lambda line: print(line, flush=True)))
+                         progress=None if a.dry_run or a.json else (lambda line: print(line, flush=True)))
     c = res["counts"]
+    if a.json:                      # for a program (a scheduled job): the whole result, nothing else on the page; same exit code as the words
+        _say_json(res)
+        return 1 if res["stopped_early"] and not a.dry_run else 0
     print(res["message"])
     if a.dry_run:
         for line in (f"Documents it would take in: {c['documents_looked_at']}.", f"Emails' own pages: {c['would_be_emails_own_pages']}.",
@@ -639,8 +642,11 @@ def cmd_arrive_inbox(a):
     from .arrivals import LOCK_RETRIES, LOCKED_SAID, SMALL_PICTURE, _kept_said, arrive_inbox
     arrivals.PICTURES = arrivals.PICTURES or a.pictures
     res = arrive_inbox(connect(a.db), who=a.who, source=a.source, limit=a.limit, dry_run=a.dry_run, retry=a.retry, folders=a.folders,
-                       hold=a.hold, progress=None if a.dry_run else (lambda line: print(line, flush=True)))
+                       hold=a.hold, progress=None if a.dry_run or a.json else (lambda line: print(line, flush=True)))
     c = res["counts"]
+    if a.json:                      # for a program (a scheduled job): the whole result, nothing else on the page; same exit code as the words
+        _say_json(res)
+        return 1 if not a.dry_run and (res["stopped_early"] or not res["adds_up"]) else 0
     if a.dry_run:
         k, att = c["kept_beside"], c["attachments"]
         print(f"Dry run: every file was read and nothing was changed. Would try {c['would_try']} of the {c['looked_at']} files in the Inbox "
@@ -1641,6 +1647,7 @@ def main(argv=None):
                    "Every file it grades 'strong' is not tried and is left in the Inbox; the others are tried and their grade is said in the report.")
     s.add_argument("--pictures", action="store_true", help="also make a document of each picture inside an email. Without it a picture "
                    "inside an email stays on file beside the email and is not made a document")
+    s.add_argument("--json", action="store_true", help="print the whole result as one JSON object (counts, a row for each file, the report's name) and nothing else; for a program to read")
     s.set_defaults(fn=cmd_arrive_inbox)
 
     s = sub.add_parser("email-headers", help="What one email's own file says about its delivery (servers, sender checks, who it answers), as the "
@@ -1684,6 +1691,7 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="Say what a real run would do, with counts; change nothing and write no report.")
     s.add_argument("--pictures", action="store_true", help="also take in a picture that came attached to an email. Without it such a picture "
                    "is left waiting in the tray and not taken in")
+    s.add_argument("--json", action="store_true", help="print the whole result as one JSON object (counts, a row for each document, the report's name) and nothing else; for a program to read")
     s.set_defaults(fn=cmd_intake_by_machine)
 
     s = sub.add_parser("match-inbox-mail", help="Say which emails waiting in the Inbox the record may already hold in another form (a printout, "

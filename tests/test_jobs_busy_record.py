@@ -19,7 +19,7 @@ def _job(name):
     return m
 
 
-@pytest.mark.parametrize("name, says", [("clock_alarms", "CLOCK ALARMS"), ("inbox_watch", "INBOX WATCH")])
+@pytest.mark.parametrize("name, says", [("clock_alarms", "CLOCK ALARMS"), ("inbox_watch", "INBOX WATCH"), ("inbox_intake", "INBOX INTAKE")])
 def test_a_busy_record_ends_the_job_with_one_plain_line(tmp_path, monkeypatch, name, says):
     p = str(tmp_path / "case.db")
     c = connect(p, create=True)
