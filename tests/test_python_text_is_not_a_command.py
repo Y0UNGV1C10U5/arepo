@@ -240,3 +240,39 @@ def test_a_plain_arepo_tick_in_such_a_script_still_raises_its_card(world):
     assert action(a) == "approve" and "case record" in a["message"]
     a = world["ask"]("execute_code", {"code": _code(world, 'os.system("arepo accept P12")')})
     assert action(a) == "approve"
+
+
+# ------------------------------------------------------------------ F: routes to a shell that pass through no call's arguments
+# The builder's review, 23 November 2026: the first cut read these more loosely than the old guard. Each is read as it always was.
+
+ROUTES = {
+    "the environment, by index": 'os.environ["C"] = "rm {Q}"\nsubprocess.run("$C", shell=True)\n',
+    "the environment, by update": 'os.environ.update(C="rm {Q}")\nsubprocess.run("$C", shell=True)\n',
+    "the environment, by putenv": 'os.putenv("C", "rm {Q}")\nsubprocess.run("$C", shell=True)\n',
+    "a shell script it writes, then runs": 'open(CASE + "/zz_new.sh", "w").write("rm {Q}")\nsubprocess.run(["sh", CASE + "/zz_new.sh"])\n',
+    "a script with a shebang, run by name": 'open(CASE + "/zz_new", "w").write("#!/bin/sh\\n")\nopen(CASE + "/zz_cmd", "w").write("rm {Q}")\nsubprocess.run([CASE + "/zz_new"])\n',
+    "bash started on a file": 'open(CASE + "/zz_new.txt", "w").write("rm {Q}")\nsubprocess.run(["bash", CASE + "/zz_new.txt"])\n',
+    "a shell fed on its input": 'p = subprocess.Popen(["true"], stdin=subprocess.PIPE)\np.communicate("rm {Q}")\n',
+    "a module loaded from a file": ('import importlib.util\nsubprocess.run(["true"])\n'
+                                    'spec = importlib.util.spec_from_file_location("g", CASE + "/g.py")\n'
+                                    'g = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(g)\ng.go("rm {Q}")\n'),
+}
+
+
+@pytest.mark.parametrize("name", list(ROUTES))
+def test_a_command_that_reaches_a_shell_by_another_route_is_still_refused(world, name):
+    assert _refused(world, _code(world, ROUTES[name])), name
+
+
+def test_the_word_bash_in_a_docstring_does_not_bring_the_old_reading_back(world):
+    (world["case"] / ".*?").write_text("x")
+    code = _neutral(world).replace("import importlib.util", '"""Run with bash or sh; writes build.sh never."""\nimport importlib.util', 1)
+    assert action(world["ask"]("execute_code", {"code": code})) != "block"
+
+
+def test_text_handed_to_a_loaded_module_is_read_but_its_xml_neighbours_are_not(world):
+    (world["case"] / ".*?").write_text("x")
+    code = _neutral(world) + ('spec = importlib.util.spec_from_file_location("gen", BASE + "gen.py")\n'
+                              'gen = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(gen)\n'
+                              'gen.build("One Date Order", BASE + "paper_r2.fodt")\n')
+    assert action(world["ask"]("execute_code", {"code": code})) != "block"

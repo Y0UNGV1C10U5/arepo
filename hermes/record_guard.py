@@ -2141,6 +2141,12 @@ _RUNNER_MODULES = frozenset({"sh", "plumbum", "pexpect", "envoy", "delegator", "
 _PLAIN_THIRD_PARTY = frozenset({"pdfplumber", "docx", "openpyxl", "reportlab", "PIL", "numpy", "pandas", "fitz", "pypdf",
                                 "PyPDF2", "lxml", "bs4", "yaml", "requests", "matplotlib", "jinja2", "pytest"})
 
+# A command's words can also reach a shell without passing through a call's arguments. The guard can't follow these, so
+# when it sees one it reads every string, as it always did (the builder's review of this change, 23 November 2026).
+_SHELL_WORD = re.compile(r"(?:^|[\s;&|(/])(?:ba|z|k)?sh(?:\s|$)")          # a shell started on a file or on its input
+_SCRIPT_NAME = re.compile(r"\.(?:sh|bash|zsh|ksh|command)['\"]?\s*$")       # a shell script by name
+_MODULE_LOADERS = frozenset({"module_from_spec", "load_module", "SourceFileLoader", "run_path", "run_module"})
+
 
 def _chain_base(node):
     while isinstance(node, (ast.Attribute, ast.Subscript, ast.Starred)):
@@ -2174,6 +2180,7 @@ class _Flow:
         self.yielders: set[str] = set()            # functions that hand back a command runner
         self.binders: dict[str, list] = {}         # name -> every expression that flows into it
         self.defs: dict[str, list] = {}            # name -> def / lambda / class bound to it
+        self.bare = {id(e.value) for e in ast.walk(tree) if isinstance(e, ast.Expr) and isinstance(e.value, ast.Constant)}
         self._scan_imports_and_danger()
         if self.fallback:
             return
@@ -2182,9 +2189,23 @@ class _Flow:
         self.roots = self._find_roots()
 
     # -- setup
+    def _hides_a_command(self, n) -> bool:
+        """A route the guard can't follow: the environment, a shell script the code writes, a shell started on a file."""
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in self.bare:
+            v = n.value
+            return v.lstrip().startswith("#!") or bool(_SHELL_WORD.search(v) or _SCRIPT_NAME.search(v))
+        env = lambda b: isinstance(b, ast.Attribute) and b.attr == "environ" or isinstance(b, ast.Name) and b.id == "environ"
+        if isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            return env(n.value)
+        if isinstance(n, ast.Attribute):
+            return n.attr in ("putenv", "unsetenv") or n.attr in ("update", "setdefault", "pop", "clear") and env(n.value)
+        return isinstance(n, ast.Name) and n.id in ("putenv", "unsetenv")
+
     def _scan_imports_and_danger(self):
         stdlib = getattr(sys, "stdlib_module_names", frozenset())
         for n in ast.walk(self.tree):
+            if self._hides_a_command(n):
+                self.fallback = True
             if isinstance(n, ast.Name) and n.id in _DYNAMIC or isinstance(n, ast.Attribute) and n.attr in _DYNAMIC \
                     and not (n.attr == "compile" and isinstance(n.value, ast.Name) and n.value.id != "builtins"):    # re.compile is plain
                 self.fallback = True
@@ -2427,6 +2448,13 @@ class _Flow:
         if not roots:
             self.fallback = True                  # the text mentions subprocess but no call that runs a command was found
             return []
+        loaded = {k for k, vals in self.binders.items() for v in vals
+                  if not isinstance(v, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and any(
+                      isinstance(c, ast.Call) and (getattr(c.func, "attr", None) or getattr(c.func, "id", None)) in _MODULE_LOADERS
+                      for c in ast.walk(v))}
+        for c in ast.walk(self.tree):             # text handed to code loaded from a file could be run there
+            if isinstance(c, ast.Call) and isinstance(_chain_base(c.func), ast.Name) and _chain_base(c.func).id in loaded:
+                work.extend(c.args + [k.value for k in c.keywords])
         out, ids = [], set()
         while work:
             n = work.pop()
