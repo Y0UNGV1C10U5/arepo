@@ -56,6 +56,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 from pathlib import Path
@@ -837,11 +838,67 @@ def _write_refusal(s: "Settings", raw: str, cwd: str | None = None, into_name: s
     return None
 
 
+# ---- Notes filed into Notes/Archive (Andy, 23 November 2026: "change hillside permissions so that it can clean up it's notes").
+# The one move the guard lets through: a plain `mv` of a note out of a case folder's Notes/Inbox, or out of its Notes/Outbox once it
+# is old enough, into that case folder's Notes/Archive. Every other move stays refused (_KEEP). The rule is deliberately narrow: when
+# the guard can't read every word exactly, or any one condition fails, the answer is the one it gave before.
+NOTES_FOLDER, NOTES_FROM, NOTES_ARCHIVE = "Notes", ("Inbox", "Outbox"), "Archive"
+OUTBOX_MIN_AGE_SECONDS = 300      # a note in Notes/Outbox is delivered within about two minutes: filed only once it is five minutes old
+_NOTE_FILED = "a note filed into Notes/Archive"
+_NOTE_YOUNG = ("That note may not have been sent yet. A note in Notes/Outbox can be filed into Notes/Archive once it is five "
+               "minutes old.")
+_NOTE_HOW = "A read note is filed with: mv -n <the note in Notes/Inbox> <the case folder's Notes/Archive/>"
+_NOT_LITERAL = re.compile(r"[$`*?\[\]{}~\\!<>|;&()'\"\x00-\x1f]")       # a word the shell would change, or a quote that survived
+
+
+def _is_case_folder(s: "Settings", folder: str) -> bool:
+    """A case folder: a case root itself, or a folder directly inside one (the settings name either)."""
+    return folder in s.case_roots or os.path.dirname(folder) in s.case_roots
+
+
+def _in_notes(s: "Settings", path: str | None) -> bool:
+    """Is this path somewhere under <case folder>/Notes?"""
+    here = path or ""
+    while here and here != os.path.dirname(here):
+        if os.path.basename(here) == NOTES_FOLDER and _is_case_folder(s, os.path.dirname(here)):
+            return True
+        here = os.path.dirname(here)
+    return False
+
+
+def _plain_mv(args: list[str]) -> tuple[list[str], str | None] | None:
+    """(the sources, the folder -t names or None, the last word being the destination) of a `mv` given only the flags this rule
+    allows (-n, --no-clobber, -v, --verbose, --, -t DIR, --target-directory DIR / =DIR), each at most once for -t. None for
+    anything else."""
+    ops: list[str] = []
+    into: str | None = None
+    i, end = 0, False
+    while i < len(args):
+        a = args[i]
+        if end or not a.startswith("-") or a == "-":
+            ops.append(a)
+        elif a == "--":
+            end = True
+        elif re.fullmatch(r"-[nv]+|--no-clobber|--verbose", a):
+            pass
+        elif a in ("-t", "--target-directory") and i + 1 < len(args) and into is None:
+            into, i = args[i + 1], i + 1
+        elif a.startswith("--target-directory=") and into is None:
+            into = a.partition("=")[2]
+        else:
+            return None
+        i += 1
+    if into is None:
+        return (ops[:-1], ops[-1]) if len(ops) > 1 else None
+    return (ops, into) if ops else None
+
+
 class Shell:
     """Reads shell text the way the guard needs: who's being run, on what, from which folder."""
 
-    def __init__(self, s: Settings, cwd: str | None, scripts: set | None = None):
+    def __init__(self, s: Settings, cwd: str | None, scripts: set | None = None, files_notes: bool = False):
         self.s, self.cwd = s, cwd
+        self.files_notes = files_notes                               # only a command typed in the terminal may file a note (_filed_note)
         self.blocks: list[str] = []
         self.asks: list[str] = []
         self.scripts = scripts if scripts is not None else set()   # scripts this chat's file tool wrote, judged then
@@ -851,6 +908,7 @@ class Shell:
         self.prose: set[tuple] = set()                               # lines of a note being written (cat/tee heredoc bodies): words, not commands
         self.hits: list[str] = []                                    # refusals about instructions files and the Lanes folder (always said first)
         self.unfollowed = False                                      # it met shell it can't read through (a variable as the program, a pipe into a shell ...)
+        self.filed: set[str] = set()                                 # where notes filed earlier in this command land (a second one may not land there too)
 
     def _refuse(self, word: str, **how) -> None:
         """Refuse a write to this word's path if it is an instructions file in a case folder or is in the Lanes folder."""
@@ -964,6 +1022,7 @@ class Shell:
                 self._overwrite(_plain(words[i + 1]), "a redirect")
         words = [_plain(w) for i, w in enumerate(words) if not (w in REDIRECTS or (i and words[i - 1] in REDIRECTS))]
         prose = tuple(words) in self.prose          # a line of a note's own words: judged as before, but not read for wrappers
+        bare = len(words)
         words, wrap = _strip_wrappers(words)
         if not words:
             return
@@ -1037,14 +1096,27 @@ class Shell:
         if prog in DESTROY or (prog == "gio" and args[:1] in (["trash"], ["remove"])):
             self._destroy(args, prog)
         elif prog == "mv":
-            files, t, _, _ = _copy_parts("mv", args)
-            if t:                                                # mv -t FOLDER files...: every file named is moved
-                self._destroy(files, "mv")
-                self._lands(t, files, "mv")
+            # A plain mv of a note into Notes/Archive is let through (see _filed_note); nothing wrapped, aliased or read as prose.
+            filed = (self._filed_note(args) if self.files_notes and depth == 0 and "<<" not in self.whole and words[0] == "mv" and len(words) == bare and not wrap["xargs"] and not prose
+                     and "mv" not in self.aliases else "no")
+            if filed == "ok":
+                self.asks.append(_NOTE_FILED)
+            elif filed == "young":
+                self.blocks.append(_NOTE_YOUNG)
             else:
-                self._destroy(files[:-1] if len(files) > 1 else files, "mv")
-                if len(files) > 1:
-                    self._lands(files[-1], files[:-1], "mv")
+                kept = self.blocks.count(_KEEP)
+                files, t, _, _ = _copy_parts("mv", args)
+                if t:                                                # mv -t FOLDER files...: every file named is moved
+                    self._destroy(files, "mv")
+                    self._lands(t, files, "mv")
+                else:
+                    self._destroy(files[:-1] if len(files) > 1 else files, "mv")
+                    if len(files) > 1:
+                        self._lands(files[-1], files[:-1], "mv")
+                # A move refused from under Notes says how a note is filed: one more sentence after the refusal, never instead.
+                if self.files_notes and self.blocks.count(_KEEP) > kept and any(_in_notes(self.s, self.path(f)) for f in (files if t else files[:-1] or files)):
+                    for _ in range(self.blocks.count(_KEEP) - kept):
+                        self.blocks[len(self.blocks) - 1 - self.blocks[::-1].index(_KEEP)] = _KEEP + " " + _NOTE_HOW
         elif prog in ("cp", "install", "ln", "rsync"):
             self._shortcut(prog, args)
             if prog == "install" and any(re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", a) or a == "--directory" for a in args):
@@ -1290,6 +1362,77 @@ class Shell:
         elif len(words) > 1 and words[1] in ("take-out", "bring-back", "scrub-backups"):
             self.unfollowed = True
 
+    def _clean(self, word: str) -> str | None:
+        """The absolute, normalised path a literal word names from the working folder, or None: not literal, working folder unknown,
+        or a link anywhere along it (so what the word names and where the system would go can't differ)."""
+        if not word or _NOT_LITERAL.search(word) or "\n" in word:
+            return None
+        if word.startswith("/"):
+            full = word
+        elif self.cwd is None:
+            return None
+        else:
+            full = os.path.join(self.cwd, word)
+        flat = os.path.normpath(full)
+        return flat if os.path.realpath(full) == flat else None
+
+    def _filed_note(self, args: list[str]) -> str:
+        """Is this `mv` the one move that is let through: "ok", or "young" (an Outbox note under five minutes old, otherwise
+        eligible), or "no" (today's answer stands)?"""
+        parts = _plain_mv(args)
+        if parts is None:
+            return "no"
+        sources, dest = parts
+        archive_word = dest
+        dest_abs = self._clean(dest)
+        if dest_abs is None or dest.startswith("-"):
+            return "no"
+        folder_form = dest.endswith("/") or dest_abs == os.path.join(os.path.dirname(os.path.dirname(dest_abs)), NOTES_FOLDER, NOTES_ARCHIVE)
+        if folder_form:
+            archive = dest_abs
+        elif len(sources) == 1 and not any(a in ("-t", "--target-directory") or a.startswith("--target-directory=") for a in args):
+            archive = os.path.dirname(dest_abs)
+        else:
+            return "no"
+        case = os.path.dirname(os.path.dirname(archive))
+        if (os.path.basename(archive) != NOTES_ARCHIVE or os.path.basename(os.path.dirname(archive)) != NOTES_FOLDER
+                or not _is_case_folder(self.s, case)):
+            return "no"
+        for d in (os.path.join(case, NOTES_FOLDER, k) for k in (*NOTES_FROM, NOTES_ARCHIVE)):
+            if os.path.islink(d) or not os.path.isdir(d) or os.path.realpath(d) != d:
+                return "no"
+        lands: list[str] = []
+        young = False
+        for word in sources:
+            src = self._clean(word)
+            if src is None or word.startswith("-") or os.path.dirname(src) not in (os.path.join(case, NOTES_FOLDER, k) for k in NOTES_FROM):
+                return "no"
+            try:
+                st = os.lstat(src)
+            except OSError:
+                return "no"
+            if not stat.S_ISREG(st.st_mode):                  # a folder, a link, anything but a plain file
+                return "no"
+            name = os.path.basename(src)
+            if folder_form:
+                land = os.path.join(archive, name)
+            else:
+                land = dest_abs
+                stem, ext = os.path.splitext(name)
+                if os.path.basename(land) not in (name, stem + "_note" + ext):
+                    return "no"
+            if land in lands or land in self.wrote or land in self.filed or os.path.lexists(land):
+                return "no"
+            lands.append(land)
+            if os.path.basename(os.path.dirname(src)) == "Outbox" and time.time() - st.st_mtime < OUTBOX_MIN_AGE_SECONDS:
+                young = True
+        if not lands:
+            return "no"
+        if young:
+            return "young"
+        self.filed.update(lands)
+        return "ok"
+
     def _destroy(self, operands: list[str], verb: str) -> None:
         if not operands:   # fed by xargs or a pipe: judge by where it runs and what the line names
             if self.s.in_case(self.cwd or "") or self.s.names_case(getattr(self, "flat", "")):
@@ -1487,7 +1630,7 @@ def _case_folder_work(reason: str) -> bool:
     commands the guard can't read, nothing naming the case record)? Andy's rule, 23 November 2026: that is ordinary work, so
     it goes through with no card, and a line in the log says what went through (answer "let"). A card about the case record,
     Arepo, a database, PaneRelay, skills, or an unpack that may overwrite is never in this family."""
-    return reason.endswith(_NEW_FILES) or reason in (_PY_COMMANDS, _SCRIPT_UNREAD_PLAIN, _SKILL_SAVE)
+    return reason.endswith(_NEW_FILES) or reason in (_PY_COMMANDS, _SCRIPT_UNREAD_PLAIN, _SKILL_SAVE, _NOTE_FILED)
 
 
 _SCHEDULE = "This creates or changes one of Hermes's scheduled jobs. " + _IF_ASKED
@@ -3122,7 +3265,7 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         # folder says nothing about the chat's terminal, so it isn't used: unknown is safer.
         start = _real(workdir) if workdir else remembered
         scripts = _session_scripts(state or {}, session)
-        sh = Shell(s, start, scripts)
+        sh = Shell(s, start, scripts, files_notes=True)
         sh.run(text)
         blocks += sh.blocks
         asks += sh.asks
