@@ -517,7 +517,8 @@ def test_a_dry_run_reads_the_emails_and_changes_nothing(lanes_db, stand_in, tmp_
     assert c["kept_beside"] == {"forwarded_email": 1, "office_file": 1, "picture": 0, "other_kind": 0, "no_pdf": 0, "not_added": 0}
     assert 20 < c["longest_name_bytes"] <= 140
     rows = {r["file"]: r for r in res["rows"]}
-    assert set(res["rows"][0]) == {"file", "outcome", "reason"} and len(rows) == c["looked_at"]
+    # each row also carries the document numbers and the refusal group since the hourly intake job reads them (23 November 2026)
+    assert set(res["rows"][0]) == {"file", "outcome", "reason", "document_ids", "group"} and len(rows) == c["looked_at"]
     assert rows["Inbox/a2.eml"]["outcome"] == "would be a copy" and "Message-ID" in rows["Inbox/a2.eml"]["reason"]
     assert rows["Inbox/b2.eml"]["outcome"] == "would take, flagged" and "Inbox/b1.eml" in rows["Inbox/b2.eml"]["reason"]
     assert rows["Inbox/known again.eml"]["outcome"] == "would be a copy" and "fingerprint" in rows["Inbox/known again.eml"]["reason"] and "Inbox/known.eml" in rows["Inbox/known again.eml"]["reason"]

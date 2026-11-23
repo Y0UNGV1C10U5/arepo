@@ -454,6 +454,12 @@ def test_the_python_forms_keep_todays_answer(nw, before):
                                ("terminal", {"command": f"python3 -c {json_q(code)}"})):
                 a = nw.ask(None, where, tool=tool, args=args)
                 b = nw.ask(None, where, tool=tool, args=args, guard=before)
+                if '["mv"' in code and act(b) != "block":
+                    # The guard before this change let a move written as a list of words through (the hole closed the same
+                    # day: a list is now judged like the terminal command). Filing a note is a terminal mv only, so the
+                    # Python list form is refused, never let through as a filed note.
+                    assert act(a) == "block" and "a note filed" not in json.dumps(a), (code, a, b)
+                    continue
                 assert act(a) == act(b) and (a or {}).get("message") == (b or {}).get("message"), (code, a, b)
         assert act(nw.ask(None, where, tool="execute_code", args={"code": codes[0]})) == "block"
 
