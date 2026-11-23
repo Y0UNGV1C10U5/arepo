@@ -2505,6 +2505,529 @@ def _command_literals(tree, lits: list[str]) -> list[str]:
     return [c.value for c in consts if id(c) in reach]
 
 
+# ---------------------------------------------------------------- a command given as a list of words, or built from pieces
+# (Andy, 23 November 2026.) subprocess.run(["rm", path]) and os.system("rm " + shlex.quote(path)) run the same command a terminal
+# `rm path` does, and are judged the same way: each call that runs a command is read for its words, folded from constants
+# (+, f-strings, %, .format(), join, os.path.join, Path / ..., a name bound once, a list built with append/extend/+=, the
+# arguments of a self-defined wrapper), and the result is handed to the SAME Shell reading a terminal command gets. A word that
+# can't be worked out stands in as an unknown variable, $GUARD_UNKNOWN, which Shell treats like the $X of `rm "$X"`. If the
+# PROGRAM word can't be worked out nothing is added. Only outright refusals are taken (never a card). Any surprise: nothing added.
+_UNK = "$GUARD_UNKNOWN"
+
+
+class _Unknown:
+    def __repr__(self):
+        return "?"
+
+
+_X = _Unknown()                      # a value the guard can't work out
+_PATH_MODULES = frozenset({"os.path", "posixpath", "path", "ntpath"})
+_FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_LIST_MUTATORS = {"append": "append", "extend": "extend"}
+_OTHER_MUTATORS = frozenset({"insert", "remove", "pop", "clear", "sort", "reverse", "update", "setdefault", "add", "discard"})
+
+
+def _txt(v) -> str:
+    return v if isinstance(v, str) else _UNK
+
+
+def _dotted(n) -> str:
+    parts = []
+    while isinstance(n, ast.Attribute):
+        parts.append(n.attr)
+        n = n.value
+    if isinstance(n, ast.Name):
+        parts.append(n.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _shell_word(w: str) -> str:
+    """One word as shell text. The stand-in for an unknown piece goes in double quotes, like \"$X\"; the rest is quoted as it is."""
+    if _UNK not in w:
+        return shlex.quote(w)
+    pieces = w.split(_UNK)
+    return ('"' + _UNK + '"').join(shlex.quote(p) if p else "" for p in pieces)
+
+
+class _Fold:
+    """Works out the text of an expression where the code makes that possible: a str, a list of those, or _X."""
+
+    def __init__(self, tree: ast.AST, flow: "_Flow"):
+        self.tree, self.flow = tree, flow
+        self.parent: dict[int, ast.AST] = {}
+        for p in ast.walk(tree):
+            for c in ast.iter_child_nodes(p):
+                self.parent[id(c)] = p
+        self.bind: dict[tuple[int, str], list[tuple[str, ast.AST]]] = {}     # (scope, name) -> [(kind, node)]
+        self.mut: dict[str, list[tuple[int, str, ast.AST]]] = {}             # name -> [(scope, how, node)]
+        self.sites: dict[str, list[ast.Call]] = {}                           # function name -> calls to it
+        self.frame: dict[int, dict] = {}                                     # id(function) -> {param: value}
+        self.busy: set[int] = set()
+        self._index()
+
+    # -- scopes and bindings
+    def enclosing_fn(self, node):
+        n = self.parent.get(id(node))
+        while n is not None and not isinstance(n, _FUNCS):
+            n = self.parent.get(id(n))
+        return n
+
+    def _scope(self, node) -> int:
+        n = self.parent.get(id(node))
+        while n is not None and not isinstance(n, _FUNCS + (ast.ClassDef,)):
+            n = self.parent.get(id(n))
+        return id(n) if n is not None else 0
+
+    def _add(self, node, name: str, kind: str, value=None, scope: int | None = None):
+        self.bind.setdefault((self._scope(node) if scope is None else scope, name), []).append((kind, value if value is not None else node))
+
+    def _index(self):
+        names = lambda t: [n.id for n in ast.walk(t) if isinstance(n, ast.Name)]
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Assign):
+                if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                    self._add(n, n.targets[0].id, "assign", n.value)
+                else:
+                    for t in n.targets:
+                        for nm in names(t):
+                            self._add(n, nm, "other")
+                        for s in ast.walk(t):               # names[0] = x
+                            if isinstance(s, ast.Subscript) and isinstance(s.value, ast.Name):
+                                self.mut.setdefault(s.value.id, []).append((self._scope(n), "other", n))
+            elif isinstance(n, ast.AnnAssign):
+                if isinstance(n.target, ast.Name) and n.value is not None:
+                    self._add(n, n.target.id, "assign", n.value)
+                elif n.value is not None:
+                    for nm in names(n.target):
+                        self._add(n, nm, "other")
+            elif isinstance(n, ast.AugAssign):
+                if isinstance(n.target, ast.Name):
+                    how = "aug" if isinstance(n.op, ast.Add) else "other"
+                    self.mut.setdefault(n.target.id, []).append((self._scope(n), how, n))
+                else:
+                    for nm in names(n.target):
+                        self.mut.setdefault(nm, []).append((self._scope(n), "other", n))
+            elif isinstance(n, ast.NamedExpr):
+                self._add(n, n.target.id, "other")
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                for nm in names(n.target):
+                    self._add(n, nm, "other")
+            elif isinstance(n, (ast.With, ast.AsyncWith)):
+                for it in n.items:
+                    if it.optional_vars is not None:
+                        for nm in names(it.optional_vars):
+                            self._add(n, nm, "other")
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    self._add(n, (a.asname or a.name).split(".")[0], "other")
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._add(n, n.name, "other")
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                self._add(n, n.name, "other")
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                for nm in n.names:
+                    self._add(n, nm, "other")
+                    self._add(n, nm, "other", scope=0)
+            elif isinstance(n, ast.Delete):
+                for t in n.targets:
+                    for nm in names(t):
+                        self._add(n, nm, "other")
+            elif isinstance(n, ast.arguments):
+                fn = self.parent.get(id(n))
+                for a in n.posonlyargs + n.args + n.kwonlyargs + [n.vararg, n.kwarg]:
+                    if a is not None:
+                        self._add(n, a.arg, "param", scope=id(fn))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+                how = _LIST_MUTATORS.get(n.func.attr) or ("other" if n.func.attr in _OTHER_MUTATORS else "none")
+                self.mut.setdefault(n.func.value.id, []).append((self._scope(n), how, n))
+            if isinstance(n, ast.Call):
+                nm = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
+                if nm:
+                    self.sites.setdefault(nm, []).append(n)
+
+    def _fn_name(self, fn) -> str | None:
+        if isinstance(fn, ast.Lambda):
+            p = self.parent.get(id(fn))
+            return p.targets[0].id if isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name) else None
+        return fn.name
+
+    def _chain(self, node) -> list[int]:
+        out, n = [], self.parent.get(id(node))
+        while n is not None:
+            if isinstance(n, _FUNCS):
+                out.append(id(n))
+            n = self.parent.get(id(n))
+        return out + [0]
+
+    # -- the values
+    def fold(self, n):
+        if id(n) in self.busy or len(self.busy) > 60:
+            return _X
+        self.busy.add(id(n))
+        try:
+            return self._fold(n)
+        except (RecursionError, ValueError, TypeError, IndexError, KeyError):
+            return _X
+        finally:
+            self.busy.discard(id(n))
+
+    def _name(self, n: ast.Name):
+        for scope in self._chain(n):
+            bs = self.bind.get((scope, n.id))
+            if not bs:
+                continue
+            if any(k == "param" for k, _ in bs):
+                return self.frame.get(scope, {}).get(n.id, _X) if len(bs) == 1 else _X
+            if len(bs) != 1 or bs[0][0] != "assign":
+                return _X
+            val = self.fold(bs[0][1])
+            for sc, how, node in sorted(self.mut.get(n.id, []), key=lambda m: (getattr(m[2], "lineno", 0), getattr(m[2], "col_offset", 0))):
+                if how == "none":
+                    continue
+                if sc != scope or how == "other":
+                    return _X
+                if how == "aug":
+                    r = self.fold(node.value)
+                    val = (val + r if isinstance(val, str) and isinstance(r, str) else
+                           val + r if isinstance(val, list) and isinstance(r, list) else
+                           val + [_X] if isinstance(val, list) else val + _UNK if isinstance(val, str) else _X)
+                elif isinstance(val, list):
+                    if not node.args or isinstance(node.args[0], ast.Starred):
+                        return _X
+                    r = self.fold(node.args[0])
+                    val = val + [r] if how == "append" else val + (r if isinstance(r, list) else [_X])
+                else:
+                    return _X
+            return val
+        return _X
+
+    def _list(self, elts):
+        out = []
+        for e in elts:
+            if isinstance(e, ast.Starred):
+                v = self.fold(e.value)
+                out += v if isinstance(v, list) else [_X]
+            else:
+                out.append(self.fold(e))
+        return out
+
+    def _fold(self, n):
+        if isinstance(n, ast.Constant):
+            return n.value if isinstance(n.value, str) else str(n.value) if isinstance(n.value, (int, float)) and not isinstance(n.value, bool) else _X
+        if isinstance(n, ast.Name):
+            return self._name(n)
+        if isinstance(n, ast.JoinedStr):
+            out = ""
+            for p in n.values:
+                if isinstance(p, ast.Constant):
+                    out += str(p.value)
+                elif isinstance(p, ast.FormattedValue):
+                    out += _txt(self.fold(p.value)) if p.format_spec is None else _UNK
+                else:
+                    out += _UNK
+            return out
+        if isinstance(n, (ast.List, ast.Tuple)):
+            return self._list(n.elts)
+        if isinstance(n, ast.BinOp):
+            return self._binop(n)
+        if isinstance(n, ast.Call):
+            return self._call(n)
+        if isinstance(n, ast.Attribute):
+            if n.attr in ("parent", "name"):
+                v = self.fold(n.value)
+                if isinstance(v, str) and _UNK not in v:
+                    return os.path.dirname(v) if n.attr == "parent" else os.path.basename(v)
+            return _X
+        return _X
+
+    def _binop(self, n: ast.BinOp):
+        if isinstance(n.op, ast.Mod):
+            f = self.fold(n.left)
+            return self._percent(f, n.right) if isinstance(f, str) else _X
+        l, r = self.fold(n.left), self.fold(n.right)
+        if isinstance(n.op, ast.Add):
+            if isinstance(l, str) and isinstance(r, str):
+                return l + r
+            if isinstance(l, list) and isinstance(r, list):
+                return l + r
+            if isinstance(l, list) and r is _X:
+                return l + [_X]
+            if l is _X and isinstance(r, list):
+                return [_X] + r
+            if isinstance(l, str) and r is _X:
+                return l + _UNK
+            if l is _X and isinstance(r, str):
+                return _UNK + r
+            return _X
+        if isinstance(n.op, ast.Div) and (isinstance(l, str) or isinstance(r, str)):
+            return os.path.join(_txt(l), _txt(r))
+        return _X
+
+    def _percent(self, fmt: str, rhs):
+        r = self.fold(rhs)
+        items = r if isinstance(rhs, (ast.Tuple, ast.List)) and isinstance(r, list) else [r]
+        i, out, pos = 0, "", 0
+        for m in re.finditer(r"%(?:\((?P<k>[^)]*)\))?[#0\- +]*\d*(?:\.\d+)?(?P<c>[sdifr%])", fmt):
+            out += fmt[pos:m.start()]
+            pos = m.end()
+            c = m.group("c")
+            if c == "%":
+                out += "%"
+                continue
+            if m.group("k") is not None:
+                return _X
+            v = items[i] if i < len(items) else _X
+            i += 1
+            out += repr(v) if c == "r" and isinstance(v, str) else _txt(v)
+        return out + fmt[pos:]
+
+    def _format(self, fmt: str, call: ast.Call):
+        import string
+        args = [self.fold(a) if not isinstance(a, ast.Starred) else _X for a in call.args]
+        kw = {k.arg: self.fold(k.value) for k in call.keywords if k.arg}
+        out, auto = "", 0
+        for lit, field, spec, _conv in string.Formatter().parse(fmt):
+            out += lit
+            if field is None:
+                continue
+            if spec or "." in field or "[" in field:
+                out += _UNK
+                continue
+            if field == "":
+                v = args[auto] if auto < len(args) else _X
+                auto += 1
+            elif field.isdigit():
+                v = args[int(field)] if int(field) < len(args) else _X
+            else:
+                v = kw.get(field, _X)
+            out += _txt(v)
+        return out
+
+    def _call(self, n: ast.Call):
+        f = n.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        recv = f.value if isinstance(f, ast.Attribute) else None
+        one = lambda: self.fold(n.args[0]) if n.args and not isinstance(n.args[0], ast.Starred) else _X
+        if name == "join" and recv is not None and _dotted(recv) in _PATH_MODULES:
+            if any(isinstance(a, ast.Starred) for a in n.args):
+                return _X
+            out = ""
+            for a in n.args:
+                p = _txt(self.fold(a))
+                out = p if p.startswith("/") or not out else os.path.join(out, p)
+            return out
+        if name == "join" and recv is not None and len(n.args) == 1:
+            sep, items = self.fold(recv), self.fold(n.args[0])
+            return sep.join(_txt(x) for x in items) if isinstance(sep, str) and isinstance(items, list) else _X
+        if name == "format" and recv is not None:
+            fmt = self.fold(recv)
+            return self._format(fmt, n) if isinstance(fmt, str) else _X
+        if name in ("str", "fspath", "as_posix", "expanduser", "resolve", "absolute", "realpath", "abspath") and (recv is None or _dotted(recv) in _PATH_MODULES | {"os"}):
+            v = one() if n.args else self.fold(recv) if recv is not None else _X
+            return v if isinstance(v, str) else _X
+        if name in ("as_posix", "resolve", "absolute", "expanduser") and recv is not None:
+            v = self.fold(recv)
+            return v if isinstance(v, str) else _X
+        if name == "normpath" and recv is not None:
+            v = one()
+            return os.path.normpath(v) if isinstance(v, str) and _UNK not in v else v
+        if name in ("basename", "dirname") and recv is not None and _dotted(recv) in _PATH_MODULES:
+            v = one()
+            return (os.path.basename if name == "basename" else os.path.dirname)(v) if isinstance(v, str) and _UNK not in v else _X
+        if name in ("Path", "PurePath", "PosixPath", "PurePosixPath") and n.args:
+            parts = [self.fold(a) for a in n.args]
+            return os.path.join(*[_txt(p) for p in parts])
+        if name == "joinpath" and recv is not None:
+            parts = [self.fold(recv)] + [self.fold(a) for a in n.args]
+            return os.path.join(*[_txt(p) for p in parts])
+        if name in ("with_suffix", "with_name") and recv is not None:
+            v, a = self.fold(recv), one()
+            if isinstance(v, str) and isinstance(a, str) and _UNK not in v + a:
+                return os.path.splitext(v)[0] + a if name == "with_suffix" else os.path.join(os.path.dirname(v), a)
+            return _X
+        if name == "quote" and (_dotted(recv) in ("shlex", "pipes") or recv is None and "quote" not in self.flow.defs):
+            v = one()
+            return v if not isinstance(v, str) or _UNK in v else shlex.quote(v)
+        if name in ("list", "tuple") and recv is None:
+            v = one()
+            return v if isinstance(v, list) else _X
+        if name in ("strip", "lstrip", "rstrip") and recv is not None:
+            v = self.fold(recv)
+            chars = self.fold(n.args[0]) if n.args else None
+            if isinstance(v, str) and (chars is None or isinstance(chars, str)) and _UNK not in v:
+                return getattr(v, name)(chars)
+            return _X
+        return _X
+
+    # -- the call sites of a self-defined function, so a wrapper's parameters can be filled in
+    def _bind_args(self, fn, cs: ast.Call) -> dict:
+        a = fn.args
+        pos = a.posonlyargs + a.args
+        if isinstance(self.parent.get(id(fn)), ast.ClassDef) and isinstance(cs.func, ast.Attribute):
+            pos = pos[1:]
+        if any(isinstance(x, ast.Starred) for x in cs.args) or any(k.arg is None for k in cs.keywords):
+            return {}
+        env: dict = {}
+        for i, x in enumerate(cs.args):
+            if i < len(pos):
+                env[pos[i].arg] = self.fold(x)
+        if a.vararg:
+            env[a.vararg.arg] = [self.fold(x) for x in cs.args[len(pos):]]
+        names = {p.arg for p in pos + a.kwonlyargs}
+        for k in cs.keywords:
+            if k.arg in names:
+                env[k.arg] = self.fold(k.value)
+        for p, d in zip(pos[len(pos) - len(a.defaults):], a.defaults):
+            env.setdefault(p.arg, self.fold(d))
+        for p, d in zip(a.kwonlyargs, a.kw_defaults):
+            if d is not None:
+                env.setdefault(p.arg, self.fold(d))
+        return env
+
+    def frames_for(self, fn, depth: int = 0) -> list[dict]:
+        """Every way the parameters of fn (and of the functions that call it) can be filled in, from the calls to it."""
+        if fn is None:
+            return [{}]
+        method = isinstance(self.parent.get(id(fn)), ast.ClassDef)
+        sites = [c for c in self.sites.get(self._fn_name(fn) or "", [])
+                 if (isinstance(c.func, ast.Attribute) and not (isinstance(c.func.value, ast.Name) and c.func.value.id in self.flow.modules))
+                 == method][:8] if depth < 4 else []
+        if not sites:
+            return [{id(fn): {}}]
+        out: list[dict] = []
+        for cs in sites:
+            for fr in self.frames_for(self.enclosing_fn(cs), depth + 1):
+                saved, self.frame = self.frame, fr
+                try:
+                    env = self._bind_args(fn, cs)
+                finally:
+                    self.frame = saved
+                out.append({**fr, id(fn): env})
+                if len(out) >= 12:
+                    return out
+        return out or [{id(fn): {}}]
+
+
+# Which calls run a command, and which argument is it.
+_SHELL_FIRST = frozenset({"system", "popen", "getoutput", "getstatusoutput"})
+_EXEC_SPAWN = re.compile(r"^(exec|spawn)(l|v)(p?)(e?)$")
+
+
+def _primitive(flow: "_Flow", func, depth: int = 0):
+    """(module, member) of a call that runs a command, else None. Names bound once to such a call's function are followed."""
+    if isinstance(func, ast.Name):
+        if func.id in flow.prim_names:
+            return flow.prim_names[func.id]
+        vals = flow.binders.get(func.id, [])
+        if depth < 3 and not flow.defs.get(func.id) and len(vals) == 1 and isinstance(vals[0], (ast.Name, ast.Attribute)):
+            return _primitive(flow, vals[0], depth + 1)
+        return None
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        real = flow.modules.get(func.value.id)
+        if real in ("subprocess", "os", "pty"):
+            return (real, func.attr)
+    return None
+
+
+def _built_commands(s: "Settings", tree: ast.AST, cwd: str | None, case_dir: str) -> list[tuple[str, str | None]]:
+    """The command lines (text, folder it runs in) that the code's command-running calls would run, as far as they can be worked
+    out. Empty when the guard can't follow the code (then every string is read, as before) or when anything surprises it."""
+    try:
+        flow = _Flow(tree)
+        if flow.fallback:
+            return []
+        fold = _Fold(tree, flow)
+        found: list[tuple[str, str | None]] = []
+        for call in [c for c in ast.walk(tree) if isinstance(c, ast.Call)]:
+            prim = _primitive(flow, call.func)
+            if prim is None or prim[0] not in ("subprocess", "os", "pty"):
+                continue
+            mod, member = prim
+            for frame in fold.frames_for(fold.enclosing_fn(call)):
+                fold.frame = frame
+                for text, run_in in _call_command(fold, call, mod, member, cwd):
+                    if _UNK in text and run_in is None:
+                        run_in = case_dir                 # an unknown operand: judged as `cd <the case> && rm "$X"` is
+                    if (text, run_in) not in found:
+                        found.append((text, run_in))
+        return found
+    except Exception:
+        return []
+
+
+def _call_command(fold: _Fold, call: ast.Call, mod: str, member: str, cwd: str | None) -> list[tuple[str, str | None]]:
+    kw = {k.arg: k.value for k in call.keywords if k.arg}
+    args = call.args
+    if any(isinstance(a, ast.Starred) for a in args) or any(k.arg is None for k in call.keywords):
+        return []
+    value = None
+    if mod == "subprocess":
+        node = args[0] if args else kw.get("args")
+        if node is None:
+            return []
+        value = fold.fold(node)
+        if isinstance(value, str) and member not in _SHELL_FIRST:
+            sh = kw.get("shell")
+            if sh is None or (isinstance(sh, ast.Constant) and sh.value is False):
+                return []                                          # a bare string without shell=True is one program name
+    elif mod == "os" and member in _SHELL_FIRST:
+        value = fold.fold(args[0]) if args else _X
+    elif mod == "os":
+        m = _EXEC_SPAWN.match(member)
+        if not m:
+            return []
+        at = 2 if m.group(1) == "spawn" else 1                    # spawn*(mode, file, ...), exec*(file, ...)
+        if len(args) <= at:
+            return []
+        if m.group(2) == "v":
+            value = fold.fold(args[at])
+        else:                                                      # execl(file, arg0, arg1 ...): the last one is the environment with e
+            rest = args[at:len(args) - 1] if m.group(4) and len(args) > at + 1 else args[at:]
+            value = [fold.fold(a) for a in rest]
+    elif mod == "pty" and member == "spawn":
+        value = fold.fold(args[0]) if args else _X
+    else:
+        return []
+    run_in = cwd
+    if "cwd" in kw:
+        c = fold.fold(kw["cwd"])
+        if isinstance(c, str) and _UNK not in c:
+            run_in = c if c.startswith("/") else os.path.join(cwd, c) if cwd else None
+        else:
+            run_in = None
+    if isinstance(value, list):
+        if not value or not isinstance(value[0], str) or not value[0] or _UNK in value[0]:
+            return []                                              # the program can't be worked out: today's answer stands
+        return [(" ".join(_shell_word(_txt(w)) for w in value), run_in)]
+    if isinstance(value, str):
+        first = value.split(None, 1)[0] if value.strip() else ""
+        if not first or _UNK in first:
+            return []
+        return [(value, run_in)]
+    return []
+
+
+def _built_command_blocks(s: "Settings", tree: ast.AST, cwd: str | None, case_dir: str) -> tuple[list[str], list[str]]:
+    """What the shell reading refuses in the commands built from words or pieces: (a write to an instructions file or the Lanes
+    folder, which is always said first; a delete, move or overwrite of a case file). Never a card: those reasons are left out."""
+    first: list[str] = []
+    rest: list[str] = []
+    for text, run_in in _built_commands(s, tree, cwd, case_dir):
+        inner = Shell(s, run_in)
+        try:
+            inner.run(text)
+        except Exception:                      # a script that runs itself, or anything unexpected: today's answer stands
+            continue
+        for why in inner.blocks:
+            if why in inner.hits:
+                if why not in first:
+                    first.append(why)
+            elif why in (_KEEP, _ONTO_FOLDER) and why not in rest:
+                rest.append(why)
+    return first, rest
+
+
 WRITE_CALLS = frozenset({"write_text", "write_bytes", "save", "savefig", "to_csv", "to_excel", "to_json", "to_parquet",
                          "copy", "copy2", "copyfile", "copytree", "writestr", "dump"})
 
@@ -2944,6 +3467,14 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
                 asks += inner.asks
             if not any(PY_SHELL.search(l) for l in lits):
                 asks.append(_PY_COMMANDS)
+    if PY_SHELL.search(flat) and tree is not None and (names_case or case_paths or s.in_case(cwd)):
+        # A command given as a list of words or built from pieces: worked out where the code allows, then judged as a terminal
+        # command is (refusals only, never a card). Where the code can't be followed, nothing is added.
+        case_dir = (cwd if s.in_case(cwd) else (case_paths[0] if os.path.isdir(case_paths[0]) else os.path.dirname(case_paths[0]))
+                    if case_paths else next(iter(s.case_roots), ""))
+        said_first, others = _built_command_blocks(s, tree, cwd, case_dir)
+        blocks[:0] = said_first
+        blocks += others
     if PY_SHELL.search(flat) and re.search(r"\barepo\b", flat):
         # Python that runs a command line and names arepo: its words, read in order, are the command (["arepo", "take-out", "N12"]
         # or "arepo take-out N12"), judged as the shell would judge it.

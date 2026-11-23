@@ -135,7 +135,7 @@ WHOLE = {
     "os.popen": 'os.popen("rm {Q}")',
     "a live process fed on stdin": 'p = subprocess.Popen(["sh"], stdin=subprocess.PIPE)\np.stdin.write(b"x")\np.communicate("rm {Q}")',
 }
-# PIECES: the command is built from several literals, or is a list of words. The old guard did NOT refuse these when the
+# PIECES: the command is built from several literals, or is a list of words. The OLD guard did NOT refuse these when the
 # script also held other strings (it read only a whole single string as a command). It must not refuse LESS now, and what it
 # does with them must be the same as the old reading: tested below by running each next to an exec(), which makes the guard
 # read every string as it always did.
@@ -161,8 +161,14 @@ def test_a_destructive_command_that_reaches_a_call_is_still_refused(world, name)
 @pytest.mark.parametrize("name", list(PIECES))
 def test_a_command_built_from_pieces_is_judged_no_more_loosely_than_before(world, name):
     code = _code(world, PIECES[name])
+    # Changed 23 November 2026 (list-form-delete): all nine piece forms used to be pinned to the all-strings reading, which let
+    # them by. A delete handed to a command-running call as a list of words, or as a string built from pieces, is now judged as the
+    # same command typed in the terminal is, so each is REFUSED. With an exec() beside it the guard can't follow the code and
+    # still reads every string as it always did: that answer is unchanged, and is still pinned here.
+    assert _refused(world, code), name
     old_reading = action(world["ask"]("execute_code", {"code": code + "\nexec('pass')"}))
-    assert action(world["ask"]("execute_code", {"code": code})) == old_reading, name
+    assert old_reading == "go", name
+    assert action(world["ask"]("execute_code", {"code": code})) == "block", name
 
 
 def test_the_pieces_forms_that_the_old_guard_refused_are_refused(world):
