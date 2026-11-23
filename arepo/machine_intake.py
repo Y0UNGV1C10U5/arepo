@@ -456,6 +456,11 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
             counts.update({"would_be_emails_own_pages": 0, "would_be_attachments": 0, "would_be_other": 0, "would_finish_part_way": len(found["own_open"]),
                            "would_file_complete_but_in_inbox": len(found["own_unfiled"])})
             for doc_id in todo:
+                sha_now = (con.execute("SELECT sha256 FROM documents WHERE doc_id = ?", (doc_id,)).fetchone() or [""])[0] or ""
+                if not retry and remembered.get(doc_id) == sha_now:      # a real run would not try it either
+                    counts["failed_before"] += 1
+                    row(doc_id, "failed before", pages_of(doc_id), reason="failed on an earlier run and hasn't changed; not tried again (use --retry to try it)")
+                    continue
                 role = _plan(con, root, doc_id)["role"]
                 counts[{"email page": "would_be_emails_own_pages", "attachment": "would_be_attachments", "other": "would_be_other"}[role]] += 1
                 row(doc_id, "would take in", pages_of(doc_id), reason=role)
@@ -656,4 +661,7 @@ def machine_intake(con, *, who: str = WHO, limit: int = None, dry_run: bool = Fa
                f"and not retried, {c['not_tried']} not tried" + (f", {alone}" if alone else "") + "."
                + pics + (" Stopped early." if c["stopped_early"] else "")
                + (" " + LOCKED_SAID.format(n=LOCK_RETRIES) if c["database_locked"] else "") + (f" {note}" if note else ""))
-    return {"counts": c, "report": path, "stopped_early": c["stopped_early"], "dry_run": dry_run, "message": msg, "note": note}
+    named = {d: con.execute("SELECT file_name, sha256 FROM documents WHERE doc_id = ?", (d,)).fetchone() for d in rows if d != "(this run)"}
+    detail = [{"document_id": d, "file": (named[d][0] if named[d] else "") or "", "sha256": (named[d][1] if named[d] else "") or "",
+               "outcome": r["outcome"], "reason": r["reason"]} for d, r in sorted(rows.items(), key=lambda kv: _doc_number(kv[0])) if d != "(this run)"]
+    return {"counts": c, "report": path, "stopped_early": c["stopped_early"], "dry_run": dry_run, "message": msg, "note": note, "rows": detail}
