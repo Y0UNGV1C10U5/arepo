@@ -341,6 +341,22 @@ def close_item(con: sqlite3.Connection, item_id: str, *, who: str, note: str = "
     return f"Closed {item_id}."
 
 
+def bank_id_for_label(con: sqlite3.Connection, ident: str) -> str | None:
+    """The banked entry a reference means when it is written by its label and not its id. The registers carry a letter's bank
+    reference as "6.139.2" or "§6.139.2"; the entry's id is P6.139.2 (a pinpoint) or S6.139 (a section). Also the right label
+    behind the wrong letter ("S6.139.2"). None unless exactly one section or pinpoint has that label."""
+    t = (ident or "").strip().strip("[]()").replace("§", "").strip()
+    if not re.search(r"\d", t):
+        return None
+    for label in (t, t[1:] if t[:1] in ("S", "P") else ""):
+        if not label:
+            continue
+        rows = con.execute("SELECT bank_id FROM bank WHERE label = ? AND kind IN ('section', 'pinpoint')", (label,)).fetchall()
+        if len(rows) == 1:
+            return rows[0][0]
+    return None
+
+
 def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict:
     from .notes import open_note, open_statement
     i = ident.strip()
@@ -371,6 +387,9 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
         return open_statement(con, i)
     if re.match(r"^[SPO]\S+$", i) and con.execute("SELECT 1 FROM bank WHERE bank_id = ?", (i,)).fetchone():
         return open_bank(con, i)
+    by_label = bank_id_for_label(con, i)       # a bank reference as the registers write it: "6.139.2", "§6.139.2", or "S6.139.2"
+    if by_label:
+        return open_bank(con, by_label)        # open_bank refuses a thing taken out of view, as for any id
     if re.match(r"^OI\d+$", i):
         r = con.execute("SELECT * FROM open_items WHERE item_id = ?", (i,)).fetchone()
         if r:
