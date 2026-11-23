@@ -2122,6 +2122,361 @@ def _literals(code: str) -> list[str]:
         return [a or b for a, b in re.findall(r"""'([^'\n]*)'|"([^"\n]*)\"""", code)]
 
 
+# Which text in a Python script can reach a command (Andy's proposed order, 23 November 2026). A script that runs commands
+# is full of other text: XML to search, HTML templates, a docstring with "FAC -> SAC". Read as shell, "->" is a redirect
+# and it looks like the script writes a file called SAC. So only the strings that can FLOW into a call that runs a command
+# are read as commands: each argument of such a call, whatever it is built from (a name, a list, an f-string, a function's
+# return value, a loop, a dict value, a class attribute, a default, a wrapper). The flow is followed by name, in every
+# scope at once, so it errs towards "yes". Anything the guard cannot follow (exec, eval, getattr, a star import, a call it
+# can't read) falls back to ALL the strings, which is what the guard did before.
+_DYNAMIC = frozenset({"exec", "eval", "compile", "getattr", "setattr", "delattr", "globals", "locals", "vars", "__import__",
+                      "import_module", "__dict__", "__builtins__", "__getattribute__", "attrgetter", "methodcaller"})
+_SUBPROCESS_MEMBERS = frozenset({"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"})
+_OS_COMMAND = re.compile(r"(system|popen|exec(?:l|le|lp|lpe|v|ve|vp|vpe)|spawn(?:l|le|lp|lpe|v|ve|vp|vpe)"
+                         r"|posix_spawnp?|startfile)$")
+_LOOSE_COMMAND = re.compile(_OS_COMMAND.pattern[:-2] + r"|Popen|check_output|check_call|getoutput|getstatusoutput)$")
+_RUNNER_MODULES = frozenset({"sh", "plumbum", "pexpect", "envoy", "delegator", "invoke", "fabric", "paramiko", "asyncio",
+                             "runpy", "ctypes", "multiprocessing", "concurrent", "posix", "nt", "popen2", "commands",
+                             "webbrowser", "pydoc", "code", "pdb", "timeit", "cProfile", "trace", "distutils", "setuptools"})
+_PLAIN_THIRD_PARTY = frozenset({"pdfplumber", "docx", "openpyxl", "reportlab", "PIL", "numpy", "pandas", "fitz", "pypdf",
+                                "PyPDF2", "lxml", "bs4", "yaml", "requests", "matplotlib", "jinja2", "pytest"})
+
+
+def _chain_base(node):
+    while isinstance(node, (ast.Attribute, ast.Subscript, ast.Starred)):
+        node = node.value
+    return node
+
+
+def _target_keys(node) -> set[str]:
+    """The names a store (or a method call's receiver) touches: a name, an attribute name (and its base), a subscript base."""
+    if isinstance(node, ast.Name):
+        return {node.id}
+    if isinstance(node, ast.Attribute):
+        return {node.attr} | _target_keys(node.value)
+    if isinstance(node, (ast.Subscript, ast.Starred)):
+        return _target_keys(node.value)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return set().union(*[_target_keys(e) for e in node.elts]) if node.elts else set()
+    return set()
+
+
+class _Flow:
+    """Follows strings to the calls that run commands. fallback is True when it can't be sure (then: all strings)."""
+
+    def __init__(self, tree: ast.AST):
+        self.tree = tree
+        self.fallback = False
+        self.modules: dict[str, str] = {}          # name -> real module it stands for (import subprocess as sp)
+        self.prim_names: dict[str, str] = {}       # from subprocess import run  ->  {"run": "run"}
+        self.other_imports: set[str] = set()       # names from modules the guard knows nothing about
+        self.user: set[str] = set()                # names bound to something that runs commands
+        self.yielders: set[str] = set()            # functions that hand back a command runner
+        self.binders: dict[str, list] = {}         # name -> every expression that flows into it
+        self.defs: dict[str, list] = {}            # name -> def / lambda / class bound to it
+        self._scan_imports_and_danger()
+        if self.fallback:
+            return
+        self._collect_binders()
+        self._grow_runners()
+        self.roots = self._find_roots()
+
+    # -- setup
+    def _scan_imports_and_danger(self):
+        stdlib = getattr(sys, "stdlib_module_names", frozenset())
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Name) and n.id in _DYNAMIC or isinstance(n, ast.Attribute) and n.attr in _DYNAMIC \
+                    and not (n.attr == "compile" and isinstance(n.value, ast.Name) and n.value.id != "builtins"):    # re.compile is plain
+                self.fallback = True
+            elif isinstance(n, ast.Attribute) and n.attr == "modules" and isinstance(n.value, ast.Name) and n.value.id == "sys":
+                self.fallback = True
+            elif isinstance(n, ast.Import):
+                for a in n.names:
+                    top = a.name.split(".")[0]
+                    self.modules[a.asname or top] = a.name if a.asname else top
+                    if top not in stdlib and top not in _PLAIN_THIRD_PARTY and top not in _RUNNER_MODULES:
+                        self.other_imports.add(a.asname or top)
+            elif isinstance(n, ast.ImportFrom):
+                top = (n.module or "").split(".")[0]
+                for a in n.names:
+                    if a.name == "*" or a.name in _DYNAMIC:
+                        self.fallback = True
+                        continue
+                    bound = a.asname or a.name
+                    if top == "subprocess" and a.name in _SUBPROCESS_MEMBERS or top in _RUNNER_MODULES and n.level == 0:
+                        self.prim_names[bound] = (top, a.name)
+                    elif top == "os" and _OS_COMMAND.match(a.name) or top == "pty" and a.name == "spawn":
+                        self.prim_names[bound] = (top, a.name)
+                    elif top == "os" or top == "pty":
+                        self.modules[bound] = f"{top}.{a.name}"
+                    elif n.level or (top not in stdlib and top not in _PLAIN_THIRD_PARTY):
+                        self.other_imports.add(bound)
+
+    def _collect_binders(self):
+        def bind(target, value):
+            for k in _target_keys(target):
+                self.binders.setdefault(k, []).append(value)
+
+        def bind_def(name, node):
+            self.defs.setdefault(name, []).append(node)
+
+        calls = []
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    bind(t, n.value)
+                    if isinstance(n.value, ast.Lambda) and isinstance(t, ast.Name):
+                        bind_def(t.id, n.value)
+            elif isinstance(n, (ast.AugAssign, ast.AnnAssign)) and getattr(n, "value", None) is not None:
+                bind(n.target, n.value)
+                if isinstance(n.value, ast.Lambda) and isinstance(n.target, ast.Name):
+                    bind_def(n.target.id, n.value)
+            elif isinstance(n, ast.NamedExpr):
+                bind(n.target, n.value)
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                bind(n.target, n.iter)
+            elif isinstance(n, (ast.With, ast.AsyncWith)):
+                for item in n.items:
+                    if item.optional_vars is not None:
+                        bind(item.optional_vars, item.context_expr)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bind_def(n.name, n)
+                self.binders.setdefault(n.name, []).append(n)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                a = n.args
+                pos = a.posonlyargs + a.args
+                for p, d in zip(pos[len(pos) - len(a.defaults):], a.defaults):
+                    self.binders.setdefault(p.arg, []).append(d)
+                for p, d in zip(a.kwonlyargs, a.kw_defaults):
+                    if d is not None:
+                        self.binders.setdefault(p.arg, []).append(d)
+            if isinstance(n, ast.Call):
+                calls.append(n)
+        for c in calls:
+            vals = [x for x in c.args] + [k.value for k in c.keywords]
+            for k in c.keywords:
+                if k.arg:
+                    self.binders.setdefault(k.arg, []).append(k.value)     # fields of a class made with name=value
+            if isinstance(c.func, ast.Attribute):
+                base = c.func.value
+                if not (isinstance(base, ast.Name) and base.id in self.modules):
+                    for key in _target_keys(base):                          # cmds.append(x), C.update({...}), p.extend(...)
+                        self.binders.setdefault(key, []).extend(vals)
+            name = c.func.id if isinstance(c.func, ast.Name) else c.func.attr if isinstance(c.func, ast.Attribute) else None
+            for fn in self.defs.get(name, []) if name else []:
+                self._pair_params(c, fn, vals)
+
+    def _pair_params(self, call, fn, vals):
+        init = [b for b in fn.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name == "__init__"] \
+            if isinstance(fn, ast.ClassDef) else [fn]
+        if isinstance(fn, ast.ClassDef):                                    # a dataclass or plain class: every field gets every argument
+            for b in fn.body:
+                for t in (b.targets if isinstance(b, ast.Assign) else [b.target] if isinstance(b, ast.AnnAssign) else []):
+                    for k in _target_keys(t):
+                        self.binders.setdefault(k, []).extend(vals)
+        for f in init:
+            a = f.args
+            pos = [p.arg for p in a.posonlyargs + a.args]
+            names = pos + [p.arg for p in a.kwonlyargs] + [x.arg for x in (a.vararg, a.kwarg) if x]
+            shift = isinstance(call.func, ast.Attribute) or isinstance(fn, ast.ClassDef)
+            if any(isinstance(x, ast.Starred) for x in call.args) or any(k.arg is None for k in call.keywords):
+                for nm in names:
+                    self.binders.setdefault(nm, []).extend(vals)
+                continue
+            for i, x in enumerate(call.args):
+                for j in {i, i + 1} if shift else {i}:
+                    if j < len(pos):
+                        self.binders.setdefault(pos[j], []).append(x)
+                if a.vararg:
+                    self.binders.setdefault(a.vararg.arg, []).append(x)
+            for k in call.keywords:
+                if k.arg in names:
+                    self.binders.setdefault(k.arg, []).append(k.value)
+                elif a.kwarg:
+                    self.binders.setdefault(a.kwarg.arg, []).append(k.value)
+
+    # -- what runs commands
+    def kind(self, node) -> str | None:
+        """'plain' (a call that runs a command), 'handle' (one that also hands back a live process), 'user' (a wrapper)."""
+        if isinstance(node, ast.Name):
+            if node.id in self.prim_names:
+                top, member = self.prim_names[node.id]
+                return "handle" if member in ("Popen", "popen") or top in _RUNNER_MODULES else "plain"
+            if node.id in self.user:
+                return "user"
+            real = self.modules.get(node.id)
+            return "handle" if real in _RUNNER_MODULES else "plain" if real == "subprocess" else None
+        if isinstance(node, ast.Attribute):
+            base = _chain_base(node.value) if not isinstance(node.value, ast.Call) else None
+            real = self.modules.get(base.id) if isinstance(base, ast.Name) else None
+            top = (real or "").split(".")[0]
+            if real == "pty" and node.attr == "spawn":
+                return "plain"
+            if top == "subprocess" and node.attr in _SUBPROCESS_MEMBERS:
+                return "handle" if node.attr == "Popen" else "plain"
+            if top == "os" and _OS_COMMAND.match(node.attr):
+                return "handle" if node.attr == "popen" else "plain"
+            if top in _RUNNER_MODULES:
+                return "handle"
+            if _LOOSE_COMMAND.match(node.attr):                              # sys.modules["os"].system and the like
+                return "handle" if node.attr in ("Popen", "popen") else "plain"
+            if node.attr in self.user:
+                return "user"
+        return None
+
+    def mentions_runner(self, node) -> bool:
+        return any(self.kind(n) for n in ast.walk(node) if isinstance(n, (ast.Name, ast.Attribute)))
+
+    def alias_value(self, node) -> bool:
+        """Does this value HAND BACK something that runs commands (a reference, a partial, a live process, a lambda)?"""
+        stack = [node]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, ast.Call):
+                k = self.kind(n.func) if isinstance(n.func, (ast.Name, ast.Attribute)) else None
+                if k == "handle" or (k == "user" and getattr(n.func, "id", getattr(n.func, "attr", "")) in self.yielders):
+                    return True
+                if k:
+                    stack.extend(n.args + [x.value for x in n.keywords])
+                    continue
+            elif isinstance(n, ast.Lambda):
+                if self.mentions_runner(n.body):
+                    return True
+            elif isinstance(n, (ast.Name, ast.Attribute)) and self.kind(n):
+                return True
+            stack.extend(ast.iter_child_nodes(n))
+        return False
+
+    def _grow_runners(self):
+        while True:
+            before = (len(self.user), len(self.yielders))
+            for name, nodes in self.defs.items():
+                for d in nodes:
+                    if self.mentions_runner(d):
+                        self.user.add(name)
+                    rets = [d.body] if isinstance(d, ast.Lambda) else \
+                        [r.value for r in ast.walk(d) if isinstance(r, ast.Return) and r.value is not None]
+                    if any(self.alias_value(r) for r in rets):
+                        self.yielders.add(name)
+            for key, values in self.binders.items():
+                if key not in self.user and any(not isinstance(v, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                                                 and self.alias_value(v) for v in values):
+                    self.user.add(key)
+            if before == (len(self.user), len(self.yielders)):
+                return
+
+    def _func_runs(self, func) -> bool:
+        stack = [func]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, ast.Call):
+                k = self.kind(n.func) if isinstance(n.func, (ast.Name, ast.Attribute)) else None
+                if k == "plain":
+                    continue                      # its result is plain data: reading that is not running a command
+                stack.append(n.func)
+                continue
+            if isinstance(n, (ast.Name, ast.Attribute)) and self.kind(n):
+                return True
+            stack.extend(ast.iter_child_nodes(n))
+        return False
+
+    def _is_command_call(self, call) -> bool:
+        if self._func_runs(call.func):
+            return True
+        for x in call.args + [k.value for k in call.keywords]:
+            x = x.value if isinstance(x, ast.Starred) else x
+            if isinstance(x, (ast.Name, ast.Attribute)) and self.kind(x):    # map(os.system, cmds), partial(run, ...), Thread(target=sh)
+                return True
+        return False
+
+    # -- where strings flow
+    def mentions(self, node, out: set[str]):
+        if isinstance(node, ast.Name):
+            out.add(node.id)
+            return
+        if isinstance(node, ast.Attribute):
+            out.add(node.attr)
+            if not isinstance(node.value, ast.Name):                         # self.cmd mentions "cmd", not all of self
+                self.mentions(node.value, out)
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            out.add(node.func.attr)
+            if isinstance(node.func.value, ast.Name):
+                if node.func.attr not in self.defs:
+                    out.add(node.func.value.id)
+            else:
+                self.mentions(node.func.value, out)
+            for x in node.args + node.keywords:
+                self.mentions(x, out)
+            return
+        for c in ast.iter_child_nodes(node):
+            self.mentions(c, out)
+
+    def _find_roots(self) -> list:
+        roots, seen_keys, work = [], set(), []
+        for c in ast.walk(self.tree):
+            if isinstance(c, ast.Call) and self._is_command_call(c):
+                for x in c.args + [k.value for k in c.keywords]:
+                    work.append(x)
+                    inner = x.value if isinstance(x, ast.Starred) else x
+                    if isinstance(x, ast.Starred) or any(k.value is x and k.arg is None for k in c.keywords):
+                        if isinstance(inner, (ast.Name, ast.Attribute, ast.Subscript)) and \
+                                not any(self.binders.get(k) or self.defs.get(k) for k in _target_keys(inner)):
+                            self.fallback = True      # *args or **kwargs it can't trace back to anything
+                roots.append(c)
+        if not roots:
+            self.fallback = True                  # the text mentions subprocess but no call that runs a command was found
+            return []
+        out, ids = [], set()
+        while work:
+            n = work.pop()
+            if id(n) in ids:
+                continue
+            ids.add(id(n))
+            out.append(n)
+            keys: set[str] = set()
+            self.mentions(n, keys)
+            for k in keys - seen_keys:
+                seen_keys.add(k)
+                work.extend(self.binders.get(k, []))
+                work.extend(self.defs.get(k, []))
+        # a call to a third-party name with text in it could do anything
+        for c in ast.walk(self.tree):
+            if isinstance(c, ast.Call):
+                b = _chain_base(c.func)
+                if isinstance(b, ast.Name) and b.id in self.other_imports and any(
+                        isinstance(s, ast.Constant) and isinstance(s.value, str)
+                        for a in c.args + [k.value for k in c.keywords] for s in ast.walk(a)):
+                    self.fallback = True
+        return out
+
+
+def _command_literals(tree, lits: list[str]) -> list[str]:
+    """The string literals that can reach a call that runs a command, in the order _literals() gives them.
+    Text that can't flow into a command (XML to search, an HTML template, a docstring, an f-string's format spec such as
+    '>3') is not read as a command line: a '->' or '>' in it is not a redirect. When in doubt it keeps the literal, and
+    where it can't follow the code (it doesn't parse, uses exec/eval/getattr, a star import ...) it keeps all of them."""
+    if tree is None:
+        return lits
+    consts = [n for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if [c.value for c in consts] != lits:
+        return lits
+    try:
+        flow = _Flow(tree)
+    except RecursionError:
+        return lits
+    if flow.fallback:
+        return lits
+    never = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
+            never.add(id(n.value))                                          # a bare string statement flows nowhere
+        elif isinstance(n, ast.FormattedValue) and n.format_spec is not None:
+            never.update(id(c) for c in ast.walk(n.format_spec) if isinstance(c, ast.Constant))
+    reach = {id(c) for r in flow.roots for c in ast.walk(r) if isinstance(c, ast.Constant)} - never
+    return [c.value for c in consts if id(c) in reach]
+
+
 WRITE_CALLS = frozenset({"write_text", "write_bytes", "save", "savefig", "to_csv", "to_excel", "to_json", "to_parquet",
                          "copy", "copy2", "copyfile", "copytree", "writestr", "dump"})
 
@@ -2549,10 +2904,11 @@ def python_findings(s: Settings, code: str, blocks: list[str], cwd: str | None =
             elif not files:
                 asks.append(_PY_UNSEEN)
         if PY_SHELL.search(flat):
+            reach = _command_literals(tree, lits)       # only the text that can reach a command (not XML, prose, docstrings)
             inner = Shell(s, cwd)                       # a command given as a list of words: ["touch", path], read in order
-            inner.run(shlex.join([l for l in lits if l and "\n" not in l]))
+            inner.run(shlex.join([l for l in reach if l and "\n" not in l]))
             blocks[:0] = inner.hits
-            for l in lits:
+            for l in reach:
                 inner = Shell(s, None)
                 inner.run(l)
                 blocks[:0] = inner.hits
