@@ -3785,7 +3785,7 @@ _CARD_HEAD = re.compile(r"^\s*Decision card\s+([A-Za-z0-9]+)\b")
 _CARD_REF = re.compile(r"Decision card\s+([A-Za-z0-9]+)\b.*?\bitem\s+([A-Za-z0-9()]+)\s*[—–-]+\s*(.*?)\s*\bAnswer:\s*(.+?)\s*$", re.S)
 
 
-def _plain(text: str) -> str:
+def _card_words(text: str) -> str:
     """Words compared as words: quotes, backslashes and spacing don't count."""
     return " ".join(re.sub(r'[\\"“”‘’\']', "", str(text)).split()).strip(" .").lower()
 
@@ -3848,7 +3848,7 @@ def _card_answer_matches(s: Settings, session: str, words: list[str]) -> str:
     ref = _CARD_REF.search(opts["--answer"])
     if not ref:
         return ""
-    code, item, question, answer = ref.group(1), ref.group(2), _plain(ref.group(3)), _plain(ref.group(4))
+    code, item, question, answer = ref.group(1), ref.group(2), _card_words(ref.group(3)), _card_words(ref.group(4))
     if not answer:
         return ""
     for text in _chat_user_texts(s, session):
@@ -3861,9 +3861,9 @@ def _card_answer_matches(s: Settings, session: str, words: list[str]) -> str:
             if not m or m.group(1) != item:
                 continue
             got = re.match(r"^↳\s*Answer:\s*(.*)$", lines[n + 1])
-            if not got or _plain(got.group(1)) != answer:
+            if not got or _card_words(got.group(1)) != answer:
                 continue
-            asked = _plain(m.group(2)).rstrip("…").strip()
+            asked = _card_words(m.group(2)).rstrip("…").strip()
             if question and asked and not (question.startswith(asked) or asked.startswith(question)):
                 continue
             return f"Andy's answer on decision card {code}, item {item}: {got.group(1).strip()}"
