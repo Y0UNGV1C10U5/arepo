@@ -335,6 +335,9 @@ class Settings:
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
             raise ValueError("plug_server_keys must be a list of the plug's server keys")
         self.plug_server_keys = [k.strip() for k in keys]
+        # R162 (card answers): the folder where the WebUI saves each chat as <session id>.json. A decision-edit that records
+        # exactly what Andy answered on a decision card in that chat needs no second card. Empty: off (every decision-edit asks).
+        self.chat_files = _real(str(raw["chat_files"])) if raw.get("chat_files") else ""
         self.lanes = None
         self.lane = Lane("off")
         if raw.get("lanes") is not None:
@@ -909,6 +912,7 @@ class Shell:
         self.hits: list[str] = []                                    # refusals about instructions files and the Lanes folder (always said first)
         self.unfollowed = False                                      # it met shell it can't read through (a variable as the program, a pipe into a shell ...)
         self.filed: set[str] = set()                                 # where notes filed earlier in this command land (a second one may not land there too)
+        self.card_ticks: list[tuple[str, list[str]]] = []            # R162: (the card's text, the words) for each decision-edit asked
 
     def _refuse(self, word: str, **how) -> None:
         """Refuse a write to this word's path if it is an instructions file in a case folder or is in the Lanes folder."""
@@ -1306,7 +1310,10 @@ class Shell:
             if other:
                 self.blocks.append(other)
             else:
-                self.asks.append(_erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub, rest))
+                card = _erase_card(rest) if sub == "take-out --erase" else _scrub_card(rest) if sub == "scrub-backups" else _tick(sub, rest)
+                self.asks.append(card)
+                if sub == "decision-edit" and not wrap["xargs"] and not any(moving(w) for w in rest):
+                    self.card_ticks.append((card, list(rest)))
         elif sub == "authority-check" and self._owner_named(rest, wrap):
             other = self._other_record(rest)         # P10: a check recorded as Andy's is his word: his card
             if other:
@@ -3774,6 +3781,122 @@ def _lane_verb(lane: Lane, sub: str | None, unknown: bool, rest: list[str] | Non
     return [lane.refuses_record()]            # a record verb, or one in no class
 
 
+_CARD_HEAD = re.compile(r"^\s*Decision card\s+([A-Za-z0-9]+)\b")
+_CARD_REF = re.compile(r"Decision card\s+([A-Za-z0-9]+)\b.*?\bitem\s+([A-Za-z0-9()]+)\s*[—–-]+\s*(.*?)\s*\bAnswer:\s*(.+?)\s*$", re.S)
+
+
+def _plain(text: str) -> str:
+    """Words compared as words: quotes, backslashes and spacing don't count."""
+    return " ".join(re.sub(r'[\\"“”‘’\']', "", str(text)).split()).strip(" .").lower()
+
+
+def _chat_user_texts(s: Settings, session: str) -> list[str]:
+    """What Andy typed in this chat, from the WebUI's own saved copy of it (the AI's box can't reach that folder). [] if unknown."""
+    if not s.chat_files or not re.fullmatch(r"[A-Za-z0-9_-]{4,80}", session or ""):
+        return []
+    path = os.path.join(s.chat_files, session + ".json")
+    try:
+        if os.path.getsize(path) > 50_000_000:
+            return []
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(saved, dict):
+        return []
+    texts = []
+    for m in saved.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+            if isinstance(c, str):
+                texts.append(c)
+    if isinstance(saved.get("pending_user_message"), str):
+        texts.append(saved["pending_user_message"])
+    return texts
+
+
+def _card_answer_matches(s: Settings, session: str, words: list[str]) -> str:
+    """R162. A decision-edit (the words after `arepo`) that records, as Andy's, exactly the answer he gave on a decision card in this
+    same chat: the card's code, the item, its question and his answer, word for word. Returns what it records ('card X item N: Y'),
+    or '' when anything differs, so the card is shown as before. Only --answer, --status answered, --who naming him, --why and --db
+    may be given: a call that also rewrites the question or what it holds up is asked."""
+    try:
+        k = words.index("decision-edit")
+    except ValueError:
+        return ""
+    opts, pos, i, rest = {}, [], 0, words[k + 1:]
+    while i < len(rest):
+        w = rest[i]
+        if w.startswith("--"):
+            name, eq, val = w.partition("=")
+            if not eq:
+                if i + 1 >= len(rest):
+                    return ""
+                val, i = rest[i + 1], i + 1
+            if name in opts or name not in ("--answer", "--status", "--who", "--why", "--db"):
+                return ""
+            opts[name] = val
+        else:
+            pos.append(w)
+        i += 1
+    if len(pos) != 1 or "--answer" not in opts or not s.names_owner(opts.get("--who")):
+        return ""
+    if opts.get("--status") not in (None, "answered"):
+        return ""
+    ref = _CARD_REF.search(opts["--answer"])
+    if not ref:
+        return ""
+    code, item, question, answer = ref.group(1), ref.group(2), _plain(ref.group(3)), _plain(ref.group(4))
+    if not answer:
+        return ""
+    for text in _chat_user_texts(s, session):
+        head = _CARD_HEAD.match(text)
+        if not head or head.group(1) != code:
+            continue
+        lines = [l.strip() for l in text.splitlines()]
+        for n, line in enumerate(lines[:-1]):
+            m = re.match(r"^([A-Za-z0-9()]+)\s+[—–-]+\s+(.*)$", line)
+            if not m or m.group(1) != item:
+                continue
+            got = re.match(r"^↳\s*Answer:\s*(.*)$", lines[n + 1])
+            if not got or _plain(got.group(1)) != answer:
+                continue
+            asked = _plain(m.group(2)).rstrip("…").strip()
+            if question and asked and not (question.startswith(asked) or asked.startswith(question)):
+                continue
+            return f"Andy's answer on decision card {code}, item {item}: {got.group(1).strip()}"
+    return ""
+
+
+def _card_answers_in_command(s: Settings, session: str, text: str, expected: int) -> list[str]:
+    """R162. The command as typed (not the guard's lower-cased reading of it), cut at ; && || | and newlines. Every arepo
+    decision-edit in it must record an answer Andy gave on a card in this chat (_card_answer_matches), and their number must be the
+    number the guard asked about; otherwise [] and every card stays."""
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        words = list(lex)
+    except ValueError:
+        return []
+    found, seg = [], []
+    for w in words + [";"]:
+        if w and set(w) <= set(";&|\n"):
+            if "decision-edit" in seg:
+                if seg[0] != "arepo" or seg.index("decision-edit") != 1:
+                    return []
+                said = _card_answer_matches(s, session, seg)
+                if not said:
+                    return []
+                found.append(said)
+            seg = []
+        else:
+            seg.append(w)
+    return found if len(found) == expected else []
+
+
 def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict | None, str | None]:
     """The guard's answer for one call, and the working folder to remember for the chat (if any)."""
     tool = str(payload.get("tool_name") or "")
@@ -3800,6 +3923,13 @@ def decide(payload: dict, s: Settings, state: dict | None = None) -> tuple[dict 
         sh.run(text)
         blocks += sh.blocks
         asks += sh.asks
+        if sh.card_ticks:                                 # R162: Andy's own card answer, recorded word for word, needs no second card
+            said = _card_answers_in_command(s, session, text, len(sh.card_ticks))
+            if said:
+                for card, _words in sh.card_ticks:
+                    if card in asks:
+                        asks.remove(card)
+                _log(s, payload, {"action": "let", "message": "Record guard let decision-edit through with no card: it records " + "; ".join(said)})
         if scripts & sh.wrote and state is not None:      # a script written over since it was judged is judged again
             _remember_scripts(state, session, scripts - sh.wrote)
         if re.search(r"\bpython[\d.]*\b", text):   # Python fed in by a heredoc or a pipe
