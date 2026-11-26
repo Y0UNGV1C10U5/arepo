@@ -491,7 +491,7 @@ def build_server(db_path: str, court_case_id: Optional[str] = None) -> MCPServer
     @tool(description="Read the case journal (R170): each turn of the person's chats, condensed by an AI from the chat log, newest first: what he said, what was done, what he did himself, what he agreed, ideas, what was left open, and the papers and files the turn touched. since, until: days as YYYY-MM-DD (the person's own time zone, the last of the case's zones), both included. chat: one chat, by the four-character label the journal shows or the start of its id. contains: words to find. Entries that name something out of view are left out and counted. A reading aid, never a case fact and never evidence: nothing is proposed or cited from it, and the record wins where they differ. It writes nothing; no tool here writes the journal." + PAGED)
     def read_journal(since: Optional[str] = None, until: Optional[str] = None, chat: Optional[str] = None, contains: Optional[str] = None,
                      offset: int = 0) -> dict:
-        return _page(run(lambda con: _journal.entries(con, since=since, until=until, chat=chat, contains=contains)), offset, "read_journal", "entries")
+        return _page(run(lambda con: _journal.entries(con, since=since, until=until, chat=chat, contains=contains, compact=True)), offset, "read_journal", "entries")
 
     @tool(description="List proposals and their status: pending, accepted or rejected. kind: fact, clock, letter, contradiction or change (all kinds if left out)." + PAGED)
     def list_proposals(status: str = "pending", kind: Optional[str] = None, offset: int = 0) -> dict:

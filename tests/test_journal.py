@@ -338,7 +338,8 @@ def test_the_plug_reads_the_journal_and_its_start_page(case):
     srv = plug.build_server(db)
     r = call(srv, "read_journal")["result"]
     assert r["count"] == 3 and r["entries"][0]["item_id"] == "JE3" and "never a case fact" in r["what_this_is"]
-    assert "text" in r["entries"][0] and "note" not in r["entries"][0]
+    assert set(r["entries"][0]) == {"item_id", "day", "chat", "turn", "text"}                 # each entry once, as its own lines
+    assert "Asked about the zqcosts table." in r["entries"][0]["text"] and r["chats"][CHAT_B[:4]]["title"] == "Zqother chat"
     assert call(srv, "read_journal", contains="16657356")["result"]["count"] == 1
     assert call(srv, "read_journal", chat=CHAT_B[:4])["result"]["count"] == 1
     assert "error" in call(srv, "read_journal", since="soon")

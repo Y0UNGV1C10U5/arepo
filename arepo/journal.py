@@ -360,15 +360,16 @@ def _public(e: dict) -> dict:
     return {k: e[k] for k in keep if k in e}
 
 
-def entries(con: sqlite3.Connection, since=None, until=None, chat=None, contains=None, names=None) -> dict:
+def entries(con: sqlite3.Connection, since=None, until=None, chat=None, contains=None, names=None, compact: bool = False) -> dict:
     """The journal, newest first. since/until: days (YYYY-MM-DD, in the person's own time zone, both included). chat: a chat's label or
-    the start of its id. contains: words to find in an entry (any case). names: a record number the entry names."""
+    the start of its id. contains: words to find in an entry (any case). names: a record number the entry names. compact: each
+    entry as its number, day, chat, turn and its own lines only."""
     lo, hi = _day(since, "since"), _day(until, "until")
     all_, left = _load(con)
     want = str(contains or "").strip().lower()
     chat = str(chat or "").strip()
     name = str(names or "").strip()
-    rows = []
+    rows, kept = [], []
     for e in all_:
         d = _dt.date.fromisoformat(e["day"])
         if (lo and d < lo) or (hi and d > hi) or (chat and not e["chat"].startswith(chat)):
@@ -378,8 +379,11 @@ def entries(con: sqlite3.Connection, since=None, until=None, chat=None, contains
         if name and name not in (e.get("ids") or []):
             continue
         rows.append(_public(e))
+        kept.append(e)
     rows.reverse()
-    out = {"count": len(rows), "entries": rows, "chats": _chats(rows), "in_journal": len(all_), "what_this_is": WHAT}
+    if compact:                                  # for the plug: each entry once, as its own lines (the fields say the same again)
+        rows = [{k: e[k] for k in ("item_id", "day", "chat", "turn", "text") if k in e} for e in rows]
+    out = {"count": len(rows), "entries": rows, "chats": _chats(kept), "in_journal": len(all_), "what_this_is": WHAT}
     if left:
         out["left_out_naming_something_out_of_view"] = left
     return out
