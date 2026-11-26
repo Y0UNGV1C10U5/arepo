@@ -145,6 +145,7 @@ def test_rows_written_again_at_a_compaction_are_skipped_but_a_real_repeat_is_kep
                                       ("assistant", "[PRIOR CONTEXT] Built."), ("tool", "[terminal] ran `x`"), ("user", "yes"), ("assistant", "Done one."))):
         chats.add(role, text, T0 + 301.5 + k * 0.000001)          # the kept tail, written again a millionth of a second apart, some of it reworded
     chats.add("user", "[Workspace::v1: /case] yes", T0 + 200.4)    # and one message stored twice in the same second
+    chats.add("assistant", "Done one.", T0 + 210)                  # and its reply stored twice
     chats.turn("yes", "Done two.", T0 + 400)                       # he really did type yes a second time
     calls = [("p1", "read_file", {"path": "a"}), ("p2", "read_file", {"path": "b"}), ("p3", "read_file", {"path": "c"})]
     chats.add("user", "read three files", T0 + 500)
@@ -157,6 +158,18 @@ def test_rows_written_again_at_a_compaction_are_skipped_but_a_real_repeat_is_kep
         (1, "s", ["Started."]), (2, "Build the zqpack.", ["Built."]), (3, "yes", ["Done one."]), (4, "yes", ["Done two."]),
         (5, "read three files", ["Read all three."])]
     assert int(turns[3]["ts"]) == int(T0 + 400) and all(c["result"] for c in turns[4]["calls"])
+
+
+def test_a_steer_that_lands_right_after_the_row_it_interrupts_is_his_real_message(chats):
+    chats.add("user", "Build the zqpack as a proofread.", T0)
+    chats.add("assistant", "", T0 + 50.475321, calls=[("c1", "terminal", {"command": "ls"})])
+    for _ in range(2):                                             # the steer, half a thousandth of a second later, stored twice
+        chats.add("user", "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\nDon't limit it to a zqproofread.\n[/OUT-OF-BAND USER MESSAGE]",
+                  T0 + 50.475855, kind="steer")
+    chats.add("tool", '{"output": "x", "exit_code": 0}', T0 + 52, call_id="c1", tool="terminal")
+    chats.add("assistant", "Built as a full review.", T0 + 60)
+    t = cj.load_turns(chats.path)
+    assert len(t) == 1 and t[0]["steers"] == ["Don't limit it to a zqproofread."] and t[0]["replies"] == ["Built as a full review."]
 
 
 def test_finished_means_a_later_turn_or_a_quiet_reply_or_an_old_one(chats):
@@ -197,7 +210,11 @@ def test_only_a_call_that_succeeded_is_a_change_and_a_read_never_is(chats):
              ("c9", "write_file", {"path": "/case/Outputs/zqletter v2.md", "content": "x"}),
              ("c10", "write_file", {"path": "/case/Outputs/zqblocked.md", "content": "x"}),
              ("c11", "mcp__google__draft_gmail_message", {"to": "x@example.com"}),
-             ("c12", "mcp__arepo__open_many", {"item_ids": ["DOC0002", "K3"]})]
+             ("c12", "mcp__arepo__open_many", {"item_ids": ["DOC0002", "K3"]}),
+             ("c13", "mcp__arepo__add_draft", {"title": "Zqplan", "kind": "other", "front_id": "FR2", "filed_by": "Hermes"}),
+             ("c14", "terminal", {"command": "arepo accept PR-584969b972 --who Andy"}),
+             ("c15", "terminal", {"command": "arepo accept PR-0391803ad2 --who Andy"}),
+             ("c16", "mcp__arepo__propose_change", {"row_id": "D89", "changes": {"side": "their evidence"}, "why": "x", "sources": ["SMP000003"]})]
     results = [plug_result({"case": "x", "result": {"hearings": []}}), plug_result({"case": "x", "result": {"read": True}}),
                plug_result({"case": "x", "result": {"draft_id": "DR5", "status": "draft"}}),
                plug_result({"case": "x", "result": {"draft_id": "DR8", "message": "recorded"}}),
@@ -207,12 +224,17 @@ def test_only_a_call_that_succeeded_is_a_change_and_a_read_never_is(chats):
                '{"output": "", "exit_code": 1, "error": null}',
                '{"bytes_written": 10, "resolved_path": "/case/Outputs/zqletter v2.md"}',
                '{"error": "Record guard: Nothing in the case folder is overwritten."}',
-               plug_result({"id": "r-1"}), plug_result({"case": "x", "result": {"opened": []}})]
+               plug_result({"id": "r-1"}), plug_result({"case": "x", "result": {"opened": []}}),
+               plug_result({"case": "x", "result": {"draft_id": "DR10", "front_id": "FR2"}}),
+               '{"output": "Ticked in.", "exit_code": 0, "error": null}', '{"output": "Ticked in.", "exit_code": 0, "error": null}',
+               plug_result({"case": "x", "result": {"proposal_id": "PR-aa11bb22cc"}})]
     chats.turn("Do the zqwork.", "Done.", T0, calls=calls, results=results)
     m = cj.mechanical(cj.load_turns(chats.path)[0], "/case")
-    assert m["touched"]["changed"] == ["draft updated DR5", "draft recorded DR8", "draft changed DR3", "Gmail draft made"]
+    assert m["touched"]["changed"] == ["draft updated DR5", "draft recorded DR8", "draft changed DR3", "Gmail draft made",
+                                       "draft recorded DR10",                       # its own number from the tool's answer, never the front it was hung on
+                                       "ticked in PR-584969b972", "ticked in PR-0391803ad2", "change proposed (waits for his tick) D89"]
     assert m["touched"]["saved"] == ["zqletter v2.md"]
-    assert m["touched"]["papers"] == ["DR5", "DR8", "DR9", "DR3", "DR7", "DOC0002"]
+    assert m["touched"]["papers"] == ["DR5", "DR8", "DR9", "DR3", "DR7", "DOC0002", "DR10"]
     assert "K3" in m["mentions"] and "DOC0002" in m["mentions"]
 
 
@@ -296,7 +318,7 @@ def test_a_number_he_types_by_itself_is_kept_under_what_he_did(chats):
     t = _turn(chats, said="26LA02546786", reply="Logged as the court's envelope number for the zqproof.")
     d = cj.parse_answer(json.dumps({"andy": "Gave the number 26LA02546786.", "hillside": "Logged it for the zqproof.", "gist": "Number logged."}))
     out, _, _ = cj.tidy(d, cj.build_prompt(t, [], [])[1], [], t)
-    assert out["andy_did"] == ["Gave 26LA02546786 (typed by itself; see Hillside's line for what it is)"]
+    assert out["andy_did"] == ["Gave 26LA02546786, typed by itself (the turn: Number logged)"]
     d["andy_did"] = ["Gave 26LA02546786 as the court's envelope number for the zqproof"]
     assert cj.tidy(d, cj.build_prompt(t, [], [])[1], [], t)[0]["andy_did"] == ["Gave 26LA02546786 as the court's envelope number for the zqproof"]
 

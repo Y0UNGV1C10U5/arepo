@@ -45,7 +45,7 @@ LISTS = ("andy_did", "agreed", "ideas", "open")
 TOUCHED = ("papers", "saved", "changed")
 LABELS = (("Andy said", "andy"), ("Hillside did", "hillside"))
 LIST_LABELS = (("Agreed", "agreed"), ("Andy did", "andy_did"), ("Ideas", "ideas"), ("Left open", "open"))
-_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{1,6}\d[A-Za-z0-9.]*")
+_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:PR-[0-9a-f]{6,}|[A-Z]{1,6}\d[A-Za-z0-9.]*)")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]")
 
 
@@ -150,12 +150,16 @@ def render_entry(e: dict, zones=None) -> str:
             lines.append(f"{label}: " + " | ".join(e[k]))
     t = e.get("touched") or {}
     bits = []
+
+    def some(xs, n):
+        return ", ".join(xs[:n]) + (f" and {len(xs) - n} more" if len(xs) > n else "")
+
     if t.get("papers"):
-        bits.append("papers " + ", ".join(t["papers"][:6]))
+        bits.append("papers " + some(t["papers"], 4))
     if t.get("saved"):
-        bits.append("saved " + ", ".join(t["saved"][:3]))
+        bits.append("saved " + some(t["saved"], 1))
     if t.get("changed"):
-        bits.append("changed: " + ", ".join(t["changed"][:4]))
+        bits.append("changed: " + some(t["changed"], 4))
     if bits:
         lines.append("Papers and files: " + "; ".join(bits))
     return "\n".join(lines)
