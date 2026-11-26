@@ -37,6 +37,7 @@ START_DAYS = 7                 # how far back the start page looks
 TEXT_MAX = 600                 # a single field of an entry, in characters (the job's own limits are in words and far shorter)
 ITEM_MAX = 400                 # one item of a list
 LIST_MAX = 6                   # items in one list
+AGREED_MAX = 12                # but one decision card can carry many answers, and each is his own choice
 WHAT = ("The case journal: each turn of the chats, condensed by an AI from the chat log. A reading aid, never a case fact, never "
         "evidence, and nothing in the record cites it. 'Agreed' holds only what the person said yes to. Where it and the record "
         "differ, the record wins: open the paper before relying on a line about it.")
@@ -101,8 +102,9 @@ def _tidy(e, n: int) -> dict:
         v = e.get(k) or []
         if not isinstance(v, list):
             raise ArepoError(f"{where}: {k} must be a list.")
-        if len(v) > LIST_MAX:
-            raise ArepoError(f"{where}: {k} has too many items ({len(v)}; at most {LIST_MAX}).")
+        most = AGREED_MAX if k == "agreed" else LIST_MAX
+        if len(v) > most:
+            raise ArepoError(f"{where}: {k} has too many items ({len(v)}; at most {most}).")
         out[k] = [x for x in (_clean(x, f"{where}: an item of {k}", ITEM_MAX) for x in v) if x]
     t = e.get("touched") or {}
     if not isinstance(t, dict):

@@ -99,6 +99,14 @@ def test_a_malformed_entry_is_refused_whole_and_nothing_is_written(case, bad, sa
     assert con.execute(f"SELECT count(*) FROM open_items WHERE {journal.JOURNAL_SQL}").fetchone()[0] == 0
 
 
+def test_a_card_with_many_answers_fits(case):
+    con, _ = case
+    add(con, entry(agreed=[f"Zqchoice {n}? → Yes" for n in range(1, 13)]))
+    assert len(journal.entries(con)["entries"][0]["agreed"]) == 12
+    with pytest.raises(ArepoError):
+        journal.add_entries(con, [entry(turn=2, minutes=4, agreed=[f"Zqchoice {n}? → Yes" for n in range(1, 14)])], who=JOB)
+
+
 def test_never_under_the_persons_own_name(case):
     con, _ = case
     with pytest.raises(ArepoError) as e:

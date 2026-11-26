@@ -419,6 +419,23 @@ def test_when_the_model_cannot_be_reached_the_run_stops_and_nothing_is_lost(worl
     assert _run(world, Model(), now=T0 + 6000)["written"] == 1 and len(_entries(db)) == 2
 
 
+def test_a_card_with_seven_answers_is_written_whole_and_one_refused_entry_does_not_stop_the_run(world):
+    store, cache, db, chats = world
+    card = "Decision card zz9 (Zqseven):\n" + "\n".join(f"{n} — Zqchoice number {n}?\n↳ Answer: Yes" for n in range(1, 8))
+    chats.turn(card, "All seven recorded.", T0)
+    chats.turn("x" * 20, "ok", T0 + 100)
+    chats.turn("and the zqthird?", "Done.", T0 + 200)
+    cards = [{"i": n, "q": f"Zqchoice number {n}?", "fact": False} for n in range(1, 8)]
+    toolong = {"andy": "Asked " + "zq " * 300}                                            # Arepo refuses a field this long
+    stats = _run(world, Model({"cards": cards}, toolong, {}), now=T0 + 9000)
+    assert (stats["written"], stats["refused"], stats["calls"]) == (2, 1, 3)
+    got = _entries(db)
+    assert [e["turn"] for e in got] == [1, 3] and len(got[0]["agreed"]) == 7
+    stats = _run(world, Model(toolong), now=T0 + 9100)                                    # refused a second time: his own first words go in
+    assert (stats["written"], stats["refused"], stats["stubs"]) == (1, 1, 1)
+    assert [e["condensed"] for e in _entries(db)] == [True, False, True]
+
+
 def test_a_run_stops_at_its_limit_and_says_how_many_wait(world):
     store, cache, db, chats = world
     for n in range(5):
