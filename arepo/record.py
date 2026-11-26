@@ -310,7 +310,8 @@ def confirm_held(con: sqlite3.Connection, doc_ids, *, who: str, note: str = "") 
 
 
 def open_items(con: sqlite3.Connection, status: str = "open") -> list:
-    rows = con.execute(f"SELECT * FROM open_items WHERE (? = 'all' OR status = ?) AND {not_hidden('item_id')} ORDER BY CAST(substr(item_id, 3) AS INTEGER)", (status, status))
+    from .journal import NOT_JOURNAL_SQL          # R170: a journal entry is its own kind of row here, never an open item with the person
+    rows = con.execute(f"SELECT * FROM open_items WHERE (? = 'all' OR status = ?) AND {NOT_JOURNAL_SQL} AND {not_hidden('item_id')} ORDER BY CAST(substr(item_id, 3) AS INTEGER)", (status, status))
     return [_row(r) for r in rows]
 
 
@@ -390,6 +391,9 @@ def open_any(con: sqlite3.Connection, ident: str, history: bool = False) -> dict
     by_label = bank_id_for_label(con, i)       # a bank reference as the registers write it: "6.139.2", "§6.139.2", or "S6.139.2"
     if by_label:
         return open_bank(con, by_label)        # open_bank refuses a thing taken out of view, as for any id
+    if re.match(r"^JE\d+$", i):                   # R170: a journal entry (its own kind of open-items row)
+        from .journal import open_entry
+        return open_entry(con, i)
     if re.match(r"^OI\d+$", i):
         r = con.execute("SELECT * FROM open_items WHERE item_id = ?", (i,)).fetchone()
         if r:

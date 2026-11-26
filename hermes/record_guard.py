@@ -76,6 +76,7 @@ TICKS = frozenset({
     "labels-from-legacy", "carry-signoffs", "mark-resolve", "ruling-add", "draft-add", "draft-file", "draft-edit", "answer",
     "email-headers-backfill",   # R119: writes one header line per email already in the record (a mass write); a card every use, in every lane that may run it, never the AI's own
     "intake-by-machine",      # R120: takes in the whole tray with nobody looking at a page, on Andy's rule; never the AI's to run, --dry-run included
+    "journal-add",            # R170: the case journal is written by its scheduled job alone, as an account of the chats from outside them; a chat writing its own entry is asked on a card every time
     "take-out", "bring-back",        # R101: out of view and back, each asked on a card
     "scrub-backups",                 # R101 scrub: rewrites the older backups for good so they no longer hold what was erased (its own card)
     "finish-take-out",               # R101 erase: finishes (or undoes) an erase that was stopped part-way: deletes files and rewrites the database file
@@ -89,7 +90,8 @@ AREPO_READS = frozenset({"items", "check", "search", "open", "notes", "review", 
                          "inbox-left", "take-out-preview", "taken-out",       # R101: the preview and the plain list only read
                          "scrub-backups-preview",                               # R101 scrub: lists which backups hold it and a fingerprint; writes nothing
                          "docket", "discovery", "authorities", "costs",         # the four tables' plain lists only read
-                         "email-headers-preview", "email-headers", "email-thread"})   # R119: the dry run (counts) and the two readers only read; the names share a prefix with the backfill, which is not a read
+                         "email-headers-preview", "email-headers", "email-thread",
+                         "journal"})                                            # R170: reads the case journal and its start page; writes nothing (journal-add is the write, in TICKS)   # R119: the dry run (counts) and the two readers only read; the names share a prefix with the backfill, which is not a read
 # Not a tick and not a read: arepo file-away (and intake-done with a kind and title) moves a document intake has finished
 # out of the Inbox into Filed/, and Arepo itself checks everything (intake complete, the same file by fingerprint, never
 # over anything, the record and its log in one go, the file put back if that fails). So it goes ahead with no card, into
@@ -106,6 +108,7 @@ CLI_RECORD = frozenset({
     "email-headers-backfill",         # R119: also in TICKS (a card every use)
     "take-out", "bring-back", "scrub-backups", "finish-take-out",
     "meaning",                        # R138: also in TICKS (setup and off change a case setting; build and sync write the index)
+    "journal-add",                    # R170: also in TICKS (the scheduled job's way in; never a lane chat's)
     # `plug` starts the tool server. When Hermes starts it (its own mcp_servers config, never a terminal command) its tools are
     # judged one by one. Started from a chat's terminal, with the tool calls piped in, the guard sees only the shell command,
     # so every plug tool, the record-changing ones too, would go round the lane lock: a terminal command that starts it is a
@@ -148,6 +151,7 @@ PLUG_READS = frozenset({
     "intake_status", "inbox_left", "list_drafts", "open_draft", "list_handovers",
     "list_docket", "open_docket_entry", "list_discovery", "open_discovery", "list_authorities", "open_authority", "list_costs", "open_cost",
     "court_docket",      # the court's live docket, fetched from one fixed public address; nothing is written
+    "read_journal", "journal_start",      # R170: the case journal and its start page, read from the record; nothing is written (no plug tool writes the journal)
     "email_headers", "email_thread",      # R119: what an email's headers and its thread say, from the record; nothing is written. NO plug tool writes headers (only the arrival step and the backfill command do)
 })
 # ---- TABLE-OWNED: the four tables of record format 12 (DESIGN.md 2.3 and section 8). Each is a workbench table, but its writes belong to

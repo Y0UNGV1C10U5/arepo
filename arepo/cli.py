@@ -87,6 +87,45 @@ def cmd_items(a):
     return 0
 
 
+def cmd_journal(a):
+    """R170: read the case journal. It only reads."""
+    from . import journal
+    con = connect(a.db)
+    if a.keys:
+        _print_json(journal.keys(con))               # for the journal job: which turns have an entry, and up to which message
+        return 0
+    if a.start_page:
+        print(journal.start_page(con)["page"])
+        return 0
+    if a.names:
+        ids = journal.naming(con, {a.names})
+        print(f"Journal entries that name {a.names}: {' '.join(ids)}" if ids else f"No journal entry names {a.names}.")
+        return 0
+    got = journal.entries(con, since=a.since, until=a.until, chat=a.chat, contains=a.contains)
+    if a.json:
+        _print_json(got)
+    else:
+        print(journal.render_journal(con, got), end="")
+    return 0
+
+
+def cmd_journal_add(a):
+    """R170: write journal entries from a file the journal job made. All or none; the same turn again replaces its entry."""
+    import json as _json
+
+    from . import journal
+    try:
+        with open(a.file, encoding="utf-8") as f:
+            entries = _json.load(f)
+    except (OSError, ValueError) as e:
+        raise ArepoError(f"{a.file} can't be read as a list of journal entries ({type(e).__name__}). Nothing was written.") from None
+    con = connect(a.db)
+    out = journal.add_entries(con, entries, who=a.who)
+    con.commit()
+    _print_json(out)
+    return 0
+
+
 def cmd_item_add(a):
     from .record import raise_item
     con = connect(a.db)
@@ -1178,6 +1217,24 @@ def main(argv=None):
     _db_arg(s)
     s.add_argument("--status", default="open", choices=["open", "closed", "all"])
     s.set_defaults(fn=cmd_items)
+
+    s = sub.add_parser("journal", help="Read the case journal: each turn of the chats, condensed (a reading aid, never a case fact).")
+    _db_arg(s)
+    s.add_argument("--since", help="Only entries on or after this day (YYYY-MM-DD, the case's first time zone).")
+    s.add_argument("--until", help="Only entries on or before this day.")
+    s.add_argument("--chat", help="Only one chat: its four-character label, or the start of its id.")
+    s.add_argument("--contains", help="Only entries with these words.")
+    s.add_argument("--names", help="List the entries that name this record number (for a take-out or an erase).")
+    s.add_argument("--start-page", action="store_true", help="The short page a new chat is handed at its start.")
+    s.add_argument("--keys", action="store_true", help="For the journal job: which turns have an entry (JSON).")
+    s.add_argument("--json", action="store_true", help="The entries as JSON.")
+    s.set_defaults(fn=cmd_journal)
+
+    s = sub.add_parser("journal-add", help="Write journal entries from a file (the journal job's way in; the same turn again replaces its entry).")
+    _db_arg(s)
+    s.add_argument("--file", required=True, help="A JSON file holding a list of entries.")
+    s.add_argument("--who", required=True, help="Who is writing: the job's own name, never the person's.")
+    s.set_defaults(fn=cmd_journal_add)
 
     s = sub.add_parser("item-add", help="Raise an open item.")
     _db_arg(s)

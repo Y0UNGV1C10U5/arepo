@@ -251,6 +251,20 @@ Who closes: the lane a hand-over is for, and the front desk. `close_handover` ta
 
 `session_start` carries a `handovers` part: what waits for each lane (first 10 per lane, with a count of the rest), and what was closed in the last 14 days. Hand-overs wait for a lane, not for the person: they are left out of the person's own counts (`with_you` in the open register, `open_items` in case info, progress, `arepo check` and waiting on you) and counted beside them (`handovers_waiting`, `handovers_open`). `list_open_items` and `arepo items` still list every open item, hand-overs included.
 
+#### R170 (the case journal)
+
+The case journal is a running account of the person's chats, kept in the record beside it: one entry per turn, condensed by an AI, brought up at the start of every chat. It exists because a thing said in one chat (a filing made, a choice agreed) did not reach the next. An entry is a reading aid: never a fact, never evidence, cited by nothing, and it needs no tick.
+
+Storage: an entry is a row of `open_items` (no new table, no new column, no change to the record's format), with its own number (`JE1`, ...) and area exactly `journal: <chat id, 12 characters>:<turn number>:<start, whole seconds>`. That area is its key: the same turn condensed again replaces the entry's words and never adds a row. `text` is the entry as plain lines, `note` the same as JSON. Its status is `closed` from the start (it waits on nobody), and `journal.NOT_JOURNAL_SQL` keeps it out of every list of open items. The log gets a `journal-add` or `journal-replace` line with the key, a fingerprint and the record numbers the entry names, never its words. The record's `journal_keys` setting (key to number, no words) remembers every turn that has had an entry, so a turn whose entry was erased is never written again. Entries are not in the search index.
+
+Written only by the scheduled job `hermes/jobs/case_journal.py` through `arepo journal-add --file F --who NAME` (all or none; refused under the person's own name). No plug tool writes the journal. `arepo journal` reads it (`--since`, `--until`, `--chat`, `--contains`, `--names ID`, `--start-page`, `--keys`, `--json`).
+
+Read by two plug tools, `read_journal(since, until, chat, contains, offset)` and `journal_start()`, and by `session_start`, whose `journal` part comes first and is never left out for length: a start page of at most 4,000 characters, computed with no AI: each paper and its status from the drafts lane, what the person did in the last seven days, what he agreed, what is still open (the newest entry of each chat), and a line per entry. Over the cap, whole older lines are left out and counted, never cut. Chats are labelled by the first four characters of their id, which never shifts.
+
+Out of view and erased: an entry is taken out, brought back and erased by its number like any open item. An entry that names something out of view or erased (the numbers are worked out by Arepo at write time, not trusted from the job) is left out by every journal reader and counted; nothing is written, so it is back when the thing is. Erasing a thing is refused until the journal entries naming it are named in the same erase (`hidden._rests_on`: "a journal entry names it"). An entry that repeats a document's words without its number is not found this way.
+
+The guard: `journal` is a read; `journal-add` asks on a card every time from a chat (the job runs on the host, outside the guard); `read_journal` and `journal_start` are plug reads and pass in every lane. Rule 42 of the plug tells every chat what the journal is.
+
 ### B5. The BUILD39 import (the first case)
 
 Source files (held outside the repo): `HILLSIDE_MASTER_TIMELINE_BUILD39.md`, `HILLSIDE_MASTER_APPENDIX_BUILD39.md`, `HILLSIDE_PAGE_STATUS_LEDGER_BUILD39.csv`, `HILLSIDE_CORRESPONDENCE_LEDGER_BUILD39.csv`. The money ledger is not imported (module 5, locked).

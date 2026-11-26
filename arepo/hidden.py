@@ -267,6 +267,10 @@ def _rests_on(con: sqlite3.Connection, kind: str, item_id: str, ids: set) -> lis
                 out.append({"id": k, "kind": "clock", "side": "warning",
                             "how": "a clock was ticked from this request and stays as it is (a clock is record)"
                                    + (f"; {n} response{'s' if n != 1 else ''} answer{'s' if n == 1 else ''} this request" if n else "")})
+    from .journal import naming                  # R170: a journal entry that names it holds words about it, so an erase waits for it too
+    for other in naming(con, own):
+        if other not in ids and other not in own:
+            out.append({"id": other, "kind": "open item", "side": "table", "how": "a journal entry names it"})
     for r in con.execute("SELECT proposal_id, payload_json FROM proposals WHERE status = 'pending'"):
         if r[0] not in ids and any(f'"{o}"' in r[1] for o in own):
             out.append({"id": r[0], "kind": "suggestion", "side": "workbench", "how": "a suggestion cites it"})

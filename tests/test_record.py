@@ -175,7 +175,8 @@ def test_the_plug_offers_the_right_tools_and_never_changes_the_record(sample_db)
                      "list_costs", "open_cost", "add_cost", "add_costs", "update_cost",
                      "list_authorities", "open_authority", "add_authority", "update_authority", "check_authority", "use_authority",
                      "email_headers", "email_thread", "court_docket",
-                     "hand_over", "list_handovers", "close_handover"}
+                     "hand_over", "list_handovers", "close_handover",
+                     "read_journal", "journal_start"}                       # R170: the case journal is read here and written by its job alone
     # It can propose facts, clocks, letters and contradictions (and changes to them), keep the workbench and its lanes, and take in new documents
     # page by page (looks and machine-read text, never facts). Nothing it offers ticks, settles, deletes or edits the record.
     assert {n for n in names if n.startswith(("add", "update", "propose", "merge", "hang"))} == {

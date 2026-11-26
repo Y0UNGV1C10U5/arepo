@@ -127,6 +127,7 @@ WRITES |= {"add_authority", "update_authority", "check_authority", "use_authorit
 READS |= {"email_headers", "email_thread"}                         # R119: the two email-header reads (no tool writes headers)
 READS |= {"list_handovers"}                                     # R143: the hand-over tray (a hand-over is an open item, so it is out of view when the item is)
 WRITES |= {"hand_over", "close_handover"}
+READS |= {"read_journal", "journal_start"}                        # R170: the case journal (an entry is an open-items row; one out of view, or naming something out of view, is in no answer)
 READS |= {"court_docket"}                                        # the court's live docket: read from the court, never from the record, so nothing planted can reach it
 READS |= {"list_discovery", "open_discovery"}                      # part PB: the discovery tools
 WRITES |= {"add_discovery", "update_discovery", "log_discovery_served", "propose_discovery_clock"}
@@ -169,6 +170,9 @@ def _sweep(db, ids, words, who="Andy") -> list:
     add("review", _call(server, "review", limit=100))
     add("progress", _call(server, "progress", given_to=who, mark=False))
     add("session_start", _call(server, "session_start", given_to=who, mark=False))
+    add("journal_start", _call(server, "journal_start"))
+    for a in _paged(server, "read_journal"):
+        add("read_journal", a)
     for what in ("waiting on you", "open register"):
         r = _call(server, "report_to_file", what=what, filed_by="Hermes")
         add("report_to_file " + what, r)
@@ -194,7 +198,7 @@ def _sweep(db, ids, words, who="Andy") -> list:
 def _cli_sweep(db, capsys, words, ids) -> list:
     said = []
     for argv in [["items", "--status", "all"], ["check"], ["notes"], ["review"], ["fronts"], ["evidence"], ["drafts"], ["docket"], ["authorities"], ["discovery", "--status", "all"], ["costs"], ["tray"], ["register"],
-                 ["clocks"], ["proposals", "--status", "pending"], ["proposals", "--status", "accepted"], ["waiting"], ["inbox-left"]] \
+                 ["clocks"], ["proposals", "--status", "pending"], ["proposals", "--status", "accepted"], ["waiting"], ["inbox-left"], ["journal"], ["journal", "--start-page"]] \
             + [["search", w] for w in words] + [["open", i] for i in ids]:
         capsys.readouterr()
         try:
