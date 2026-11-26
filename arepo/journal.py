@@ -171,13 +171,19 @@ def _in_zone(iso: str, zone: str) -> _dt.datetime:
     return _dt.datetime.fromisoformat(iso).astimezone(_zone(zone))
 
 
+def _home(zones) -> str:
+    """The zone the journal is told in: the person's own, which is the LAST of the case's zones (the first is the court's). A case
+    with one zone has only that. The page Andy approved (25 November 2026) gave Brisbane first and Los Angeles in brackets."""
+    return (zones or ["UTC"])[-1]
+
+
 def _when(e: dict, zones) -> str:
-    """'2026-11-24 05:19 Pacific (11-24 23:19 Brisbane)': the case's first zone, then its others."""
+    """'2026-11-24 23:19 Brisbane (11-24 05:19 Pacific)': the person's own zone, then the case's others."""
     from .clocks import zone_label
     zones = zones or ["UTC"]
-    first = _in_zone(e["started"], zones[0])
-    out = f"{first.strftime('%Y-%m-%d %H:%M')} {zone_label(zones[0])}"
-    rest = [f"{_in_zone(e['started'], z).strftime('%m-%d %H:%M')} {zone_label(z)}" for z in zones[1:]]
+    home = _home(zones)
+    out = f"{_in_zone(e['started'], home).strftime('%Y-%m-%d %H:%M')} {zone_label(home)}"
+    rest = [f"{_in_zone(e['started'], z).strftime('%m-%d %H:%M')} {zone_label(z)}" for z in zones if z != home]
     return out + (f" ({'; '.join(rest)})" if rest else "")
 
 
@@ -298,7 +304,7 @@ def _load(con: sqlite3.Connection):
             continue
         e["item_id"], e["text"] = r["item_id"], r["text"]
         e["when"] = _when(e, zones)
-        e["day"] = _in_zone(e["started"], zones[0]).date().isoformat()
+        e["day"] = _in_zone(e["started"], _home(zones)).date().isoformat()
         out.append(e)
     out.sort(key=lambda e: (e["started"], e["chat"], e["turn"]))
     return out, left
@@ -349,7 +355,7 @@ def _public(e: dict) -> dict:
 
 
 def entries(con: sqlite3.Connection, since=None, until=None, chat=None, contains=None, names=None) -> dict:
-    """The journal, newest first. since/until: days (YYYY-MM-DD, in the case's first time zone, both included). chat: a chat's label or
+    """The journal, newest first. since/until: days (YYYY-MM-DD, in the person's own time zone, both included). chat: a chat's label or
     the start of its id. contains: words to find in an entry (any case). names: a record number the entry names."""
     lo, hi = _day(since, "since"), _day(until, "until")
     all_, left = _load(con)
@@ -389,7 +395,7 @@ def open_entry(con: sqlite3.Connection, item_id: str) -> dict:
 
 # -------------------------------------------------------------------------------------------------------------- the start page
 def _tag(e: dict, zones) -> str:
-    return f"{_in_zone(e['started'], zones[0]).strftime('%m-%d %H:%M')} [{e['chat'][:4]}]"
+    return f"{_in_zone(e['started'], _home(zones)).strftime('%m-%d %H:%M')} [{e['chat'][:4]}]"
 
 
 def _papers(con) -> list:
@@ -432,8 +438,9 @@ def start_page(con: sqlite3.Connection, now=None, days: int = START_DAYS, cap: i
             continue
         seen.add(e["chat"])
         still += [f"- [{e['chat'][:4]}] {x}" for x in (e.get("open") or [])[:2]]
-    since_day = _in_zone(cutoff, zones[0]).strftime("%Y-%m-%d")
-    newest = _in_zone(all_[-1]["started"], zones[0]).strftime("%Y-%m-%d %H:%M")
+    home = _home(zones)
+    since_day = _in_zone(cutoff, home).strftime("%Y-%m-%d")
+    newest = _in_zone(all_[-1]["started"], home).strftime("%Y-%m-%d %H:%M")
     secs = [["Papers in play (status from the drafts lane)", _papers(con), 4],
             [f"What Andy has done (last {days} days, newest first)", did, 6],
             [f"Agreed (last {days} days, newest first)", agreed, 5],
@@ -445,7 +452,7 @@ def start_page(con: sqlite3.Connection, now=None, days: int = START_DAYS, cap: i
 
     def build() -> str:
         t = ("# Case journal: where things stand\n"
-             f"Condensed by AI from the chats up to {newest} {zone_label(zones[0])}; a reading aid, never a case fact. The record wins: "
+             f"Condensed by AI from the chats up to {newest} {zone_label(home)} (all times {zone_label(home)}); a reading aid, never a case fact. The record wins: "
              "open a paper before relying on a line about it.\n\n")
         for head, ls, _ in secs:
             t += f"## {head}\n" + ("\n".join(ls) if ls else "- nothing") + "\n\n"

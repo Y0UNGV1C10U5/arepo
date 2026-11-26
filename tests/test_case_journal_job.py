@@ -141,14 +141,22 @@ def test_rows_written_again_at_a_compaction_are_skipped_but_a_real_repeat_is_kep
     chats.turn("yes", "Done one.", T0 + 200)
     chats.add("user", "[CONTEXT COMPACTION] summary of the above", T0 + 300)
     chats.add("assistant", "a summary", T0 + 300, summary=1)
-    for role, text in (("user", "s"), ("assistant", "Started."), ("user", "[Workspace::v1: /case] Build the zqpack."), ("assistant", "Built."),
-                       ("user", "yes"), ("assistant", "Done one.")):
-        chats.add(role, text, T0 + 301.5)                        # the kept tail, written again in one instant
+    for k, (role, text) in enumerate((("user", "s"), ("assistant", "This turn did not complete."), ("user", "[Workspace::v1: /case] Build the zqpack."),
+                                      ("assistant", "[PRIOR CONTEXT] Built."), ("tool", "[terminal] ran `x`"), ("user", "yes"), ("assistant", "Done one."))):
+        chats.add(role, text, T0 + 301.5 + k * 0.000001)          # the kept tail, written again a millionth of a second apart, some of it reworded
+    chats.add("user", "[Workspace::v1: /case] yes", T0 + 200.4)    # and one message stored twice in the same second
     chats.turn("yes", "Done two.", T0 + 400)                       # he really did type yes a second time
+    calls = [("p1", "read_file", {"path": "a"}), ("p2", "read_file", {"path": "b"}), ("p3", "read_file", {"path": "c"})]
+    chats.add("user", "read three files", T0 + 500)
+    chats.add("assistant", "", T0 + 501, calls=calls)
+    for k, (cid, _, _) in enumerate(calls):                         # three results landing together are NOT a rewrite: no message of his among them
+        chats.add("tool", '{"content": "x"}', T0 + 502 + k * 0.000001, call_id=cid, tool="read_file")
+    chats.add("assistant", "Read all three.", T0 + 510)
     turns = cj.load_turns(chats.path)
     assert [(t["turn"], t["andy"][0], t["replies"]) for t in turns] == [
-        (1, "s", ["Started."]), (2, "Build the zqpack.", ["Built."]), (3, "yes", ["Done one."]), (4, "yes", ["Done two."])]
-    assert int(turns[3]["ts"]) == int(T0 + 400)
+        (1, "s", ["Started."]), (2, "Build the zqpack.", ["Built."]), (3, "yes", ["Done one."]), (4, "yes", ["Done two."]),
+        (5, "read three files", ["Read all three."])]
+    assert int(turns[3]["ts"]) == int(T0 + 400) and all(c["result"] for c in turns[4]["calls"])
 
 
 def test_finished_means_a_later_turn_or_a_quiet_reply_or_an_old_one(chats):
@@ -282,6 +290,15 @@ def test_agreed_holds_only_card_choices_and_a_yes_in_his_own_words(chats):
     assert out["andy_did"] == ["Gave 16657356 in answer to: Portal's number for the proof?"]      # a bare number he gave is never lost
     assert out["open"] == ["Andy: sign the cover sheet"]
     assert any("aren't in his message" in x for x in rep["dropped"]) and any("Who: what" in x for x in rep["dropped"])
+
+
+def test_a_number_he_types_by_itself_is_kept_under_what_he_did(chats):
+    t = _turn(chats, said="26LA02546786", reply="Logged as the court's envelope number for the zqproof.")
+    d = cj.parse_answer(json.dumps({"andy": "Gave the number 26LA02546786.", "hillside": "Logged it for the zqproof.", "gist": "Number logged."}))
+    out, _, _ = cj.tidy(d, cj.build_prompt(t, [], [])[1], [], t)
+    assert out["andy_did"] == ["Gave 26LA02546786 (typed by itself; see Hillside's line for what it is)"]
+    d["andy_did"] = ["Gave 26LA02546786 as the court's envelope number for the zqproof"]
+    assert cj.tidy(d, cj.build_prompt(t, [], [])[1], [], t)[0]["andy_did"] == ["Gave 26LA02546786 as the court's envelope number for the zqproof"]
 
 
 def test_an_answer_that_is_not_an_entry_is_unreadable():

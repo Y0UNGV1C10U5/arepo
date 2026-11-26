@@ -1220,7 +1220,7 @@ def main(argv=None):
 
     s = sub.add_parser("journal", help="Read the case journal: each turn of the chats, condensed (a reading aid, never a case fact).")
     _db_arg(s)
-    s.add_argument("--since", help="Only entries on or after this day (YYYY-MM-DD, the case's first time zone).")
+    s.add_argument("--since", help="Only entries on or after this day (YYYY-MM-DD, the person's own time zone: the last of the case's zones).")
     s.add_argument("--until", help="Only entries on or before this day.")
     s.add_argument("--chat", help="Only one chat: its four-character label, or the start of its id.")
     s.add_argument("--contains", help="Only entries with these words.")

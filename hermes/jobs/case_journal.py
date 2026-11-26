@@ -75,7 +75,7 @@ The JSON keys:
 - "andy": at most 14 words. What {owner} asked or said, starting with the verb (Asked ..., Said ..., Approved ...). Keep his deciding words in double quotes.
 - "hillside": at most 18 words. What Hillside actually did and found, starting with the verb.
 - "gist": at most 12 words. The turn in one line, for a list of turns.
-- "andy_did": list, usually empty, at most 2 items of at most 14 words. Only things {owner} says HE did himself outside the chat (filed, submitted, served, sent, signed, paid, phoned), with every number he gave copied exactly and what each number belongs to. A decision-card answer that only gives such a number belongs here.
+- "andy_did": list, usually empty, at most 2 items of at most 14 words. Only things {owner} says HE did himself outside the chat (filed, submitted, served, sent, signed, paid, phoned), with every number he gave copied exactly and what each number belongs to. A number he gives for something he filed or sent belongs here even when he types only the number or gives it on a decision card: say what Hillside's reply says it is.
 - "agreed": list, usually empty, at most 2 items. Only a plain yes, go, do it or don't that {owner} typed in his own words to something Hillside proposed. Each item is {{"what": what was decided, at most 14 words, "quote": his exact words copied from his message}}. Do NOT put decision-card answers here: the script copies those itself. A fact he explains is not agreed. Something he did himself is not agreed.
 - "cards": one object for each numbered decision-card answer listed in the DATA (empty list if none): {{"i": its number, "q": the question shortened to at most 10 words, "fact": true if his answer only supplies a fact or a number, false if it is a choice or a yes or no}}.
 - "ideas": list, usually empty, at most 1 item of at most 14 words: a new idea or a change of plan raised this turn.
@@ -185,18 +185,42 @@ def load_turns(state: str) -> list:
         con.close()
 
 
+REWRITE_GAP = 0.001             # seconds: rows Hermes writes again at a compaction are stamped a millionth of a second apart
+
+
+def _rewritten(rows: list) -> set:
+    """The ids of rows that are a compaction's rewrite of what the chat already held: a run of three or more rows stamped within a
+    thousandth of a second of each other that includes a message of the person's. He never types inside a millisecond of other rows;
+    tool results that land together have no message of his among them and are kept."""
+    out, run = set(), []
+
+    def close():
+        if len(run) >= 3 and any(r[1] == "user" for r in run):
+            out.update(r[0] for r in run)
+
+    for r in rows:
+        if run and r[6] - run[-1][6] >= REWRITE_GAP:
+            close()
+            run = []
+        run.append(r)
+    close()
+    return out
+
+
 def _turns_of(sid: str, title: str, cwd: str, rows: list) -> list:
-    at_once = collections.Counter(r[6] for r in rows)             # rows stamped with the very same instant: a compaction rewrites many at once
-    seen = {}                                                     # (role, words) -> the time it was first seen
+    again = _rewritten(rows)
+    seen = {}                                                     # his words -> when they were first seen
     turns, cur, n = [], None, 0
     for mid, role, content, tcalls, tcid, tname, ts, kind, summary in rows:
         raw = content or ""
-        words = _squash(strip_tags(raw)) if role == "user" else _squash(raw)
-        sig = (role, words, _squash(tcalls or ""), tcid or "")
-        first = seen.get(sig)
-        if first is not None and (at_once[ts] >= 3 or abs(ts - first) <= 1):
-            continue                                              # a replay of an earlier row
-        seen.setdefault(sig, ts)
+        if mid in again:
+            continue
+        if role == "user":
+            words = _squash(strip_tags(raw))
+            first = seen.get(words)
+            if first is not None and abs(ts - first) <= 1:
+                continue                                          # the same message stored twice in the same second
+            seen.setdefault(words, ts)
         if summary or raw.startswith("[CONTEXT COMPACTION"):
             continue
         if role == "user":
@@ -519,6 +543,7 @@ MON_IDX["sept"] = 9
 MON_PAT = "(?:" + "|".join(sorted(MON_IDX, key=len, reverse=True)) + ")"
 DAYMON = re.compile(r"(?<![\d\w])(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(" + MON_PAT + r")\b\.?", re.I)
 MONDAY = re.compile(r"\b(" + MON_PAT + r")\b\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)", re.I)
+BARE_CODE = re.compile(r"[0-9A-Za-z\-]{6,30}")
 WHO_RE = re.compile(r"^([A-Z][^:]{0,40}):\s+(\S.*)$")
 
 
@@ -677,10 +702,14 @@ def tidy(d: dict, source: str, cards: list, turn: dict, owner: str = "Andy") -> 
         fact = bool(x.get("fact", False))
         if fact:
             bare = c["a"].strip()
-            if re.fullmatch(r"[0-9A-Za-z\-]{6,30}", bare) and re.search(r"\d", bare) and not any(bare in y for y in out["andy_did"]):
+            if BARE_CODE.fullmatch(bare) and re.search(r"\d", bare) and not any(bare in y for y in out["andy_did"]):
                 out["andy_did"].append(f"Gave {bare} in answer to: {q}")      # a bare number he gave (a filing number): never lost
             continue
         card_lines.append(f"{q.rstrip('?')}? → {a}" if not q.endswith("?") else f"{q} → {a}")
+    for msg in turn["andy"]:                      # a message that is nothing but a number or code (a filing number typed by itself): never lost
+        bare = msg.strip()
+        if BARE_CODE.fullmatch(bare) and re.search(r"\d", bare) and not any(bare in y for y in out["andy_did"]):
+            out["andy_did"].append(f"Gave {bare} (typed by itself; see Hillside's line for what it is)")
     for x in d["agreed"]:
         what, quote = fix(str(x.get("what") or ""), "agreed"), _norm(str(x.get("quote") or ""))
         if not what:

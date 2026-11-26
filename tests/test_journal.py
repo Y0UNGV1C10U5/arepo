@@ -160,7 +160,9 @@ def test_reading_filters_by_day_chat_and_words_newest_first(case):
     with pytest.raises(ArepoError):
         journal.entries(con, since="last week")
     e = all_["entries"][-1]
-    assert e["when"] == "2026-11-24 05:19 Pacific" and e["day"] == "2026-11-24"          # the case's first time zone
+    assert e["when"] == "2026-11-24 05:19 Pacific" and e["day"] == "2026-11-24"          # this made-up case has one time zone
+    two = journal.render_entry(e, ["America/Los_Angeles", "Australia/Brisbane"]).split("\n")[0]
+    assert two == f"2026-11-24 23:19 Brisbane (11-24 05:19 Pacific) · chat {CHAT_A[:4]} · turn 1"   # the person's own zone first, as on the page he approved
 
 
 def test_the_ids_an_entry_names_are_worked_out_from_the_record_not_trusted(case):
